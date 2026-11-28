@@ -51,7 +51,7 @@ class ExposedNumber(NumberEntity):
         if self.hass is not None:
             self.async_write_ha_state()
 
-    def set_value(self, value, available: bool, reason: str | None = None) -> None:
+    def apply_reading(self, value, available: bool, reason: str | None = None) -> None:
         self._attr_native_value, self._attr_available, self._reason = value, available, reason
         if self.hass is not None:
             self.async_write_ha_state()

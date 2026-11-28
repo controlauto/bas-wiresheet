@@ -124,14 +124,14 @@ class ExposureManager:
                 if self.failures[inst] >= FAILS_UNAVAILABLE:
                     for k, m in reg.items():
                         if m.get("instance") == inst and k in self.entities:
-                            self.entities[k].set_value(None, available=False, reason=str(err))
+                            self.entities[k].apply_reading(None, available=False, reason=str(err))
                 continue
             self.failures[inst] = 0
             for k, m in reg.items():
                 if m.get("instance") == inst and k in self.entities:
                     v = (vals.get(m["var"]) or {}).get("value")
                     self.values[(inst, m["var"])] = v
-                    self.entities[k].set_value(v, available=True)
+                    self.entities[k].apply_reading(v, available=True)
 
     # ---- adjustments ----
     async def set_value(self, k: str, value: Any, user_id: str | None, by: str = "Home Assistant") -> dict:
@@ -167,7 +167,7 @@ class ExposureManager:
         self.values[(inst, meta["var"])] = result["after"]
         ent = self.entities.get(k)
         if ent:
-            ent.set_value(result["after"], available=True)
+            ent.apply_reading(result["after"], available=True)
         await self.audit({"by": by, "action": "hvac_adjust", "target": f"t3000:{inst}:{meta['var']}", "ok": True,
                           "detail": f"{exposure.entity_name(link)}: {result['before']} -> {result['after']} (read back)"})
         return result
