@@ -258,3 +258,26 @@ pre.diff { max-height: 260px; overflow: auto; }
 .no-confirm label:has(input[data-confirm]) { display: none; }
 .lib-item.elsewhere { opacity: .55; border-left-style: dashed; }
 .lib-only { display: inline-block; margin-left: 6px; font-size: 9px; text-transform: uppercase; letter-spacing: .06em; color: var(--dq); border: 1px solid var(--dq); border-radius: 2px; padding: 0 4px; }
+
+/* reserved live rows: same size as the value they stand for, muted until there is a value */
+.chip.dv-empty, .blk-sub.dv-empty { color: var(--muted); opacity: .55; }
+/* a block keeps its shape in Edit, Simulation and Live Monitoring:
+   - the value box has a fixed height whatever it shows (value, quality, or "—" in Edit)
+   - an output's live value is a tag just outside the block, next to its terminal, so it never widens the block */
+.blk .chip.big { box-sizing: border-box; height: 26px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: calc(100% - 16px); vertical-align: top; }
+.blk .port.out .pv { position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%); margin: 0; white-space: nowrap; z-index: 3;
+  pointer-events: none; box-shadow: 0 0 0 1px rgba(11,15,20,.9); }
+.blk > .chip:not(.big) { box-sizing: border-box; height: 20px; line-height: 14px; vertical-align: top; }
+.fp-port.pending .fp-pmode { opacity: .55; }
+
+/* Trace Signal: upstream cyan (dashed wires), downstream amber, both directions (feedback) magenta; the rest dimmed */
+.trace-up.blk, .trace-up.fp { box-shadow: 0 0 0 2px #39c5e8, 0 0 12px rgba(57,197,232,.45); }
+.trace-down.blk, .trace-down.fp { box-shadow: 0 0 0 2px #f5a524, 0 0 12px rgba(245,165,36,.45); }
+.trace-both.blk, .trace-both.fp { box-shadow: 0 0 0 2px #d062e8, 0 0 12px rgba(208,98,232,.45); }
+.trace-start.blk, .trace-start.fp { box-shadow: 0 0 0 3px #e6ebf1, 0 0 14px rgba(230,235,241,.5); }
+.trace-dim.blk, .trace-dim.fp { opacity: .35; }
+.trace-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; }
+.trace-key.up { background: #39c5e8; } .trace-key.down { background: #f5a524; }
+.trace-ports { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.btn.xs { padding: 1px 6px; font-size: 10px; }
+.btn.trace-clear { border-color: #39c5e8; color: #39c5e8; }

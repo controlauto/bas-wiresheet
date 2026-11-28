@@ -193,11 +193,34 @@ class _Gen:
         return w
 
     def number(self, bid: str, params: dict, key: str) -> str | None:
+        v = params.get(key)
+        if isinstance(v, dict) and "var" in v:  # an HVAC parameter adjusted from Home Assistant: read from its VAR every scan
+            return self.var_param(bid, v, key)
         try:
             return format_number(params[key])
         except (KeyError, TypeError, ValueError) as err:
             self.err("t3_number", str(err), bid, key)
             return None
+
+    def var_param(self, bid: str, v: dict, key: str) -> str | None:
+        """The value of an exposed HVAC parameter: its VAR when it is within the parameter's limits, otherwise the design
+        value (a VAR cleared by a controller restart can never become a setpoint). Worked out once per scan."""
+        parsed = parse_point(v.get("var"))
+        if not parsed or parsed[0] != "VAR":
+            self.err("t3_number", f"{key} must be a number or a VAR", bid, key)
+            return None
+        name = f"VAR{parsed[1]}"
+        self.reads.add(name)
+        try:
+            lo, hi, fb = format_number(v["min"]), format_number(v["max"]), format_number(v["fallback"])
+        except (KeyError, TypeError, ValueError):
+            return name
+        cache = ("exposed", name)
+        if cache not in self.cse:
+            w = self.take_work(bid)
+            self.emit(f"IF ( {name} >= {lo} ) AND ( {name} <= {hi} ) THEN {w} = {name} ELSE {w} = {fb}")
+            self.cse[cache] = w
+        return self.cse[cache]
 
     def input(self, bid: str, port: str) -> str:
         src = self.incoming.get((bid, port))
@@ -247,6 +270,8 @@ class _Gen:
                     self.err("t3_number", str(e), bid, "scale")
             return f"( {expr} <> 0 )" if p.get("value_type") == "boolean" else expr
         if t == "constant":
+            if isinstance(p.get("value"), dict) and "var" in p["value"]:  # an exposed HVAC parameter (see var_param)
+                return self.var_param(bid, p["value"], "value") or "0"
             if p.get("value_type") == "boolean":
                 return "1" if p.get("value") is True else "0"
             try:
@@ -404,19 +429,24 @@ class _Gen:
             x = self.simple(bid, self.input(bid, "in"))
             if None in vals:
                 return "0"
-            il, ih, ol, oh = (float(v) for v in vals)
-            try:
-                in_span, out_span = format_number(ih - il), format_number(oh - ol)
-            except ValueError as err:
-                self.err("t3_number", str(err), bid)
-                return "0"
+            if all(not v.startswith("VAR") for v in vals):
+                il, ih, ol, oh = (float(v) for v in vals)
+                try:
+                    in_span, out_span = format_number(ih - il), format_number(oh - ol)
+                except ValueError as err:
+                    self.err("t3_number", str(err), bid)
+                    return "0"
+                lo_c, hi_c = format_number(min(ol, oh)), format_number(max(ol, oh))
+            else:  # a limit comes from a VAR set in Home Assistant: the spans are worked out by the controller
+                in_span, out_span = f"( {vals[1]} - {vals[0]} )", f"( {vals[3]} - {vals[2]} )"
+                lo_c, hi_c = f"MIN( {vals[2]} , {vals[3]} )", f"MAX( {vals[2]} , {vals[3]} )"
             w = self.take_work(bid)
             self.emit(f"{w} = {x} - {vals[0]}")
             self.emit(f"{w} = {w} * {out_span}")
             self.emit(f"{w} = {w} / {in_span}")
             self.emit(f"{w} = {w} + {vals[2]}")
             if p.get("clamp", "yes") != "no":
-                self.emit(f"{w} = MAX( {format_number(min(ol, oh))} , MIN( {format_number(max(ol, oh))} , {w} ) )")
+                self.emit(f"{w} = MAX( {lo_c} , MIN( {hi_c} , {w} ) )")
             return w
         if t == "hysteresis":
             on, off = self.number(bid, p, "on_above"), self.number(bid, p, "off_below")
@@ -834,7 +864,7 @@ def _skip_runs(lines: list[str], min_run: int = 3) -> list[str]:
 
 def generate(sheet: dict, guard: Guard, rems: bool = True) -> dict[str, Any]:
     """Return {'source', 'issues', 'reads', 'writes', 'work_vars'}. Source is empty when there are errors."""
-    sheet, morigin, _, macro_issues = macros.expand(sheet)  # HVAC application blocks -> basic blocks
+    sheet, morigin, _, macro_issues = macros.expand(sheet, expose=True)  # HVAC application blocks -> basic blocks (exposed params read their VAR)
     sheet, origin, pin_issues = panels.expand(sheet)  # controller faceplates -> T3000 Read / Write blocks
     pin_issues = macro_issues + pin_issues
     gen = _Gen(sheet, guard)

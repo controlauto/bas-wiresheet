@@ -288,3 +288,32 @@ def test_hvac_expansion_same_in_python_and_javascript():
         j = json.loads(out.stdout)
         assert j["sheet"] == json.loads(json.dumps(flat)), typ
         assert j["origin"] == origin and j["outputs"] == {k: {p: list(v) for p, v in o.items()} for k, o in outputs.items()} and j["issues"] == issues, typ
+
+
+def test_hvac_exposure_expansion_same_in_python_and_javascript():
+    """HVAC parameters exposed to Home Assistant expand the same way in both runtimes (adjustable ones read their VAR,
+    read-only ones are written to theirs; parameters the catalog does not mark are ignored)."""
+    import importlib.util as iu
+    spec_ = iu.spec_from_file_location("bws_macros_t2", PKG / "macros.py")
+    mm = iu.module_from_spec(spec_)
+    spec_.loader.exec_module(mm)
+    cat = json.loads((PKG / "runtime" / "blocks.json").read_text())["blocks"]
+    rng = random.Random(5)
+    for typ in MACROS:
+        sheet = macro_sheet(typ, rng)
+        sheet["mode"] = "t3000"
+        n = 100
+        expose = {}
+        for prm in cat[typ]["params"]:
+            n += 1
+            expose[prm["id"]] = {"mode": rng.choice(["adjustable", "read_only"]), "var": f"VAR{n}"}
+        expose["not_a_param"] = {"mode": "adjustable", "var": "VAR127"}
+        next(b for b in sheet["blocks"] if b["type"] == typ)["expose"] = expose
+        flat, origin, outputs, issues = mm.expand(sheet, expose=True)
+        prog = ("const RT=require(process.argv[1]);const cat=require(require('path').join(require('path').dirname(process.argv[1]),'blocks.json')).blocks;"
+                "const r=RT.expandMacros(JSON.parse(process.argv[2]),cat,{expose:true});console.log(JSON.stringify(r));")
+        out = subprocess.run(["node", "-e", prog, str(PKG / "runtime" / "runtime.js"), json.dumps(sheet)], capture_output=True, text=True, check=True)
+        j = json.loads(out.stdout)
+        assert j["sheet"] == json.loads(json.dumps(flat)), typ
+        assert j["origin"] == origin, typ
+        assert "VAR127" not in json.dumps(flat), typ  # only catalog-marked parameters can be exposed

@@ -428,10 +428,29 @@
       "params": [
         {
           "id": "label",
-          "label": "Label",
+          "label": "Display Label",
           "kind": "string",
           "required": true,
-          "default": "Status"
+          "default": "Status",
+          "help": "Shown on the block and used as the name of the value wherever it is published."
+        },
+        {
+          "id": "ha_publish",
+          "label": "Publish to Home Assistant",
+          "kind": "enum",
+          "options": [
+            "Off",
+            "Numeric sensor"
+          ],
+          "default": "Off",
+          "help": "Publishes the display value while this monitoring sheet runs in Home Assistant."
+        },
+        {
+          "id": "ha_unit",
+          "label": "Published sensor unit",
+          "kind": "string",
+          "default": "",
+          "help": "Leave blank to use the signal unit. Use % for valve demand."
         }
       ]
     },
@@ -1573,25 +1592,47 @@
           "id": "kp",
           "label": "Kp",
           "kind": "number",
-          "default": 2
+          "default": 2,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "",
+            "min": 0,
+            "max": 50,
+            "step": 0.1
+          }
         },
         {
           "id": "ki",
           "label": "Ki (per s)",
           "kind": "number",
-          "default": 0.05
+          "default": 0.05,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "1/s",
+            "min": 0,
+            "max": 5,
+            "step": 0.01
+          }
         },
         {
           "id": "min",
           "label": "Valve min %",
           "kind": "number",
-          "default": 0
+          "default": 0,
+          "ha": {
+            "mode": "read_only",
+            "unit": "%"
+          }
         },
         {
           "id": "max",
           "label": "Valve max %",
           "kind": "number",
-          "default": 100
+          "default": 100,
+          "ha": {
+            "mode": "read_only",
+            "unit": "%"
+          }
         }
       ],
       "macro": {
@@ -1727,31 +1768,60 @@
           "id": "kp",
           "label": "Kp",
           "kind": "number",
-          "default": 2
+          "default": 2,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "",
+            "min": 0,
+            "max": 50,
+            "step": 0.1
+          }
         },
         {
           "id": "ki",
           "label": "Ki (per s)",
           "kind": "number",
-          "default": 0.05
+          "default": 0.05,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "1/s",
+            "min": 0,
+            "max": 5,
+            "step": 0.01
+          }
         },
         {
           "id": "min",
           "label": "Valve min %",
           "kind": "number",
-          "default": 0
+          "default": 0,
+          "ha": {
+            "mode": "read_only",
+            "unit": "%"
+          }
         },
         {
           "id": "max",
           "label": "Valve max %",
           "kind": "number",
-          "default": 100
+          "default": 100,
+          "ha": {
+            "mode": "read_only",
+            "unit": "%"
+          }
         },
         {
           "id": "lockout_oat",
           "label": "Lockout below OAT",
           "kind": "number",
-          "default": 50
+          "default": 50,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 0,
+            "max": 80,
+            "step": 0.5
+          }
         }
       ],
       "macro": {
@@ -1904,37 +1974,76 @@
           "id": "mat_setpoint",
           "label": "Mixed air setpoint",
           "kind": "number",
-          "default": 55
+          "default": 55,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 45,
+            "max": 70,
+            "step": 0.5
+          }
         },
         {
           "id": "min_position",
           "label": "Minimum position %",
           "kind": "number",
-          "default": 20
+          "default": 20,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "%",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
         },
         {
           "id": "high_limit",
           "label": "High limit OAT",
           "kind": "number",
-          "default": 65
+          "default": 65,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 50,
+            "max": 80,
+            "step": 0.5
+          }
         },
         {
           "id": "low_limit",
           "label": "Mixed air low limit",
           "kind": "number",
-          "default": 40
+          "default": 40,
+          "ha": {
+            "mode": "read_only",
+            "unit": "°F"
+          }
         },
         {
           "id": "kp",
           "label": "Kp",
           "kind": "number",
-          "default": 2
+          "default": 2,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "",
+            "min": 0,
+            "max": 50,
+            "step": 0.1
+          }
         },
         {
           "id": "ki",
           "label": "Ki (per s)",
           "kind": "number",
-          "default": 0.05
+          "default": 0.05,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "1/s",
+            "min": 0,
+            "max": 5,
+            "step": 0.01
+          }
         }
       ],
       "macro": {
@@ -2132,25 +2241,53 @@
           "id": "oat_low",
           "label": "OAT low",
           "kind": "number",
-          "default": 20
+          "default": 20,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": -20,
+            "max": 60,
+            "step": 0.5
+          }
         },
         {
           "id": "sp_at_low",
           "label": "Setpoint at OAT low",
           "kind": "number",
-          "default": 180
+          "default": 180,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 80,
+            "max": 200,
+            "step": 0.5
+          }
         },
         {
           "id": "oat_high",
           "label": "OAT high",
           "kind": "number",
-          "default": 60
+          "default": 60,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 20,
+            "max": 90,
+            "step": 0.5
+          }
         },
         {
           "id": "sp_at_high",
           "label": "Setpoint at OAT high",
           "kind": "number",
-          "default": 140
+          "default": 140,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 60,
+            "max": 200,
+            "step": 0.5
+          }
         }
       ],
       "macro": {
@@ -2176,7 +2313,14 @@
         "defaults": {},
         "outputs": {
           "setpoint": "reset.out"
-        }
+        },
+        "ha_relations": [
+          [
+            "oat_low",
+            "<",
+            "oat_high"
+          ]
+        ]
       }
     },
     "hx_steam": {
@@ -2236,67 +2380,135 @@
           "id": "oat_low",
           "label": "Reset OAT low",
           "kind": "number",
-          "default": 20
+          "default": 20,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": -20,
+            "max": 60,
+            "step": 0.5
+          }
         },
         {
           "id": "sp_at_low",
           "label": "Setpoint at OAT low",
           "kind": "number",
-          "default": 180
+          "default": 180,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 80,
+            "max": 200,
+            "step": 0.5
+          }
         },
         {
           "id": "oat_high",
           "label": "Reset OAT high",
           "kind": "number",
-          "default": 60
+          "default": 60,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 20,
+            "max": 90,
+            "step": 0.5
+          }
         },
         {
           "id": "sp_at_high",
           "label": "Setpoint at OAT high",
           "kind": "number",
-          "default": 140
+          "default": 140,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 60,
+            "max": 200,
+            "step": 0.5
+          }
         },
         {
           "id": "heat_on_below",
           "label": "Heat on below OAT",
           "kind": "number",
-          "default": 55
+          "default": 55,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 30,
+            "max": 80,
+            "step": 0.5
+          }
         },
         {
           "id": "heat_off_above",
           "label": "Heat off above OAT",
           "kind": "number",
-          "default": 60
+          "default": 60,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 30,
+            "max": 80,
+            "step": 0.5
+          }
         },
         {
           "id": "kp",
           "label": "Kp",
           "kind": "number",
-          "default": 2
+          "default": 2,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "",
+            "min": 0,
+            "max": 50,
+            "step": 0.1
+          }
         },
         {
           "id": "ki",
           "label": "Ki (per s)",
           "kind": "number",
-          "default": 0.05
+          "default": 0.05,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "1/s",
+            "min": 0,
+            "max": 5,
+            "step": 0.01
+          }
         },
         {
           "id": "valve_max",
           "label": "Valve max %",
           "kind": "number",
-          "default": 100
+          "default": 100,
+          "ha": {
+            "mode": "read_only",
+            "unit": "%"
+          }
         },
         {
           "id": "valve_delay",
           "label": "Valve delay after proof (s)",
           "kind": "number",
-          "default": 5
+          "default": 5,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
         },
         {
           "id": "pump_postrun",
           "label": "Pump post-run (s)",
           "kind": "number",
-          "default": 90
+          "default": 90,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
         }
       ],
       "macro": {
@@ -2415,7 +2627,19 @@
           "pump": "pump.out",
           "setpoint": "reset.out",
           "heating": "req.out"
-        }
+        },
+        "ha_relations": [
+          [
+            "oat_low",
+            "<",
+            "oat_high"
+          ],
+          [
+            "heat_on_below",
+            "<",
+            "heat_off_above"
+          ]
+        ]
       }
     },
     "lead_lag_pumps": {
@@ -2480,7 +2704,11 @@
           "id": "proof_delay",
           "label": "Proof delay (s)",
           "kind": "number",
-          "default": 15
+          "default": 15,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
         }
       ],
       "macro": {
@@ -2779,7 +3007,11 @@
           "id": "proof_delay",
           "label": "Proof delay (s)",
           "kind": "number",
-          "default": 30
+          "default": 30,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
         }
       ],
       "macro": {
@@ -2897,13 +3129,21 @@
           "id": "limit",
           "label": "Low limit",
           "kind": "number",
-          "default": 38
+          "default": 38,
+          "ha": {
+            "mode": "read_only",
+            "unit": "°F"
+          }
         },
         {
           "id": "delay_s",
           "label": "Delay (s)",
           "kind": "number",
-          "default": 5
+          "default": 5,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
         }
       ],
       "macro": {

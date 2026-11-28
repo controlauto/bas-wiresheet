@@ -16,6 +16,12 @@ export function panelModel(block, device, catalog) {
 }
 
 /* Terminals of one faceplate, in order. Outputs: digital first, then analog. */
+function traceClass(tr, id) {
+  if (!tr) return "";
+  if (tr.start.id === id && tr.start.kind !== "point") return "trace-start";
+  return tr.up.has(id) && tr.down.has(id) ? "trace-both" : tr.up.has(id) ? "trace-up" : tr.down.has(id) ? "trace-down" : "trace-dim";
+}
+
 export function panelPins(kind, model) {
   if (kind === "IN") return Array.from({ length: model.inputs || 0 }, (_, i) => ({ pin: `IN${i + 1}`, n: i + 1, io: "in" }));
   const out = [];
@@ -81,7 +87,7 @@ export function Faceplate({ id, block, selected, c }) {
   const lastOut = model.out_analog ? model.out_analog[1] : 0;
   const title = kind === "IN" ? `INPUTS 1-${model.inputs}` : `OUTPUTS 1-${lastOut}`;
   return (
-    <div className={`fp fp-${kind.toLowerCase()} ${selected ? "sel" : ""} ${issues.some((i) => i.severity === "error") ? "err" : ""}`} data-testid={`block-${id}`}>
+    <div className={`${traceClass(c.trace, id)} fp fp-${kind.toLowerCase()} ${selected ? "sel" : ""} ${issues.some((i) => i.severity === "error") ? "err" : ""}`} data-testid={`block-${id}`}>
       <div className="fp-top">
         <span className="fp-tab">{title}</span>
         <span className="fp-id">{devName || "Controller"}{c.t3Instance ? ` · ${c.t3Instance}` : ""}</span>
@@ -127,15 +133,17 @@ export function Faceplate({ id, block, selected, c }) {
       </div>
       {kind === "OUT" && (
         <div className="fp-ports" data-testid={`ports-${id}`}>
-          {(c.t3Settings && c.t3Settings.ports ? [{ port: "ETH", mode: c.t3Settings.ip || "Ethernet", baud: null, eth: true }, ...c.t3Settings.ports] : [{ port: "ETH", mode: "Ethernet", eth: true }]).map((pt) => (
-            <div key={pt.port} className="fp-port">
+          {/* always ETH + COM0-COM2 (the settings block has three ports), so the faceplate keeps its size while they load */}
+          {(c.t3Settings && c.t3Settings.ports ? [{ port: "ETH", mode: c.t3Settings.ip || "Ethernet", baud: null, eth: true }, ...c.t3Settings.ports]
+            : [{ port: "ETH", mode: "Ethernet", eth: true }, ...["COM0", "COM1", "COM2"].map((port) => ({ port, mode: c.t3SettingsError ? "Unknown" : "—", pending: true }))]).map((pt) => (
+            <div key={pt.port} className={`fp-port ${pt.pending ? "pending" : ""}`} title={pt.pending && c.t3SettingsError ? `Ports: ${c.t3SettingsError}` : undefined}>
               <span className="fp-pname">{pt.port}</span>
               <span className="fp-pmode">{pt.mode}{pt.baud ? ` · ${pt.baud}` : ""}</span>
               <span className={`fp-jack ${pt.eth ? "rj" : ""}`} />
               <span className={`fp-led green ${pt.eth || (pt.mode && pt.mode !== "Unused") ? "lit" : ""}`} title={pt.eth ? "Network" : pt.mode} />
             </div>
           ))}
-          {c.t3SettingsError && <div className="fp-empty">Ports: {c.t3SettingsError}</div>}
+          {/* a read error is shown in the ports' tooltip, not on an extra line */}
         </div>
       )}
       <div className="fp-foot">

@@ -19,6 +19,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
+from .const import DOMAIN
+
 from .runtime_py import FRESH, STALE, UNAVAILABLE, UNKNOWN, Runtime
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,6 +72,7 @@ class SheetRunner:
         self.audit = audit
         self.sheets: dict[str, RunningSheet] = {}
         self.entities: dict[str, Any] = {}
+        self.display_entities: dict[str, dict[str, Any]] = {}
         self.add_entities: Callable | None = None
         self._store = Store(hass, 1, "bas_wiresheet.runtime_state")
         self._saved: dict[str, Any] = {}
@@ -91,19 +94,24 @@ class SheetRunner:
         restored = run.rt.import_state(saved["state"], saved["at"], time.time() * 1000) if saved and saved.get("revision") == rev else 0
         self.sheets[sheet_id] = run
         self._ensure_entity(sheet_id, sheet.get("name", sheet_id))
+        self.prune_displays(sheet_id, {b["id"] for b in run.sheet["blocks"]
+                                       if b.get("type") == "status_display" and (b.get("params") or {}).get("ha_publish") == "Numeric sensor"})
         self.start_timer()
         await self._tick_one(sheet_id, run, force=True)
         return restored
 
     async def stop(self, sheet_id: str) -> None:
         run = self.sheets.pop(sheet_id, None)
+        for entity in self.display_entities.get(sheet_id, {}).values():
+            entity.set_stopped()
         if run:
             self._saved[sheet_id] = {"revision": run.rev, "at": time.time() * 1000, "state": run.rt.export_state()}
-            await self._store.async_save(self._saved)
         ent = self.entities.get(sheet_id)
         if ent:
             ent.set_stopped()
         self._clear_alert(sheet_id)
+        if run:
+            await self._store.async_save(self._saved)
 
     def status(self) -> dict:
         return {sid: {"revision": r.rev, "started_at": r.started_at, "started_by": r.started_by, "status": r.status, "points": r.per,
@@ -117,6 +125,51 @@ class SheetRunner:
             self.add_entities([ent])
         elif ent is not None:
             ent.set_name(name)
+
+    def _publish_displays(self, sid: str, run: RunningSheet, displays: dict) -> None:
+        from .sensor import DisplayValueSensor
+
+        if self.add_entities is None:
+            return
+        entities = self.display_entities.setdefault(sid, {})
+        published = set()
+        for bid, display in displays.items():
+            params = run.rt.by_id[bid].get("params") or {}
+            if params.get("ha_publish") != "Numeric sensor":
+                continue
+            published.add(bid)
+            name = f"{run.sheet.get('name') or sid} {display['label']}"
+            signal = display["value"] or {}
+            unit = params.get("ha_unit") or signal.get("unit")
+            entity = entities.get(bid)
+            if entity is None:
+                entity = entities[bid] = DisplayValueSensor(sid, bid, name)
+                self.add_entities([entity])
+            entity.update_display(name, unit, signal)
+        for bid in list(entities.keys() - published):  # publishing turned off or display removed: the sensor goes away
+            self._remove_display(sid, bid)
+
+    def _remove_display(self, sid: str, bid: str) -> None:
+        from homeassistant.helpers import entity_registry as er
+        ent = self.display_entities.get(sid, {}).pop(bid, None)
+        reg = er.async_get(self.hass)
+        eid = reg.async_get_entity_id("sensor", DOMAIN, f"bas_wiresheet_display:{sid}:{bid}")
+        if eid:
+            reg.async_remove(eid)
+        elif ent is not None and ent.hass is not None:
+            self.hass.async_create_task(ent.async_remove())
+
+    def prune_displays(self, sid: str, keep: set[str] | None = None) -> None:
+        """Remove the published display sensors of a sheet that it no longer publishes (all of them for a deleted sheet),
+        including ones left in the entity registry by an earlier run."""
+        from homeassistant.helpers import entity_registry as er
+        keep = keep or set()
+        prefix = f"bas_wiresheet_display:{sid}:"
+        reg = er.async_get(self.hass)
+        for entry in list(reg.entities.values()):
+            if entry.platform == DOMAIN and (entry.unique_id or "").startswith(prefix) and entry.unique_id[len(prefix):] not in keep:
+                self.display_entities.get(sid, {}).pop(entry.unique_id[len(prefix):], None)
+                reg.async_remove(entry.entity_id)
 
     async def _tick(self, _now=None) -> None:
         for sid, run in list(self.sheets.items()):
@@ -137,7 +190,10 @@ class SheetRunner:
             st = self.hass.states.get(eid)
             if st is not None:
                 run.rt.ingest(eid, st.state, dict(st.attributes), st.last_reported.timestamp() * 1000, st.last_changed.timestamp() * 1000, now)
+            elif eid in run.rt.ctx["samples"]:
+                del run.rt.ctx["samples"][eid]
         snap = run.rt.tick(now)
+        self._publish_displays(sid, run, snap["displays"])
         run.status, run.per = sheet_status(snap)
         ent = self.entities.get(sid)
         if ent:

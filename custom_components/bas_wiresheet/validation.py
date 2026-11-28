@@ -108,11 +108,77 @@ def validate_sheet(
     """
     if macros.has_macros(sheet):  # HVAC application blocks are checked as the basic blocks they are made of
         flat, origin, _, extra = macros.expand(sheet)
-        return extra + macros.map_issues(validate_sheet(flat, catalog=catalog, known_entities=known_entities), origin)
+        return extra + macros.map_issues(validate_sheet(flat, catalog=catalog, known_entities=known_entities), origin) + _expose_issues(sheet, catalog)
     if panels.has_panels(sheet) and sheet.get("mode") == "t3000":
         flat, origin, extra = panels.expand(sheet)
-        return extra + panels.map_issues(_validate_sheet(flat, catalog=catalog, known_entities=known_entities), origin)
-    return _validate_sheet(sheet, catalog=catalog, known_entities=known_entities)
+        return extra + panels.map_issues(_validate_sheet(flat, catalog=catalog, known_entities=known_entities), origin) + _publish_warnings(sheet, catalog) + _expose_issues(sheet, catalog)
+    return _validate_sheet(sheet, catalog=catalog, known_entities=known_entities) + _publish_warnings(sheet, catalog) + _expose_issues(sheet, catalog)
+
+
+def _expose_issues(sheet: Any, catalog: dict | None) -> list[dict]:
+    """HVAC parameters exposed to Home Assistant: one VAR per parameter, never a VAR the sheet already uses."""
+    if not isinstance(sheet, dict) or not isinstance(sheet.get("blocks"), list):
+        return []
+    catalog = catalog or load_catalog()
+    out, owners = [], {}
+    used = {str((b.get("params") or {}).get("point", "")).upper() for b in sheet["blocks"] if isinstance(b, dict) and b.get("type") in ("t3_read", "t3_write")}
+    work = set()
+    for w in ((sheet.get("t3000") or {}).get("work_vars") or []):
+        m = re.match(r"^VAR(\d+)(?:-(?:VAR)?(\d+))?$", str(w).upper().replace(" ", ""))
+        if m:
+            work |= {f"VAR{n}" for n in range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1)}
+    for b in sheet["blocks"]:
+        if not isinstance(b, dict) or not isinstance(b.get("expose"), dict) or not b["expose"]:
+            continue
+        if sheet.get("mode") != "t3000":
+            out.append(_warn("expose_mode", "Exposing parameters to Home Assistant applies to T3000 program sheets", block=b.get("id")))
+            continue
+        meta = {p["id"]: p.get("ha") for p in (catalog["blocks"].get(b.get("type")) or {}).get("params", [])}
+        for pid, e in b["expose"].items():
+            if not meta.get(pid):
+                out.append(_issue("expose_param", f"{pid} cannot be exposed to Home Assistant", block=b["id"], param=pid)); continue
+            var = str((e or {}).get("var") or "").upper()
+            if not var:
+                continue
+            if not re.match(r"^VAR([1-9]\d{0,2})$", var) or int(var[3:]) > 128:
+                out.append(_issue("expose_var", f"{var} is not a VAR (VAR1-VAR128)", block=b["id"], param=pid)); continue
+            if var in owners:
+                out.append(_issue("expose_var", f"{var} is already exposed for {owners[var]}", block=b["id"], param=pid))
+            elif var in used:
+                out.append(_issue("expose_var", f"{var} is read or written by a block of this sheet", block=b["id"], param=pid))
+            elif var in work:
+                out.append(_issue("expose_var", f"{var} is a work variable of this sheet", block=b["id"], param=pid))
+            owners.setdefault(var, f"{b['id']}.{pid}")
+    return out
+
+
+def _publish_warnings(sheet: Any, catalog: dict | None) -> list[dict]:
+    """Status Displays published to Home Assistant: only monitoring sheets running in HA publish, and only numbers."""
+    if not isinstance(sheet, dict) or not isinstance(sheet.get("blocks"), list):
+        return []
+    catalog = catalog or load_catalog()
+    blocks = {b.get("id"): b for b in sheet["blocks"] if isinstance(b, dict)}
+    out = []
+    for b in blocks.values():
+        if b.get("type") != "status_display" or (b.get("params") or {}).get("ha_publish") != "Numeric sensor":
+            continue
+        if sheet.get("mode") == "t3000":
+            out.append(_warn("publish_mode", "Publishing to Home Assistant applies to monitoring sheets running in Home Assistant", block=b["id"], param="ha_publish"))
+            continue
+        for w in sheet.get("wires") or []:
+            try:
+                if w["to"]["block"] != b["id"]:
+                    continue
+                src = blocks[w["from"]["block"]]
+                port = next(o for o in catalog["blocks"][src["type"]]["outputs"] if o["id"] == w["from"]["port"])
+            except (KeyError, TypeError, StopIteration):
+                continue
+            t = port.get("type")
+            if isinstance(t, dict):
+                t = (src.get("params") or {}).get(t.get("param"))
+            if t == "boolean":
+                out.append(_warn("publish_type", "A boolean value cannot be published as a numeric sensor; it would stay unavailable", block=b["id"], param="ha_publish"))
+    return out
 
 
 def _validate_sheet(

@@ -35,6 +35,7 @@ class SimController:
         self.corrupt_write_once = False             # store one wrong byte once
         self.runtime_state = False
         # Tstat10 over Wi-Fi: requests closer than min_gap_s to the previous one, and every drop_every-th request, get no reply
+        self.ignore_table_write_once = False
         self.min_gap_s = 0.0
         self.drop_every = 0
         self.requests = 0
@@ -147,8 +148,11 @@ class SimController:
                 return bytes([0x60, invoke, 4])
             if total != 7 + size or len(data) != 7 + size:
                 return bytes([0x60, invoke, 4])
-            table[start] = bytearray(data[7:])
             self.table_writes.append((base, start))
+            if self.ignore_table_write_once:  # acknowledges but keeps the old record (a write the controller lost)
+                self.ignore_table_write_once = False
+                return self.write_ack(invoke, service)
+            table[start] = bytearray(data[7:])
             return self.write_ack(invoke, service)
         if start != end or start > 15:
             return bytes([0x60, invoke, 4])

@@ -12,6 +12,8 @@ import {
 import { Faceplate, PANEL_TYPES, TerminalPanel } from "./Faceplate.jsx";
 import { CONFIRM, typedOk } from "./confirm.js";
 import { pollLoop } from "./poll.js";
+import { traceSignal } from "./trace.js";
+import { CompareDialog, DraftConflictDialog, ExposeDialog, FindSheetDialog, ReconcileDialog, isDraftConflict } from "./Ops.jsx";
 import SCENARIOS from "./scenarios.js";
 import Explorer from "./Explorer.jsx";
 import { History, TrendChart, buildDocument, SheetRuntime, TemplateDialog } from "./Extras.jsx";
@@ -67,6 +69,9 @@ function fmtPortValue(o) {
 }
 
 /* ======================= block node ======================= */
+// blocks whose value box is always part of the block (Edit shows "—"): the block keeps its shape in every mode
+const VALUE_BOX = new Set(["t3_read", "modbus_read", "t3_write", "modbus_write", "cb_local_write", "status_display", "alarm"]);
+
 function BlockNode({ id, data, selected }) {
   const c = useCtx();
   const b = data.block;
@@ -79,8 +84,11 @@ function BlockNode({ id, data, selected }) {
   const eq = b.type === "entity_input" && b.params && b.params.equipment && c.equipment[b.params.equipment];
   const disp = c.snapshot && c.snapshot.displays[id];
   const fr = out && out.outputs.status;
+  const tr = c.trace;
+  const tcls = !tr ? "" : tr.start.id === id && tr.start.kind !== "point" ? "trace-start" : tr.up.has(id) && tr.down.has(id) ? "trace-both"
+    : tr.up.has(id) ? "trace-up" : tr.down.has(id) ? "trace-down" : "trace-dim";
   return (
-    <div className={`blk cat-${(def.category || "").replace(/\s+/g, "-").toLowerCase()} ${selected ? "sel" : ""} ${err ? "err" : warn ? "warn" : ""} ${disp && disp.value && disp.value.alarm ? "alarm-on" : ""}`}
+    <div className={`${tcls} blk cat-${(def.category || "").replace(/\s+/g, "-").toLowerCase()} ${selected ? "sel" : ""} ${err ? "err" : warn ? "warn" : ""} ${disp && disp.value && disp.value.alarm ? "alarm-on" : ""}`}
       style={{ "--cat": (CATEGORY_STYLE[def.category] || {}).color || "#8b97a8" }} data-testid={`block-${id}`}>
       <div className="blk-head">
         <span className="blk-icon" aria-hidden="true">{BLOCK_ICON[b.type] || "■"}</span>
@@ -88,7 +96,7 @@ function BlockNode({ id, data, selected }) {
         <span className="blk-cat">{(CATEGORY_STYLE[def.category] || {}).tag || def.category}</span>
         {eq && <span className="badge comm" title={`${b.params.equipment}: ${eq.status} since ${eq.since}`}>Commissioning Pending</span>}
       </div>
-      <div className="blk-title">{b.label || (b.params && b.params.label) || ((b.type === "t3_read" || b.type === "t3_write") && pointName(c.t3Points, b.params && b.params.point)) || id}</div>
+      <div className="blk-title" data-testid={`title-${id}`}>{(b.type === "status_display" && b.params && b.params.label) || b.label || (b.params && b.params.label) || ((b.type === "t3_read" || b.type === "t3_write") && pointName(c.t3Points, b.params && b.params.point)) || id}</div>
       {b.type === "entity_input" && <div className="blk-sub mono">{(b.params && b.params.entity_id) || "No entity selected"}</div>}
       {b.type === "data_freshness" && <div className="blk-sub">Stale after {b.params && b.params.stale_after_s} s</div>}
       {(b.type === "on_delay" || b.type === "off_delay") && (
@@ -114,11 +122,14 @@ function BlockNode({ id, data, selected }) {
       {b.type === "ramp" && <div className="blk-sub mono">max {b.params.rate_per_min} /min</div>}
       {b.type === "alarm" && <div className="blk-sub"><span className={`sev sev-${b.params.severity}`}>{b.params.severity}</span> {b.params.delay_s ? `after ${b.params.delay_s} s` : "immediate"}{out && out.state.remaining_s != null ? ` · ${Math.ceil(out.state.remaining_s)} s left` : ""}</div>}
       {b.type === "pi" && <div className="blk-sub mono">Kp {b.params.kp} · Ki {b.params.ki} · {b.params.out_min}..{b.params.out_max}</div>}
-      {b.type === "pi" && out && out.state.integral != null && <div className="blk-sub mono" data-testid={`ctl-${id}`}>Integral {Number(out.state.integral).toFixed(2)} (controller)</div>}
-      {(b.type === "on_delay" || b.type === "off_delay") && out && out.state.elapsed_s != null && <div className="blk-sub mono" data-testid={`ctl-${id}`}>Controller timer {out.state.elapsed_s.toFixed(1)} s</div>}
-      {(b.type === "t3_read" || b.type === "modbus_read") && out && out.outputs.value && <DisplayValue value={out.outputs.value} />}
-      {fr && <div className={`chip ${FRESH_CLASS[fr.v] || "unk"}`}>{fr.v}</div>}
-      {disp && <DisplayValue value={disp.value} />}
+      {b.type === "pi" && (out && out.state.integral != null ? <div className="blk-sub mono" data-testid={`ctl-${id}`}>Integral {Number(out.state.integral).toFixed(2)} (controller)</div>
+        : c.t3Instance && <div className="blk-sub mono dv-empty">Integral — (controller)</div>)}
+      {(b.type === "on_delay" || b.type === "off_delay") && (out && out.state.elapsed_s != null ? <div className="blk-sub mono" data-testid={`ctl-${id}`}>Controller timer {out.state.elapsed_s.toFixed(1)} s</div>
+        : c.t3Instance && <div className="blk-sub mono dv-empty">Controller timer —</div>)}
+      {VALUE_BOX.has(b.type) && <DisplayValue reserve value={disp ? disp.value : (b.type === "t3_read" || b.type === "modbus_read") && out ? out.outputs.value : null} />}
+      {!VALUE_BOX.has(b.type) && disp && <DisplayValue value={disp.value} />}
+      {fr ? <div className={`chip ${FRESH_CLASS[fr.v] || "unk"}`}>{fr.v}</div> : b.type === "data_freshness" && <div className="chip dv-empty">—</div>}
+      {b.type === "t3_write" && c.t3Instance && !(c.snapshot && c.snapshot.calculated && c.snapshot.calculated[id] !== undefined) && <div className="blk-sub mono dv-empty">Logic result —</div>}
       {b.type === "t3_write" && c.snapshot && c.snapshot.calculated && c.snapshot.calculated[id] !== undefined && (
         <div className={`blk-sub mono ${disp && disp.value.q === "good" && Math.abs(Number(disp.value.v) - c.snapshot.calculated[id]) > 0.05 ? "errtxt" : ""}`} data-testid={`calc-${id}`}>Logic result {Number(c.snapshot.calculated[id]).toFixed(2)}</div>
       )}
@@ -141,7 +152,7 @@ function BlockNode({ id, data, selected }) {
             const u = resolvePortUnit(b, p, c.hass);
             return (
               <div key={p.id} className="port out">
-                {(() => { const pv = out && c.mode !== "Edit" ? fmtPortValue(out.outputs[p.id]) : null; return pv ? <b className={`pv ${pv.cls}`} data-testid={`pv-${id}-${p.id}`}>{pv.text}</b> : null; })()}
+                {(() => { const pv = out && c.mode !== "Edit" && !c.wiredOut.has(`${id}:${p.id}`) ? fmtPortValue(out.outputs[p.id]) : null; return pv ? <b className={`pv ${pv.cls}`} data-testid={`pv-${id}-${p.id}`}>{pv.text}</b> : null; })()}
                 <em>{c.catalog.port_types[t]?.label}{u ? ` · ${u}` : ""}</em><span>{p.label}</span>
                 <Handle type="source" position={Position.Right} id={p.id} style={{ background: c.catalog.port_types[t]?.color }} />
               </div>
@@ -154,8 +165,9 @@ function BlockNode({ id, data, selected }) {
   );
 }
 
-function DisplayValue({ value }) {
-  if (!value) return null;
+function DisplayValue({ value, reserve = false }) {
+  // reserve: the box is part of the block in every mode, so Edit, Simulation and Live Monitoring keep the same shape
+  if (!value) return reserve ? <div className="chip big dv-empty" title="Value shown in Simulation and Live Monitoring">—</div> : null;
   const isFresh = typeof value.v === "string" && FRESH_CLASS[value.v];
   if (isFresh) return <div className={`chip big ${FRESH_CLASS[value.v]}`}>{value.v}</div>;
   if (value.q !== "good") return <div className="chip big dq" title={value.reason || ""}>{qualityLabel(value.q)}</div>;
@@ -163,6 +175,44 @@ function DisplayValue({ value }) {
 }
 
 /* ======================= wire ======================= */
+const TRACE_UP = "#39c5e8", TRACE_DOWN = "#f5a524", TRACE_BOTH = "#d062e8";
+function traceStyle(tr, id, base) {
+  if (!tr) return base;
+  const up = tr.upWires.has(id), down = tr.downWires.has(id);
+  if (!up && !down) return { ...base, opacity: 0.18 };
+  return { ...base, stroke: up && down ? TRACE_BOTH : up ? TRACE_UP : TRACE_DOWN, strokeWidth: 3.5, strokeDasharray: up && !down ? "7 4" : base.strokeDasharray };
+}
+
+function TraceControls({ node, pin }) {
+  const c = useCtx();
+  const b = node.data.block;
+  const def = c.catalog.blocks[b.type] || { inputs: [], outputs: [] };
+  const point = pin || (b.params && typeof b.params.point === "string" && /^(IN|OUT|VAR)\d+$/i.test(b.params.point) ? b.params.point.toUpperCase() : null);
+  const t = c.trace;
+  const name = (id) => { const n = c.nodeById[id]; return n ? n.data.block.label || id : id; };
+  return (
+    <div className="insp trace-box" data-testid="trace-box">
+      <div className="pane-h sub">Trace Signal</div>
+      <div className="row">
+        <button className="btn sm" onClick={() => c.setTraceStart({ kind: "block", id: node.id })} data-testid="trace-block">Trace Block</button>
+        {point && <button className="btn sm" onClick={() => c.setTraceStart({ kind: "point", point })} data-testid="trace-point">Trace {point}</button>}
+      </div>
+      {!PANEL_TYPES[b.type] && <div className="trace-ports small">
+        {def.inputs.map((p) => <button key={`i${p.id}`} className="btn xs" onClick={() => c.setTraceStart({ kind: "port", id: node.id, port: p.id, dir: "in" })} data-testid={`trace-in-${p.id}`}>⇠ {p.label}</button>)}
+        {def.outputs.map((p) => <button key={`o${p.id}`} className="btn xs" onClick={() => c.setTraceStart({ kind: "port", id: node.id, port: p.id, dir: "out" })} data-testid={`trace-out-${p.id}`}>{p.label} ⇢</button>)}
+      </div>}
+      {t && <div className="small" data-testid="trace-summary">
+        <div><span className="trace-key up" /> Upstream {t.up.size} · <span className="trace-key down" /> Downstream {t.down.size}{t.points.size ? ` · points ${[...t.points].join(", ")}` : ""}</div>
+        {t.notes.map((n) => <div key={n} className={/Feedback/.test(n) ? "warn-txt" : "muted"}>{n}</div>)}
+        {Object.entries(t.via).map(([mid, v]) => (
+          <div key={mid} className="mono" data-testid={`trace-via-${mid}`}>{name(mid)}:{" "}
+            {v.up.in.length || v.up.out.length ? `upstream enters at ${v.up.in.join(", ") || "—"}, leaves at ${v.up.out.join(", ") || "—"}; ` : ""}
+            {v.down.in.length || v.down.out.length ? `downstream enters at ${v.down.in.join(", ") || "—"}, leaves at ${v.down.out.join(", ") || "—"}` : ""}</div>))}
+        <button className="btn sm" onClick={() => c.setTraceStart(null)} data-testid="trace-clear-insp">Clear Trace</button>
+      </div>}
+    </div>
+  );
+}
 function BasEdge(props) {
   const c = useCtx();
   const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected } = props;
@@ -183,7 +233,7 @@ function BasEdge(props) {
   const color = issues.some((i) => i.severity === "error") ? "var(--bad)" : c.wireColor(id);
   return (
     <>
-      <BaseEdge id={id} path={path} interactionWidth={18} style={{ stroke: color, strokeWidth: selected ? 3.5 : 2, strokeDasharray: issues.length ? "6 4" : undefined }} />
+      <BaseEdge id={id} path={path} interactionWidth={18} style={traceStyle(c.trace, id, { stroke: color, strokeWidth: selected ? 3.5 : 2, strokeDasharray: issues.length ? "6 4" : undefined })} />
       {(v || issues.length > 0) && (
         <EdgeLabelRenderer>
           <div className={`edge-label ${issues.length ? "bad" : v && v.q !== "good" ? "dq" : ""}`} style={{ transform: `translate(-50%,-50%) translate(${lx}px,${ly}px)` }}>
@@ -281,8 +331,11 @@ function BlockInspector({ node, onParam, onLabel, onDelete }) {
       <h3>{def.label}</h3>
       <div className="muted small">{def.description}</div>
       <div className="kv"><span>Block ID</span><b className="mono">{node.id}</b></div>
-      <label className="field"><span>Label</span><input value={b.label || ""} disabled={ro} onChange={(e) => onLabel(e.target.value)} /></label>
-      {def.params.map((p) => (
+      <label className="field"><span>Block Name</span><input value={b.label || ""} disabled={ro} onChange={(e) => onLabel(e.target.value)} data-testid="insp-block-name" /></label>
+      {def.macro && c.t3Instance && def.params.some((p) => p.ha) && <div className="row">
+        <button className="btn sm" disabled={ro} onClick={() => c.openExpose(node.id)} data-testid="expose-open">Expose to Home Assistant…</button>
+        {b.expose && Object.keys(b.expose).length > 0 && <span className="chip ok small">{Object.keys(b.expose).length} exposed</span>}</div>}
+      {def.params.filter((p) => !(p.id.startsWith("ha_") && c.t3Instance)).map((p) => ( // publishing to HA: monitoring sheets only
         <ParamField key={p.id} def={p} value={b.params[p.id]} readOnly={ro} hass={c.hass} error={errFor(p.id)} onChange={(v) => onParam(p.id, v)}
           options={p.id === "point" && (b.type === "t3_read" || b.type === "t3_write") ? pointOptions(c.t3Points, b.type) : undefined} />
       ))}
@@ -553,6 +606,7 @@ function Editor({ hass, boot, initialSheet }) {
   const [live, setLive] = useState(null);
   const [now, setNow] = useState(Date.now());
   const [dirty, setDirty] = useState(false);
+  const [traceStart, setTraceStart] = useState(null); // Trace Signal: read only, never part of the sheet
   const hist = useRef({ past: [], future: [] });
   const sheetLocked = !!(info && info.can_edit === false);
   const readOnly = role !== "editor" || mode !== MODE.EDIT || sheetLocked;
@@ -571,7 +625,7 @@ function Editor({ hass, boot, initialSheet }) {
     const s = sheetObj || d.draft;
     const { blocks, wires, ...m } = s;
     const f = sheetToFlow(s);
-    setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setDirty(false);
+    setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setDirty(false); setTraceStart(null);
     hist.current = { past: [], future: [] };
     setTimeout(() => { if (s.t3000 && s.t3000.imported) rf.setViewport({ x: 10, y: 10, zoom: 0.8 }); else if (f.nodes.length) rf.fitView({ padding: 0.15, maxZoom: 1 }); else rf.setViewport({ x: 0, y: 0, zoom: 1 }); }, 80);
   }, [ws, rf]);
@@ -671,9 +725,10 @@ function Editor({ hass, boot, initialSheet }) {
   // from the controller every 5 s (read only) and used like the entity values
   const sheetPoints = useMemo(() => {
     if (!sheet || sheet.mode !== "t3000") return [];
-    const flat = RT.expandPanels(RT.expandMacros(sheet).sheet).sheet;
-    return [...new Set(flat.blocks.filter((b) => (b.type === "t3_read" || b.type === "t3_write") && b.params && b.params.point)
-      .map((b) => String(b.params.point).toUpperCase()))];
+    const flat = RT.expandPanels(RT.expandMacros(sheet, null, { expose: true }).sheet).sheet;
+    const pts = flat.blocks.filter((b) => (b.type === "t3_read" || b.type === "t3_write") && b.params && b.params.point).map((b) => String(b.params.point).toUpperCase());
+    flat.blocks.forEach((b) => Object.values(b.params || {}).forEach((v) => { if (v && typeof v === "object" && typeof v.var === "string") pts.push(v.var.toUpperCase()); }));
+    return [...new Set(pts)];
   }, [sheet]);
   const [ctlRows, setCtlRows] = useState(null);
   useEffect(() => {
@@ -843,14 +898,40 @@ function Editor({ hass, boot, initialSheet }) {
   const updateBlock = (id, fn) => { pushHist(); setNodes((n) => n.map((x) => (x.id === id ? { ...x, data: { block: fn({ ...x.data.block, params: { ...x.data.block.params } }) } } : x))); };
 
   // ---- persistence ----
+  // every save names the draft version it was edited from: a draft changed meanwhile (other tab or operator) is not
+  // overwritten; the operator keeps the local changes and chooses Reload or Save as Copy
+  const draftVersion = info && info.id === sheetId ? info.draft_version : undefined;
+  const conflictPrompt = (e) => { if (isDraftConflict(e)) { setDialog({ kind: "conflict", message: e.message }); return true; } return false; };
+  const saveVersioned = async (s) => {
+    try { return await ws({ type: "bas_wiresheet/save_draft", sheet: s, expected_version: draftVersion }); } catch (e) { if (conflictPrompt(e)) return null; throw e; }
+  };
   const saveDraft = async () => {
-    const r = await ws({ type: "bas_wiresheet/save_draft", sheet });
+    const r = await saveVersioned(sheet);
+    if (!r) return;
     setDirty(false); setIssues(r.issues); await refreshList();
     setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheet.id }));
     notify(r.valid ? "Draft saved" : `Draft saved with ${r.issues.filter((i) => i.severity === "error").length} validation error(s)`, r.valid ? "ok" : "warn");
   };
+  // select a block or wire of the open sheet and bring it into view (Compare Revisions, Trace Signal)
+  const locateOnCanvas = (kind, id) => {
+    if (kind === "block") {
+      if (!nodes.some((n) => n.id === id)) return false;
+      setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id }))); setSelection({ kind: "node", id });
+      rf.fitView({ nodes: [{ id }], padding: 0.6, maxZoom: 1.2, duration: 300 });
+      return true;
+    }
+    const e = edges.find((x) => x.id === id);
+    if (!e) return false;
+    setSelection({ kind: "edge", id });
+    rf.fitView({ nodes: [{ id: e.source }, { id: e.target }], padding: 0.4, maxZoom: 1.2, duration: 300 });
+    return true;
+  };
+  const saveAsCopy = async (id, name) => {
+    await ws({ type: "bas_wiresheet/save_draft", sheet: { ...sheet, id, name }, create: true });
+    setDialog(null); await refreshList(); await loadSheet(id); notify(`Your changes were saved as ${name}`);
+  };
   const commit = async (note) => {
-    if (dirty) await ws({ type: "bas_wiresheet/save_draft", sheet });
+    if (dirty && !(await saveVersioned(sheet))) return;
     const r = await ws({ type: "bas_wiresheet/commit", sheet_id: sheet.id, note });
     setDirty(false); await refreshList(); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheet.id }));
     notify(`Revision ${r.rev} saved`);
@@ -864,7 +945,10 @@ function Editor({ hass, boot, initialSheet }) {
     let obj;
     try { obj = JSON.parse(await file.text()); } catch { notify("Import failed: file is not valid JSON", "bad"); return; }
     try {
-      const r = await ws({ type: "bas_wiresheet/import", sheet: obj });
+      // importing over the open sheet: the same draft-version check as a save (another tab may have changed it)
+      let r;
+      try { r = await ws({ type: "bas_wiresheet/import", sheet: obj, ...(obj && obj.id === sheetId ? { expected_version: draftVersion } : {}) }); }
+      catch (e) { if (conflictPrompt(e)) return; throw e; }
       await refreshList(); await loadSheet(r.imported);
       notify(r.valid ? `Imported ${r.imported}` : `Imported ${r.imported} with validation errors`, r.valid ? "ok" : "warn");
     } catch (e) { notify(`Import failed: ${e.message}`, "bad"); }
@@ -973,7 +1057,13 @@ function Editor({ hass, boot, initialSheet }) {
   }, [edges]);
   const selectedPin = selection && selection.kind === "node" && selection.pin ? { id: selection.id, pin: selection.pin } : null;
   const pickPin = (id, pin) => { pinClick.current = { id, pin, at: Date.now() }; setSelection({ kind: "node", id, pin }); };
-  const ctx = { t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
+  // outputs with a wire: their live value is on the wire label, so the block shows no extra tag for them
+  const trace = useMemo(() => {
+    if (!traceStart || !sheet || !catalog) return null;
+    try { return { start: traceStart, ...traceSignal(sheet, catalog, traceStart, RT.expandMacros) }; } catch { return null; }
+  }, [traceStart, sheet, catalog]);
+  const wiredOut = useMemo(() => new Set(edges.map((e) => `${e.source}:${e.sourceHandle}`)), [edges]);
+  const ctx = { openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
 
   const selNode = selection && selection.kind === "node" && nodeById[selection.id];
   const trendEntity = (() => {
@@ -1002,6 +1092,9 @@ function Editor({ hass, boot, initialSheet }) {
   };
   const selEdge = selection && selection.kind === "edge" && edges.find((e) => e.id === selection.id);
   const imported = !!(meta && meta.t3000 && meta.t3000.imported);
+  const activeTargets = (info && info.active_targets) || [];
+  const t3Target = t3Instance && meta && meta.t3000 ? `t3000:${t3Instance}:${meta.t3000.program_slot}` : null;
+  const slotConflict = !!(t3Target && sheets.some((r) => (r.slots || []).some((x) => x.target === t3Target && x.conflict)));
   const latestRev = info && info.revisions.length ? info.revisions[info.revisions.length - 1].rev : null;
   const lastDeploy = info && [...info.deployments].reverse().find((d) => d.target === "test");
 
@@ -1018,6 +1111,7 @@ function Editor({ hass, boot, initialSheet }) {
           <select value={sheetId || ""} onChange={(e) => loadSheet(e.target.value)} data-testid="sheet-select">
             {sheets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
+          <button className="btn sm" onClick={() => setDialog({ kind: "find" })} data-testid="find-sheet" title="Search sheets by name, BACnet instance or program">Find…</button>
           {meta && <span className="mono muted">{meta.id}</span>}
           {imported && <span className="badge comm" data-testid="imported-badge" title="Generated from a controller program. It documents that program and cannot be loaded back.">From Program · Documentation</span>}
           {meta && (meta.equipment || []).map((e) => <span key={e.tag} className="badge comm" title={`Since ${e.since} · ${e.source}`}>{e.tag} · Commissioning Pending</span>)}
@@ -1040,6 +1134,7 @@ function Editor({ hass, boot, initialSheet }) {
           <button className="btn" disabled={!sheet} onClick={exportSheet}>Export</button>
           <button className="btn" disabled={!sheet} onClick={exportDocument} data-testid="export-doc">Document</button>
           <button className="btn" disabled={!sheet} onClick={() => setWireStyle(wireStyle === "curved" ? "routed" : "curved")} title="Orthogonal auto-routed wires or curved wires" data-testid="wire-style">Wires: {wireStyle === "curved" ? "Curved" : "Auto-route"}</button>
+          {trace && <button className="btn trace-clear" onClick={() => setTraceStart(null)} data-testid="trace-clear">Clear Trace</button>}
           {role === "editor" && <button className="btn" disabled={!sheet || readOnly || imported} onClick={tidy} title={imported ? "Generated sheets keep the program layout" : "Arrange blocks left to right by signal flow (undo with Ctrl+Z)"} data-testid="tidy-layout">Tidy Layout</button>}
           <button className="btn" disabled={!info} onClick={() => setDialog({ kind: "revisions" })}>Revisions{latestRev ? ` (r${latestRev})` : ""}</button>
           {role === "editor" && <>
@@ -1051,7 +1146,9 @@ function Editor({ hass, boot, initialSheet }) {
             {sheet && sheet.mode === "t3000" && <button className="btn" disabled={imported} title={imported ? "Generated from a controller program: documentation only" : ""} onClick={() => setDialog({ kind: "t3compile" })} data-testid="t3-compile">Compile T3000</button>}
             {sheet && sheet.mode === "t3000" && <button className="btn primary send" disabled={imported || sheetLocked || mode !== MODE.EDIT || errors.length > 0} title={imported ? "Generated from a controller program: documentation only" : errors.length ? "Fix validation errors first" : "Save, compile and load this sheet to its controller in one step"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller</button>}
             {sheet && sheet.mode === "t3000" && <button className="btn" disabled={sheetLocked || !t3Instance} title="Program status on the controller: start, stop, remove, send" onClick={() => setDialog({ kind: "t3upload" })} data-testid="t3-upload">Controller…</button>}
-            <button className="btn" disabled={!sheet || sheetLocked} onClick={() => setDialog({ kind: "delete" })} data-testid="delete-sheet">Delete Sheet</button>
+            <button className="btn" disabled={!sheet || sheetLocked || activeTargets.length > 0}
+              title={activeTargets.length ? `Still active on ${activeTargets.join(", ")}. Use Remove from Controller, or Reconcile if another sheet owns the slot.` : "Delete this sheet and its revisions"}
+              onClick={() => setDialog({ kind: "delete" })} data-testid="delete-sheet">Delete Sheet</button>
           </>}
           <span className="grow" />
           <span className={`vstate ${errors.length ? "bad" : "ok"}`} onClick={() => setSelection(null)}>{errors.length ? `${errors.length} Validation Error(s)` : "Validation Passed"}</span>
@@ -1103,6 +1200,7 @@ function Editor({ hass, boot, initialSheet }) {
             <div className="pane-h">Inspector</div>
             {selNode ? (
               <>
+              <TraceControls node={selNode} pin={selection.pin && PANEL_TYPES[selNode.data.block.type] ? selection.pin : null} />
               {selection.pin && PANEL_TYPES[selNode.data.block.type] && (
                 <TerminalPanel key={`${selNode.id}:${selection.pin}`} ws={ws} c={ctx} node={selNode} pin={selection.pin} edges={edges} canEdit={role === "editor"} TrendChart={TrendChart}
                   onPinType={(t) => updateBlock(selNode.id, (b) => { b.params.pins = { ...(b.params.pins || {}), [selection.pin]: t }; return b; })}
@@ -1150,14 +1248,30 @@ function Editor({ hass, boot, initialSheet }) {
         {dialog && dialog.kind === "new" && <NewDialog onClose={() => setDialog(null)} onCreate={async (id, name, t3) => { if (await newSheet(id, name, t3)) setDialog(null); }} />}
         {dialog && dialog.kind === "commit" && <CommitDialog onClose={() => setDialog(null)} onCommit={async (n) => { try { await commit(n); setDialog(null); } catch (e) { notify(e.message, "bad"); } }} />}
         {dialog && dialog.kind === "revisions" && info && (
-          <RevisionsDialog info={info} role={role} onClose={() => setDialog(null)}
+          <RevisionsDialog onCompare={() => setDialog({ kind: "compare" })} info={info} role={role} onClose={() => setDialog(null)}
             onView={async (rev) => { const d = await ws({ type: "bas_wiresheet/get", sheet_id: sheetId, revision: rev }); await loadSheet(sheetId, d.revision_sheet); setMode(MODE.EDIT); setDialog(null); notify(`Viewing revision ${rev} (not saved as draft)`, "warn"); setDirty(true); }}
-            onRestore={async (rev) => { await ws({ type: "bas_wiresheet/restore", sheet_id: sheetId, revision: rev }); await loadSheet(sheetId); setDialog(null); notify(`Revision ${rev} restored as draft`); }}
+            onRestore={async (rev) => { try { await ws({ type: "bas_wiresheet/restore", sheet_id: sheetId, revision: rev, expected_version: draftVersion }); } catch (e) { if (conflictPrompt(e)) return; throw e; } await loadSheet(sheetId); setDialog(null); notify(`Revision ${rev} restored as draft`); }}
             onDeploy={(rev) => setDialog({ kind: "deploy", rev })} />
         )}
-        {dialog && dialog.kind === "send" && <SendDialog ws={ws} sheet={sheet} dirty={dirty} onSaved={async () => { setDirty(false); await refreshList(); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); }} onClose={() => setDialog(null)} onDone={async () => setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId }))} />}
+        {dialog && dialog.kind === "send" && <SendDialog ws={ws} sheet={sheet} draftVersion={draftVersion} onClose={() => setDialog(null)}
+          onDone={async (r) => { if (r.draft_updated !== false) setDirty(false); else notify("Sent. The draft was changed elsewhere meanwhile: it keeps that change; the sent content is saved as a revision", "warn");
+            await refreshList(); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); }} />}
         {dialog && dialog.kind === "t3upload" && <T3UploadDialog ws={ws} sheetId={sheetId} instance={t3Instance} slot={meta.t3000.program_slot} imported={imported}
+          conflict={slotConflict} onReconcile={() => setDialog({ kind: "reconcile", instance: t3Instance, slot: meta.t3000.program_slot })}
           canSend={!imported && !sheetLocked && errors.length === 0} onSend={() => setDialog({ kind: "send" })} onClose={() => setDialog(null)} onChanged={async () => setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId }))} />}
+        {dialog && dialog.kind === "expose" && nodeById[dialog.id] && <ExposeDialog ws={ws} Modal={Modal} sheet={sheet} block={nodeById[dialog.id].data.block}
+          def={catalog.blocks[nodeById[dialog.id].data.block.type]} dirty={dirty} unrestricted={!CONFIRM.on} onClose={() => setDialog(null)}
+          onSend={() => setDialog({ kind: "send" })}
+          onApply={(ex) => updateBlock(dialog.id, (b) => { if (Object.keys(ex).length) b.expose = ex; else delete b.expose; return b; })} />}
+        {dialog && dialog.kind === "compare" && info && <CompareDialog ws={ws} Modal={Modal} sheetId={sheetId} revisions={info.revisions}
+          onClose={() => setDialog(null)} onLocate={locateOnCanvas} />}
+        {dialog && dialog.kind === "find" && <FindSheetDialog ws={ws} Modal={Modal} onClose={() => setDialog(null)}
+          onOpen={async (id) => { setDialog(null); if (dirty && !window.confirm("Discard unsaved changes on this sheet?")) return; await loadSheet(id); }}
+          onReconcile={(tgt) => { const [, i, p] = tgt.split(":"); setDialog({ kind: "reconcile", instance: Number(i), slot: Number(p) }); }} />}
+        {dialog && dialog.kind === "reconcile" && <ReconcileDialog ws={ws} Modal={Modal} instance={dialog.instance} slot={dialog.slot} onClose={() => setDialog(null)}
+          onDone={async () => { await refreshList(); if (sheetId) setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); }} />}
+        {dialog && dialog.kind === "conflict" && <DraftConflictDialog Modal={Modal} message={dialog.message} onClose={() => setDialog(null)}
+          onReload={async () => { setDialog(null); await loadSheet(sheetId); notify("Reloaded the saved draft"); }} onSaveCopy={saveAsCopy} />}
         {dialog && dialog.kind === "delete" && <DeleteDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)} onDone={async () => { setDialog(null); const r = await ws({ type: "bas_wiresheet/list" }); await refreshList(); if (r.sheets.length) await loadSheet(r.sheets[0].id); else window.location.reload(); notify("Sheet deleted"); }} />}
         {dialog && dialog.kind === "editable" && <EditableDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)}
           onPick={(bid) => { setDialog(null); setSelection({ kind: "node", id: bid }); const n = nodeById[bid]; if (n) rf.setCenter(n.position.x + 120, n.position.y + 60, { zoom: 1.1, duration: 300 }); }}
@@ -1213,9 +1327,10 @@ function CommitDialog({ onClose, onCommit }) {
     </Modal>
   );
 }
-function RevisionsDialog({ info, role, onClose, onView, onRestore, onDeploy }) {
+function RevisionsDialog({ info, role, onClose, onView, onRestore, onDeploy, onCompare }) {
   return (
     <Modal title="Revisions" onClose={onClose}>
+      {info.revisions.length > 1 && <button className="btn sm" onClick={onCompare} data-testid="compare-revisions">Compare Revisions…</button>}
       <table className="simtab">
         <thead><tr><th>Revision</th><th>Saved</th><th>By</th><th>Note</th><th></th></tr></thead>
         <tbody>
@@ -1313,18 +1428,20 @@ function SheetAccess({ ws, sheetId, info, onSaved }) {
 }
 
 /* One-step send: save revision, compile, compare with the controller, then write + verify + start with one click. */
-function SendDialog({ ws, sheet, dirty, onSaved, onClose, onDone }) {
+function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
+  // Preview first, without saving: the local draft is compiled as it is and the slot is read. Nothing is saved, no
+  // revision is created and nothing is written until Send is confirmed; closing the dialog leaves everything as it was.
   const [check, setCheck] = useState(null);
   const [err, setErr] = useState(null);
+  const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(true);
   const [start, setStart] = useState(true);
   const [done, setDone] = useState(null);
   const run = async () => {
-    setBusy(true); setErr(null); setCheck(null);
+    setBusy(true); setErr(null); setCheck(null); setStale(false);
     try {
-      if (dirty) await ws({ type: "bas_wiresheet/save_draft", sheet });
-      const r = await ws({ type: "bas_wiresheet/t3_send_check", sheet_id: sheet.id });
-      setCheck(r); setStart(true); await onSaved();
+      const r = await ws({ type: "bas_wiresheet/t3_send_preview", sheet, expected_version: draftVersion });
+      setCheck(r); setStart(true);
     } catch (e) { setErr(e.message); }
     setBusy(false);
   };
@@ -1332,22 +1449,26 @@ function SendDialog({ ws, sheet, dirty, onSaved, onClose, onDone }) {
   const send = async () => {
     setBusy(true); setErr(null);
     try {
-      const r = await ws({ type: "bas_wiresheet/t3_send_apply", token: check.token, start });
-      if (!r.ok) throw new Error(`Send failed: ${r.error}. Previous program ${r.restored ? "restored" : "NOT restored: " + (r.restore_error || "")}`);
-      setDone(r); await onDone();
-    } catch (e) { setErr(e.message); }
+      // the plan is bound to this exact content, the draft version and the slot state: any change asks for a new preview
+      const r = await ws({ type: "bas_wiresheet/t3_send_apply", token: check.token, start, sheet });
+      if (!r.ok) throw new Error(`Send failed: ${r.error}. Previous program ${r.restored ? "restored" : "NOT restored: " + (r.restore_error || "")}. Recorded as a failed send of revision ${r.revision}.`);
+      setDone(r); await onDone(r);
+    } catch (e) {
+      setErr(e.message);
+      if (/preview again|changed since the check|plan_required|expired/i.test(e.message || "")) setStale(true);
+    }
     setBusy(false);
   };
   const t3 = sheet.t3000 || {};
   return (
     <Modal title="Send to Controller" onClose={onClose}
       actions={check && !done && <button className="btn primary" disabled={busy} onClick={send} data-testid="send-apply">{check.kind === "replace" ? `Replace Program ${check.program}` : `Load Program ${check.program}`}{start ? " and Run" : ""}</button>}>
-      {busy && !check && !done && <div className="muted" data-testid="send-busy">{dirty ? "Saving, compiling and reading the controller…" : "Compiling and reading the controller…"}</div>}
+      {busy && !check && !done && <div className="muted" data-testid="send-busy">Compiling the draft and reading the controller (nothing is saved)…</div>}
       {err && <div className="errtxt" data-testid="send-error">{err}</div>}
-      {err && !check && <button className="btn" onClick={run}>Try Again</button>}
+      {err && (!check || stale) && <button className="btn" onClick={run} data-testid="send-repreview">{stale ? "Preview Again" : "Try Again"}</button>}
       {check && !done && <div data-testid="send-check">
         <div className="send-steps">
-          <span className="ok-txt">✓ {check.committed ? `Saved as revision ${check.revision}` : `Revision ${check.revision}`}</span>
+          <span className="muted" data-testid="send-not-saved">{check.new_revision ? "Not saved yet: confirming saves this draft as a new revision" : `Same as revision ${check.revision}`}</span>
           <span className="ok-txt">✓ Compiled · {check.new_bytes} bytes</span>
           <span className="ok-txt">✓ Controller read</span>
         </div>
@@ -1369,7 +1490,7 @@ function SendDialog({ ws, sheet, dirty, onSaved, onClose, onDone }) {
   );
 }
 
-function T3UploadDialog({ ws, sheetId, instance, slot, imported, canSend, onSend, onClose, onChanged }) {
+function T3UploadDialog({ ws, sheetId, instance, slot, imported, canSend, onSend, onClose, onChanged, conflict, onReconcile }) {
   // Reads the slot's real state from the controller (read only) and starts, stops or removes whatever program is in it,
   // whether it was loaded by this sheet, by Send or by T3000. Loading this sheet goes through Send to Controller.
   const [st, setSt] = useState(null);
@@ -1401,6 +1522,8 @@ function T3UploadDialog({ ws, sheetId, instance, slot, imported, canSend, onSend
           <label className="field"><span>Type <b className="mono">PROGRAM {slot}</b> to erase</span><input data-confirm value={typed} onChange={(e) => setTyped(e.target.value)} /></label>
           <button className="btn danger" disabled={busy || !typedOk(typed, `PROGRAM ${slot}`)} onClick={() => control("remove")} data-testid="t3-remove">Remove from Controller</button>
         </div>}
+        {conflict && <div className="warn-txt" data-testid="t3-slot-conflict">More than one sheet is recorded as loaded on this slot.
+          <button className="btn sm" onClick={onReconcile} data-testid="t3-reconcile">Reconcile…</button></div>}
         <hr />
         <button className="btn primary" disabled={!canSend} title={imported ? "This sheet documents the program; make an editable copy to load it" : ""} onClick={onSend} data-testid="t3-send-from-ctl">Send This Sheet to Controller…</button>
         <p className="muted small">Send saves a revision if needed, shows the difference with what the controller holds, keeps a backup and loads it.</p>
