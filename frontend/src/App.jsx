@@ -84,6 +84,7 @@ function BlockNode({ id, data, selected }) {
   const eq = b.type === "entity_input" && b.params && b.params.equipment && c.equipment[b.params.equipment];
   const disp = c.snapshot && c.snapshot.displays[id];
   const fr = out && out.outputs.status;
+  const title = blockTitle(b, def, c, id); // top: what it is; the line below: its number, value or address
   const tr = c.trace;
   const tcls = !tr ? "" : tr.start.id === id && tr.start.kind !== "point" ? "trace-start" : tr.up.has(id) && tr.down.has(id) ? "trace-both"
     : tr.up.has(id) ? "trace-up" : tr.down.has(id) ? "trace-down" : "trace-dim";
@@ -96,7 +97,7 @@ function BlockNode({ id, data, selected }) {
         <span className="blk-cat">{(CATEGORY_STYLE[def.category] || {}).tag || def.category}</span>
         {eq && <span className="badge comm" title={`${b.params.equipment}: ${eq.status} since ${eq.since}`}>Commissioning Pending</span>}
       </div>
-      <div className="blk-title" data-testid={`title-${id}`}>{(b.type === "status_display" && b.params && b.params.label) || b.label || (b.params && b.params.label) || ((b.type === "t3_read" || b.type === "t3_write") && pointName(c.t3Points, b.params && b.params.point)) || id}</div>
+      <div className={`blk-title ${title.none ? "muted" : ""}`} data-testid={`title-${id}`}>{title.text}</div>
       {b.type === "entity_input" && <div className="blk-sub mono">{(b.params && b.params.entity_id) || "No entity selected"}</div>}
       {b.type === "data_freshness" && <div className="blk-sub">Stale after {b.params && b.params.stale_after_s} s</div>}
       {(b.type === "on_delay" || b.type === "off_delay") && (
@@ -104,11 +105,7 @@ function BlockNode({ id, data, selected }) {
       )}
       {b.type === "constant" && <div className="blk-sub mono">{String(b.params && b.params.value)} {b.params && b.params.unit}</div>}
       {b.type === "compare" && <div className="blk-sub mono">A {b.params && b.params.op} B</div>}
-      {(b.type === "t3_read" || b.type === "t3_write") && <div className="blk-sub">{b.params && b.params.point
-        ? (pointName(c.t3Points, b.params.point)
-          ? <><b className="pt-label" data-testid={`pt-label-${id}`}>{pointName(c.t3Points, b.params.point)}</b> <span className="mono muted">{String(b.params.point).toUpperCase()}</span></>
-          : <span className="mono">{String(b.params.point).toUpperCase()}</span>)
-        : "No point selected"}</div>}
+      {(b.type === "t3_read" || b.type === "t3_write") && <div className="blk-sub mono" data-testid={`pt-number-${id}`}>{b.params && b.params.point ? String(b.params.point).toUpperCase() : "No point selected"}</div>}
       {(b.type === "modbus_read" || b.type === "modbus_write") && <div className="blk-sub mono" data-testid={`mb-${id}`}>ID {b.params.slave} · {MB_SHORT[b.params.register_type] || b.params.register_type} {b.params.address}{b.params.scale !== undefined && Number(b.params.scale) !== 1 ? ` · ×${b.params.scale}` : ""}</div>}
       {b.type === "cb_unmapped" && <div className="blk-sub mono" style={{ whiteSpace: "pre-wrap", maxWidth: 260 }}>{b.params.code}</div>}
       {(b.type === "cb_local_read" || b.type === "cb_local_write") && <div className="blk-sub mono">{b.params.name}</div>}
@@ -300,6 +297,29 @@ function ParamField({ def, value, onChange, readOnly, hass, error, options }) {
 }
 
 /** Point label as configured on the controller (falls back to null when the point is unknown). */
+// The block's title says what it is; the line below gives its number, value or address. A title never repeats that line.
+const own = (t, not) => { const v = t === undefined || t === null ? "" : String(t).trim(); return v && !not.some((n) => n && v.toUpperCase() === String(n).trim().toUpperCase()) ? v : null; };
+function blockTitle(b, def, c, id) {
+  const p = b.params || {};
+  if (b.type === "t3_read" || b.type === "t3_write") {
+    const pt = p.point ? String(p.point).toUpperCase() : "";
+    // the controller's label or description of the point; a block name that only repeats the point number does not count
+    const name = (c.pointLabel && c.pointLabel(pt)) || own(String(b.label || "").replace(new RegExp(`^${pt}\\b\\s*`, "i"), ""), [pt, def.label]);
+    return name ? { text: name } : { text: pt ? "No label on the controller" : def.label, none: !!pt };
+  }
+  if (b.type === "status_display") return { text: own(p.label, []) || own(b.label, []) || def.label };
+  if (b.type === "constant") return { text: own(b.label, [p.value, `${p.value} ${p.unit || ""}`, def.label]) || def.label };
+  if (b.type === "cb_local_read" || b.type === "cb_local_write") return { text: own(b.label, [p.name, def.label]) || def.label };
+  if (b.type === "entity_input") {
+    const st = p.entity_id && c.hass && c.hass.states[p.entity_id];
+    return { text: own(b.label, [p.entity_id, def.label]) || (st && own(st.attributes.friendly_name, [p.entity_id])) || def.label };
+  }
+  // the summary shown below the title (A > B, Delay 60 s, 0 to 100...) never doubles as the title
+  const summary = { compare: `A ${p.op} B`, on_delay: `Delay ${p.delay_s} s`, off_delay: `Delay ${p.delay_s} s`, limit: `${p.low} to ${p.high}`,
+    hysteresis: `On ≥ ${p.on_above} · Off ≤ ${p.off_below}`, range_check: `${p.low} … ${p.high}`, cb_unmapped: p.code }[b.type];
+  return { text: own(b.label, [summary]) || own(p.label, [summary]) || def.label || id };
+}
+
 function pointName(points, point) {
   if (!points || !point) return null;
   const r = points.find((x) => `${x.category}${x.index}` === String(point).toUpperCase());
@@ -686,23 +706,31 @@ function Editor({ hass, boot, initialSheet }) {
   }, [t3Instance, hasOutPanel, ws]);
   // Controller faceplates: point configuration straight from the controller point tables (labels, ranges, switches)
   const hasPanel = !!(sheet && sheet.blocks.some((b) => PANEL_TYPES[b.type]));
+  // point tables needed on this sheet: IN and OUT for faceplates, plus the kinds its point blocks use (for their labels)
+  const tableKinds = useMemo(() => {
+    const k = new Set(hasPanel ? ["IN", "OUT"] : []);
+    (sheet ? sheet.blocks : []).forEach((b) => { const m = (b.type === "t3_read" || b.type === "t3_write") && /^(IN|OUT|VAR)\d+$/i.exec(String((b.params || {}).point || "")); if (m) k.add(m[1].toUpperCase()); });
+    return ["IN", "OUT", "VAR"].filter((x) => k.has(x));
+  }, [sheet && sheet.blocks, hasPanel]); // eslint-disable-line
   const [t3Table, setT3Table] = useState(null);
   const [tableTick, setTableTick] = useState(0);
   useEffect(() => {
-    if (!t3Instance || !hasPanel) { setT3Table(null); return undefined; }
+    if (!t3Instance || !tableKinds.length) { setT3Table(null); return undefined; }
     let stop = false;
     // labels, ranges and switches change rarely: read on open, then every 60 s in Live Monitoring, one table at a time
     const load = async () => {
       const get = async (k, background) => { try { return (await ws({ type: "bas_wiresheet/t3_point_table", instance: t3Instance, category: k, background })).points; } catch { return null; } };
       const bg = mode === MODE.LIVE;
-      const IN = await get("IN", bg);
-      const OUT = await get("OUT", bg);
-      if (!stop && (IN || OUT)) setT3Table((old) => ({ IN: IN || (old && old.IN) || [], OUT: OUT || (old && old.OUT) || [], at: Date.now() }));
+      for (const k of tableKinds) { // one table at a time; each one is used as soon as it arrives
+        const rows = await get(k, bg);
+        if (stop) return;
+        if (rows) setT3Table((old) => ({ ...(old || {}), [k]: rows, at: Date.now() }));
+      }
     };
     if (mode !== MODE.LIVE) { load(); return () => { stop = true; }; }
     const cancel = pollLoop(load, 60000);
     return () => { stop = true; cancel(); };
-  }, [t3Instance, hasPanel, mode, tableTick, ws]);
+  }, [t3Instance, tableKinds.join(","), mode, tableTick, ws]); // eslint-disable-line
   // Live Monitoring of T3000 sheets: timers and locals from the running program (read only, every 10 s)
   const t3Slot = meta && meta.mode === "t3000" && meta.t3000 ? meta.t3000.program_slot : null;
   const t3Imported = !!(meta && meta.t3000 && meta.t3000.imported);
@@ -1063,7 +1091,19 @@ function Editor({ hass, boot, initialSheet }) {
     try { return { start: traceStart, ...traceSignal(sheet, catalog, traceStart, RT.expandMacros) }; } catch { return null; }
   }, [traceStart, sheet, catalog]);
   const wiredOut = useMemo(() => new Set(edges.map((e) => `${e.source}:${e.sourceHandle}`)), [edges]);
-  const ctx = { openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
+  // what a controller point is: its label (or description) from HA, from the controller's tables or from Live reads
+  const pointLabel = useCallback((pt) => {
+    if (!pt) return null;
+    const fromHa = pointName(t3Points, pt);
+    if (fromHa) return fromHa;
+    const m = /^(IN|OUT|VAR)(\d+)$/.exec(pt);
+    const row = m && t3Table && (t3Table[m[1]] || []).find((r) => Number(r.index) === Number(m[2]));
+    const own2 = (t) => t && String(t).trim() && String(t).trim().toUpperCase() !== pt ? String(t).trim() : null;
+    if (row && (own2(row.label) || own2(row.description))) return own2(row.label) || own2(row.description);
+    const live = (ctlRows || []).find((r) => `${r.category}${r.index}` === pt);
+    return live ? own2(live.label) : null;
+  }, [t3Points, t3Table, ctlRows]);
+  const ctx = { pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
 
   const selNode = selection && selection.kind === "node" && nodeById[selection.id];
   const trendEntity = (() => {
