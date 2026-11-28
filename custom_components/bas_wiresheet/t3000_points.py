@@ -217,3 +217,20 @@ def read_values(client, names) -> dict[str, dict[str, Any]]:
             out[f"{kind}{n}"] = {"value": d["value"], "digital": d["digital_analog"] == "digital", "manual": d["auto_manual"] == "manual",
                                  "label": d["label"], "units": d.get("units") or ""}
     return out
+
+
+def write_var_value(client, expected_device: int, index: int, value: float, tolerance: float = 0.0005) -> dict:
+    """Write one VAR's value and read it back: the write counts only if the controller kept that value. Used for HVAC
+    parameters adjusted from Home Assistant (the program only reads that VAR, so the value must stay as written)."""
+    if client.identify() != expected_device:
+        raise UploadRefused("Wrong controller at this address")
+    before = read_struct(client, "VAR", index)
+    changes: dict[str, Any] = {"value": value}
+    if decode("VAR", before)["digital_analog"] == "digital":  # a VAR never configured reads as digital (0/1 only)
+        changes["digital_analog"] = "analog"
+    target = encode_changes("VAR", before, changes)
+    write_struct(client, "VAR", index, target)
+    got = decode("VAR", read_struct(client, "VAR", index))["value"]
+    if got is None or abs(float(got) - float(value)) > tolerance:
+        raise BacnetError(f"VAR{index}: the controller did not keep {value} (read back {got})")
+    return {"ok": True, "before": decode("VAR", before)["value"], "after": got}

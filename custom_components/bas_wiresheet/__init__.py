@@ -40,11 +40,11 @@ from .const import (
 from . import t3000, t3000_alarms, t3000_bacnet, t3000_basic, t3000_import, t3000_points, t3000_policy, t3000_settings, t3000_snapshot, t3000_tables, t3000_toolchain
 from .controller_tools import AlarmWatch, SnapshotStore
 from .t3000_policy import make_guard
-from . import program_watch
+from . import exposure, program_watch, slots
 from .program_watch import ProgramWatch
 from .sheet_runner import SheetRunner
 from .nodered import NodeRedClient, NodeRedError
-from .repository import RepoError, SheetRepository
+from .repository import DraftConflict, RepoError, SheetRepository
 from .validation import ID_RE, has_errors, load_catalog, validate_sheet
 
 _LOGGER = logging.getLogger(__name__)
@@ -225,6 +225,18 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
 
     alarm_watch = AlarmWatch(hass, _alarm_devices, _alarm_run, repo.add_audit, conf.get("t3000", {}).get("alarm_poll_s", 60))
     data["alarm_watch"] = alarm_watch
+    # HVAC parameters exposed to Home Assistant: number / sensor entities fed from the controller's VARs
+    from .exposure_ha import ExposureManager
+
+    async def _expose_run(instance: int, fn, background: bool):
+        return await _t3_run(hass, instance, _t3_require(hass, instance), fn, background=background)
+
+    exposures = ExposureManager(hass, repo, lambda: load_catalog()["blocks"], _expose_run,
+                                lambda uid, sid: _user_may_adjust(hass, uid, sid), lambda inst, var: _var_protected(hass, inst, var), repo.add_audit)
+    exposures.number_add, exposures.sensor_add = data.get("number_add"), data.get("sensor_add")
+    data["exposures"] = exposures
+    hass.async_create_task(discovery.async_load_platform(hass, "number", DOMAIN, {}, config))
+    hass.async_create_task(exposures.refresh())
     if data.get("sensor_add"):  # the sensor platform was set up first
         alarm_watch.add_entities = data["sensor_add"]
     @callback
@@ -266,7 +278,9 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         require_admin=False,
         config={"version": VERSION},
     )
-    for handler in (ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_list, ws_get, ws_validate, ws_save_draft, ws_import, ws_commit, ws_restore,
+    for handler in (ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview,
+                    ws_t3_send_preview, ws_t3_expose_status, ws_t3_expose_assign, ws_t3_expose_init, ws_t3_expose_set,
+                    ws_t3_reconcile_apply, ws_list, ws_get, ws_validate, ws_save_draft, ws_import, ws_commit, ws_restore,
                     ws_deploy_preview, ws_deploy, ws_rollback, ws_target_status, ws_subscribe_live, ws_push_result,
                     ws_t3_devices, ws_t3_points, ws_t3_compile, ws_delete_sheet, ws_t3_program_list, ws_t3_program_read,
                     ws_t3_upload_plan, ws_t3_upload_apply, ws_t3_program_control, ws_t3_program_to_sheet, ws_t3_prog_file,
@@ -288,6 +302,27 @@ def _asset_hash(p: Path) -> str:
 
 
 # ---------------- permissions ----------------
+
+async def _user_may_adjust(hass: HomeAssistant, user_id: str | None, sheet_id: str) -> bool:
+    """An adjustment of an exposed HVAC parameter: allowed for Wire Sheet editors of that sheet. A call without a user
+    (an automation or script run by Home Assistant itself) is allowed; limits and the active link are still checked."""
+    if user_id is None:
+        return True
+    user = await hass.auth.async_get_user(user_id)
+    if user is None or _role(hass, user) != "editor":
+        return False
+    allowed = _repo(hass).editors_of(sheet_id)
+    return not allowed or user.is_admin or user.id in allowed
+
+
+def _var_protected(hass: HomeAssistant, instance: int, var: str) -> str | None:
+    """Safety and commissioning locks always apply to exposed VARs (the operator's unlock setting does not)."""
+    t3conf = hass.data[DOMAIN]["conf"].get("t3000", {})
+    devcfg = t3000_policy.device_configs(t3conf).get(int(instance))
+    texts = _t3_point_texts(hass, int(instance))
+    state, reason = t3000_policy.protection(devcfg, "VAR", int(var[3:]), f"{var} {texts.get(var, '')}", False)
+    return (reason or "locked") if state == "locked" else None
+
 
 def _role(hass: HomeAssistant, user) -> str:
     conf = hass.data[DOMAIN]["conf"]
@@ -1549,6 +1584,7 @@ async def ws_t3_program_state(hass, connection, msg):
         connection.send_error(msg["id"], "t3000", str(err))
         return
     cache[(instance, slot)] = result
+    await _repo(hass).note_slot_state(slots.target(instance, slot), {"on": result["on"], "logic": result["logic"], "used": result["used"]})
     connection.send_result(msg["id"], result)
 
 
@@ -1713,6 +1749,11 @@ async def ws_delete_sheet(hass, connection, msg):
     except RepoError as err:
         connection.send_error(msg["id"], "not_allowed", str(err))
         return
+    await hass.data[DOMAIN]["exposures"].forget_sheet(msg["sheet_id"])
+    runner = hass.data[DOMAIN].get("runner")
+    if runner is not None:  # a deleted sheet leaves no published sensors behind
+        await runner.stop(msg["sheet_id"])
+        runner.prune_displays(msg["sheet_id"])
     connection.send_result(msg["id"], {"deleted": msg["sheet_id"]})
 
 
@@ -1768,9 +1809,229 @@ async def ws_t3_slot_control(hass, connection, msg):
         connection.send_error(msg["id"], "t3000", str(err))
         return
     await _panel_changed(hass, instance, slot)
+    tgt = slots.target(instance, slot)
+    if action == "remove":
+        await _repo(hass).note_slot_state(tgt, {"on": False, "logic": None, "used": 0})
+    else:  # started or stopped: same program, new on/off state
+        prev = _repo(hass).slot_states().get(tgt) or {}
+        await _repo(hass).note_slot_state(tgt, {"on": action == "start", "logic": prev.get("logic"), "used": prev.get("used")})
     await _repo(hass).add_audit({"by": _user_label(connection), "action": f"program_{action}", "target": f"t3000:{instance}:{slot}", "ok": True,
                                  "detail": f"Program {slot} {action}"})
     connection.send_result(msg["id"], result)
+
+
+def _slot_read(client, instance: int, slot: int) -> dict:
+    """Read only: what the slot holds now (on/off, size, logic digest of the code)."""
+    if client.identify() != instance:
+        raise t3000_bacnet.UploadRefused("Wrong controller at this address")
+    point = client.read_point(slot - 1)
+    code = client.read_code(slot - 1)
+    used = t3000_bacnet.code_used_length(code)
+    return {"on": t3000_bacnet.describe_status(point)["on"], "used": used, "logic": t3000_import.logic_digest(code) if used else None,
+            "stable": t3000_bacnet.stable_status(point).hex()}
+
+
+RECONCILE_TTL_S = 300
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_reconcile_preview", vol.Required("instance"): int,
+                                  vol.Required("slot"): vol.All(int, vol.Range(min=1, max=16))})
+@websocket_api.async_response
+async def ws_t3_reconcile_preview(hass, connection, msg):
+    """Read the slot and say which sheet's association to keep. Reads the controller only; changes nothing."""
+    if not _require_editor(hass, connection, msg):
+        return
+    instance, slot = msg["instance"], msg["slot"]
+    tgt = slots.target(instance, slot)
+    try:
+        cfg = _t3_require(hass, instance)
+        state = await _t3_run(hass, instance, cfg, lambda c: _slot_read(c, instance, slot))
+    except T3_ERRORS as err:
+        connection.send_error(msg["id"], "t3000", str(err))
+        return
+    repo = _repo(hass)
+    await repo.note_slot_state(tgt, state)
+
+    def logic_of(a):
+        try:
+            return _t3_loaded_logic(hass, a["sheet_id"], slots.latest_by_target(repo.get(a["sheet_id"]))[tgt])
+        except (RepoError, KeyError):
+            return None
+
+    plan = await hass.async_add_executor_job(slots.reconcile_plan, repo.all_sheets(), tgt, state["logic"], logic_of)
+    out = {**plan, "slot": {"on": state["on"], "used": state["used"], "empty": not state["used"]}}
+    if plan["decision"] == "keep_one":
+        token = secrets.token_urlsafe(18)
+        hass.data[DOMAIN].setdefault("t3_reconcile", {})[token] = {
+            "user": connection.user.id if connection.user else None, "expires": time.time() + RECONCILE_TTL_S, "instance": instance, "slot": slot,
+            "target": tgt, "keep": plan["keep"], "supersede": plan["supersede"], "fingerprint": plan["fingerprint"],
+            "slot_logic": state["logic"], "slot_stable": state["stable"]}
+        out["token"] = token
+    connection.send_result(msg["id"], out)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_reconcile_apply", vol.Required("token"): str})
+@websocket_api.async_response
+async def ws_t3_reconcile_apply(hass, connection, msg):
+    """Keep one association, mark the others Superseded. Checks the slot (read only) and the records again first.
+    Changes the Wire Sheet records only: never writes, starts, stops, restores or erases a controller program."""
+    if not _require_editor(hass, connection, msg):
+        return
+    p = hass.data[DOMAIN].setdefault("t3_reconcile", {}).pop(msg["token"], None)
+    if not p or p["expires"] < time.time() or p["user"] != (connection.user.id if connection.user else None):
+        connection.send_error(msg["id"], "plan_required", "Preview expired, already used or owned by another user; preview again")
+        return
+    try:
+        cfg = _t3_require(hass, p["instance"])
+        state = await _t3_run(hass, p["instance"], cfg, lambda c: _slot_read(c, p["instance"], p["slot"]))
+    except T3_ERRORS as err:
+        connection.send_error(msg["id"], "t3000", str(err))
+        return
+    if state["logic"] != p["slot_logic"] or state["stable"] != p["slot_stable"]:
+        connection.send_error(msg["id"], "conflict", "The program in the slot changed since the preview; preview again")
+        return
+    repo = _repo(hass)
+    try:
+        done = await repo.supersede(p["target"], p["keep"], p["supersede"], p["fingerprint"], _user_label(connection),
+                                    "Reconciled: the program in the slot matches another sheet")
+    except RepoError as err:
+        connection.send_error(msg["id"], "conflict", str(err))
+        return
+    await repo.note_slot_state(p["target"], state)
+    await repo.add_audit({"by": _user_label(connection), "action": "reconcile", "target": p["target"], "ok": True,
+                          "detail": f"Kept {p['keep']}; superseded {', '.join(done) or 'none'} (records only, controller not written)"})
+    await hass.data[DOMAIN]["exposures"].refresh()
+    connection.send_result(msg["id"], {"kept": p["keep"], "superseded": done})
+
+
+# ---------------- HVAC parameters exposed to Home Assistant ----------------
+
+def _expose_meta(hass, sheet: dict) -> list[dict]:
+    return exposure.exposures_of(sheet, load_catalog()["blocks"])
+
+
+async def _read_vars(hass, instance: int, names: list[str], background: bool = False) -> dict[str, float | None]:
+    if not names:
+        return {}
+    vals = await _t3_run(hass, instance, _t3_require(hass, instance),
+                         lambda c: t3000_points.read_values(c, sorted(set(names))), background=background)
+    return {k: (v or {}).get("value") for k, v in vals.items()}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_expose_status", vol.Required("sheet"): dict})
+@websocket_api.async_response
+async def ws_t3_expose_status(hass, connection, msg):
+    """Read only. Each exposed parameter of the (draft) sheet: VAR, link status, current value from the controller and
+    the Home Assistant entity it has or will get."""
+    sheet = msg["sheet"]
+    items = _expose_meta(hass, sheet)
+    mgr = hass.data[DOMAIN]["exposures"]
+    links = mgr.links
+    values, err = {}, None
+    inst = (sheet.get("t3000") or {}).get("device_instance")
+    if items and inst is not None:
+        try:
+            values = await _read_vars(hass, int(inst), [x["var"] for x in items if x["var"]], background=True)
+        except (*T3_ERRORS, ValueError) as e:
+            err = str(e)
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.util import slugify
+    reg = er.async_get(hass)
+    init = _repo(hass).initialized_vars()
+    out = []
+    for x in items:
+        domain = "number" if x["mode"] == "adjustable" else "sensor"
+        eid = reg.async_get_entity_id(domain, DOMAIN, f"bas_wiresheet_expose:{x['key']}") or f"{domain}.{slugify(exposure.entity_name(x))}"
+        v = values.get(x["var"]) if x["var"] else None
+        st = exposure.status_of(x, links, init, v)
+        out.append({**x, "status": st, "status_text": exposure.STATUS_TEXT[st], "value": v, "entity_id": eid,
+                    "protected": _var_protected(hass, x["instance"], x["var"]) if x["var"] else None})
+    connection.send_result(msg["id"], {"items": out, "read_error": err})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_expose_assign", vol.Required("sheet"): dict,
+                                  vol.Required("count"): vol.All(int, vol.Range(min=1, max=40))})
+@websocket_api.async_response
+async def ws_t3_expose_assign(hass, connection, msg):
+    """Read only: free VARs for new exposures. Free = no program of the controller uses it (all 16 read now), not used by
+    this sheet, not a work variable, not exposed by another sheet, not locked. The panel puts them in the draft."""
+    if not _require_editor(hass, connection, msg):
+        return
+    sheet = msg["sheet"]
+    inst = (sheet.get("t3000") or {}).get("device_instance")
+    try:
+        cfg = _t3_require(hass, inst)
+        progs = await _t3_run(hass, inst, cfg, program_watch._read_all(inst))
+        listings = await hass.async_add_executor_job(lambda: [t3000_toolchain.decompile(code) for _st, code in progs if any(code)])
+    except (*T3_ERRORS, IndexError, struct.error) as err:
+        connection.send_error(msg["id"], "t3000", f"Could not read the controller programs to find free VARs: {err}")
+        return
+    free = t3000_import.free_vars(listings, sheet)
+    try:
+        work = set(t3000_basic.expand_points((sheet.get("t3000") or {}).get("work_vars") or []))
+    except ValueError:
+        work = set()
+    taken = {m["var"] for m in _repo(hass).exposure_registry().values() if m.get("instance") == inst and m.get("var")}
+    taken |= {x["var"] for x in _expose_meta(hass, sheet) if x["var"]}
+    free = [v for v in free if v not in work and v not in taken and not _var_protected(hass, inst, v)]
+    if len(free) < msg["count"]:
+        connection.send_error(msg["id"], "no_free_vars", f"Only {len(free)} free VARs on controller {inst}")
+        return
+    connection.send_result(msg["id"], {"vars": free[: msg["count"]]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_expose_init", vol.Required("sheet_id"): str,
+                                  vol.Required("keys"): [str], vol.Optional("confirm", default=""): str})
+@websocket_api.async_response
+async def ws_t3_expose_init(hass, connection, msg):
+    """Explicit action: write the design value into newly provisioned VARs of adjustable parameters (saved draft), with
+    read-back. Refused for a VAR the loaded program already uses (adjust that one from its entity: its value is kept)."""
+    if not _require_editor(hass, connection, msg) or not _sheet_allowed(hass, connection, msg, msg["sheet_id"]):
+        return
+    if not _confirmed(hass, msg.get("confirm"), "INITIALIZE"):
+        connection.send_error(msg["id"], "confirm", "Type INITIALIZE to confirm")
+        return
+    repo = _repo(hass)
+    try:
+        draft = repo.get(msg["sheet_id"])["draft"]
+    except RepoError as err:
+        connection.send_error(msg["id"], "not_found", str(err))
+        return
+    items = {x["key"]: x for x in _expose_meta(hass, draft)}
+    mgr = hass.data[DOMAIN]["exposures"]
+    done, refused = [], []
+    for k in msg["keys"]:
+        x = items.get(k)
+        if not x or x["mode"] != "adjustable" or not x["var"]:
+            refused.append({"key": k, "reason": "Not an adjustable parameter with a VAR in the saved draft"}); continue
+        if any(l["var"] == x["var"] and l["instance"] == x["instance"] for l in mgr.links.values()):
+            refused.append({"key": k, "reason": f"{x['var']} is used by the program now loaded: its value is kept; adjust it from its entity"}); continue
+        why = _var_protected(hass, x["instance"], x["var"]) or (None if exposure.in_range(x, x["design_value"]) else "design value outside the limits")
+        if why:
+            refused.append({"key": k, "reason": why}); continue
+        inst, idx = int(x["instance"]), int(x["var"][3:])
+        try:
+            r = await _t3_run(hass, inst, _t3_require(hass, inst), lambda c, inst=inst, idx=idx, v=x["design_value"]: t3000_points.write_var_value(c, inst, idx, float(v)))
+        except (*T3_ERRORS, ValueError) as err:
+            refused.append({"key": k, "reason": str(err)}); continue
+        await repo.note_initialized(inst, x["var"], r["after"], _user_label(connection))
+        await repo.add_audit({"by": _user_label(connection), "action": "hvac_init", "target": f"t3000:{inst}:{x['var']}", "ok": True,
+                              "detail": f"{exposure.entity_name(x)}: {x['var']} initialized to {r['after']} (read back)"})
+        done.append({"key": k, "var": x["var"], "value": r["after"]})
+    connection.send_result(msg["id"], {"initialized": done, "refused": refused})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_expose_set", vol.Required("key"): str, vol.Required("value"): vol.Coerce(float)})
+@websocket_api.async_response
+async def ws_t3_expose_set(hass, connection, msg):
+    """Adjust from the panel: same checks as the entity (permission, active link, limits, relations), write + read back."""
+    from homeassistant.exceptions import HomeAssistantError
+    try:
+        r = await hass.data[DOMAIN]["exposures"].set_value(msg["key"], msg["value"], connection.user.id if connection.user else None, by=_user_label(connection))
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "refused", str(err))
+        return
+    connection.send_result(msg["id"], r)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_program_read", vol.Required("instance"): int,
@@ -1788,7 +2049,8 @@ async def ws_t3_program_read(hass, connection, msg):
         listing = t3000_toolchain.decompile(code) if used else ""
         return {"program": slot, "status": status, "used": used, "empty": not any(code),
                 "sha256": hashlib.sha256(code[:used]).hexdigest() if used else None, "listing": listing,
-                "listing_safe": _listing_is_safe(code, listing) if used else True}
+                "listing_safe": _listing_is_safe(code, listing) if used else True,
+                "logic": t3000_import.logic_digest(code) if used else None}
 
     try:
         cfg = _t3_require(hass, instance)
@@ -1796,6 +2058,7 @@ async def ws_t3_program_read(hass, connection, msg):
     except T3_ERRORS as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
+    await _repo(hass).note_slot_state(slots.target(instance, slot), {"on": result["status"]["on"], "logic": result["logic"], "used": result["used"]})
     connection.send_result(msg["id"], result)
 
 
@@ -2120,6 +2383,104 @@ async def ws_t3_upload_plan(hass, connection, msg):
 # first load (empty program) or a replacement (existing program, running or not). Apply writes, verifies, keeps a backup
 # of the previous program (Restore in Programs) and starts the program when asked.
 
+async def _t3_send_prepare(hass, sheet: dict):
+    """Compile a T3000 sheet and read its slot (read only). Returns (built, code, kind, plan, backup, old_listing, running)."""
+    instance, slot = sheet["t3000"]["device_instance"], sheet["t3000"]["program_slot"]
+    cfg = _t3_require(hass, instance, slot)
+    devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
+    await _t3_fill_panel(hass, sheet)
+    built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance))
+    if "code_hex" not in built:
+        raise t3000_bacnet.UploadRefused("; ".join(i["message"] for i in built["issues"] if i["severity"] == "error"))
+    code = bytes.fromhex(built["code_hex"])
+
+    def check(client):
+        if client.identify() != instance:
+            raise t3000_bacnet.UploadRefused("Wrong controller at this address")
+        current = client.read_code(slot - 1)
+        used = t3000_bacnet.code_used_length(current)
+        old_listing = t3000_toolchain.decompile(current[:used]) if used else ""
+        if used:
+            plan, backup = t3000_bacnet.plan_replace(client, instance, slot, cfg["program_write_slots"], code, t3000_import.logic_digest)
+            return "replace", plan, backup, old_listing, plan.was_on
+        plan, backup = t3000_bacnet.plan_upload(client, instance, slot, cfg["program_write_slots"], code, allow_replace=True)
+        return "load", plan, backup, old_listing, False
+
+    kind, plan, backup, old_listing, running = await _t3_run(hass, instance, cfg, check)
+    return built, code, kind, plan, backup, old_listing, running
+
+
+def _same_content(a: dict, b: dict) -> bool:
+    strip = lambda x: {k: v for k, v in x.items() if k != "revision"}  # noqa: E731
+    return json.dumps(strip(a), sort_keys=True) == json.dumps(strip(b), sort_keys=True)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_send_preview", vol.Required("sheet"): dict,
+                                  vol.Optional("expected_version"): vol.Any(None, vol.All(int, vol.Range(min=0)))})
+@websocket_api.async_response
+async def ws_t3_send_preview(hass, connection, msg):
+    """Send to Controller, first step: compile the local draft as it is and read the slot. Saves nothing, creates no
+    revision and writes nothing to the controller; opening and cancelling it leaves everything as it was."""
+    sheet = copy.deepcopy(msg["sheet"])
+    if not _require_editor(hass, connection, msg) or not _sheet_allowed(hass, connection, msg, sheet.get("id")):
+        return
+    err = _check_sheet_shape(sheet)
+    if err or sheet.get("mode") != "t3000":
+        connection.send_error(msg["id"], "invalid", err or "Only T3000 program sheets can be sent to a controller")
+        return
+    if (sheet.get("t3000") or {}).get("imported"):
+        connection.send_error(msg["id"], "invalid", "This sheet documents an existing controller program and cannot be sent")
+        return
+    repo = _repo(hass)
+    try:
+        repo.check_draft_version(sheet["id"], msg.get("expected_version"))
+        rec = repo.get(sheet["id"])
+    except DraftConflict as e:
+        connection.send_error(msg["id"], "draft_conflict", str(e))
+        return
+    except RepoError as e:
+        connection.send_error(msg["id"], "invalid", str(e))
+        return
+    if has_errors(validate_sheet(sheet, known_entities=_known_entities(hass))):
+        connection.send_error(msg["id"], "invalid", "Fix the validation errors before sending")
+        return
+    instance, slot = sheet["t3000"]["device_instance"], sheet["t3000"]["program_slot"]
+    try:
+        built, code, kind, plan, backup, old_listing, running = await _t3_send_prepare(hass, sheet)
+    except (*T3_ERRORS, t3000_toolchain.ToolchainError) as err:
+        connection.send_error(msg["id"], "t3000", str(err))
+        return
+    # exposed HVAC parameters: the program will read these VARs at once, so each must already hold a valid value
+    exp = _expose_meta(hass, sheet)
+    adj = [x for x in exp if x["mode"] == "adjustable" and x["var"]]
+    try:
+        vals = await _read_vars(hass, instance, [x["var"] for x in adj])
+    except (*T3_ERRORS, ValueError) as err:
+        connection.send_error(msg["id"], "t3000", f"Could not read the exposed VARs: {err}")
+        return
+    bad = [x for x in adj if not exposure.in_range(x, vals.get(x["var"]))]
+    if bad:
+        connection.send_error(msg["id"], "expose_init", "Initialize these VARs before sending (Expose to Home Assistant > Initialize): " + "; ".join(
+            f"{x['var']} ({x['param_label']}) holds {vals.get(x['var'])}, outside {x['min']}-{x['max']} {x['unit']}".rstrip() for x in bad))
+        return
+    exposures_out = [{"var": x["var"], "param": x["param_label"], "block": x["block_label"], "mode": x["mode"], "value": vals.get(x["var"])} for x in exp if x["var"]]
+    pending = [f"{x['block_label']} {x['param_label']}" for x in exp if not x["var"]]
+    latest = rec["revisions"][-1] if rec["revisions"] else None
+    reuse = latest["rev"] if latest and _same_content(latest["sheet"], sheet) else None
+    same = kind == "replace" and plan.old_digest == t3000_import.logic_digest(code)
+    diff = list(difflib.unified_diff(old_listing.splitlines(), built["listing"].splitlines(), "controller", "sheet", lineterm="", n=1))
+    token = secrets.token_urlsafe(18)
+    hass.data[DOMAIN].setdefault("t3_send", {})[token] = {
+        "user": connection.user.id if connection.user else None, "expires": time.time() + PREVIEW_TTL_S, "kind": kind, "plan": plan, "code": code,
+        "backup": backup, "sheet_id": sheet["id"], "rev": reuse, "instance": instance, "slot": slot,
+        "preview": True, "sheet": sheet, "expected_version": msg.get("expected_version")}
+    connection.send_result(msg["id"], {
+        "token": token, "kind": kind, "same": same, "running": running, "committed": False, "revision": reuse, "new_revision": reuse is None,
+        "instance": instance, "program": slot, "new_bytes": len(code), "writes": built["writes"], "reads": built["reads"],
+        "modbus_reads": built.get("modbus_reads", []), "panel": built.get("panel"), "listing": built["listing"], "diff": diff,
+        "draft_version": rec.get("draft_version", 0), "expires_in_s": PREVIEW_TTL_S, "exposures": exposures_out, "exposures_pending": pending})
+
+
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_send_check", vol.Required("sheet_id"): str})
 @websocket_api.async_response
 async def ws_t3_send_check(hass, connection, msg):
@@ -2147,27 +2508,7 @@ async def ws_t3_send_check(hass, connection, msg):
         return
     instance, slot = sheet["t3000"]["device_instance"], sheet["t3000"]["program_slot"]
     try:
-        cfg = _t3_require(hass, instance, slot)
-        devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
-        await _t3_fill_panel(hass, sheet)
-        built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance))
-        if "code_hex" not in built:
-            raise t3000_bacnet.UploadRefused("; ".join(i["message"] for i in built["issues"] if i["severity"] == "error"))
-        code = bytes.fromhex(built["code_hex"])
-
-        def check(client):
-            if client.identify() != instance:
-                raise t3000_bacnet.UploadRefused("Wrong controller at this address")
-            current = client.read_code(slot - 1)
-            used = t3000_bacnet.code_used_length(current)
-            old_listing = t3000_toolchain.decompile(current[:used]) if used else ""
-            if used:
-                plan, backup = t3000_bacnet.plan_replace(client, instance, slot, cfg["program_write_slots"], code, t3000_import.logic_digest)
-                return "replace", plan, backup, old_listing, plan.was_on
-            plan, backup = t3000_bacnet.plan_upload(client, instance, slot, cfg["program_write_slots"], code, allow_replace=True)
-            return "load", plan, backup, old_listing, False
-
-        kind, plan, backup, old_listing, running = await _t3_run(hass, instance, cfg, check)
+        built, code, kind, plan, backup, old_listing, running = await _t3_send_prepare(hass, sheet)
     except (*T3_ERRORS, t3000_toolchain.ToolchainError) as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
@@ -2184,7 +2525,7 @@ async def ws_t3_send_check(hass, connection, msg):
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_send_apply", vol.Required("token"): str,
-                                  vol.Optional("start", default=True): bool})
+                                  vol.Optional("start", default=True): bool, vol.Optional("sheet"): dict})
 @websocket_api.async_response
 async def ws_t3_send_apply(hass, connection, msg):
     if not _require_editor(hass, connection, msg):
@@ -2195,6 +2536,20 @@ async def ws_t3_send_apply(hass, connection, msg):
         connection.send_error(msg["id"], "plan_required", "Check expired, already used or owned by another user; send again")
         return
     repo, target = _repo(hass), _t3_target(p["instance"], p["slot"])
+    if p.get("preview"):
+        # the plan is bound to the exact content reviewed and to the draft version it came from (the slot state is
+        # checked again by the transfer itself before anything is written)
+        if "sheet" not in msg or not _same_content(msg["sheet"], p["sheet"]):
+            connection.send_error(msg["id"], "preview_stale", "The sheet changed after the preview; preview again")
+            return
+        try:
+            repo.check_draft_version(p["sheet_id"], p["expected_version"])
+        except DraftConflict:
+            connection.send_error(msg["id"], "preview_stale", "The draft was saved elsewhere after the preview; preview again")
+            return
+        except RepoError as e:
+            connection.send_error(msg["id"], "not_found", str(e))
+            return
     logic = t3000_import.logic_digest(p["code"])
     sha = hashlib.sha256(p["code"]).hexdigest()
     entry = None
@@ -2222,18 +2577,34 @@ async def ws_t3_send_apply(hass, connection, msg):
         return
     if not result.get("ok") and entry and result.get("restored"):
         await repo.pop_program_backup(target)
+    draft_updated = None
+    if p.get("preview"):
+        # the controller was written (verified or not): keep the exact content sent as a revision, for the record
+        try:
+            rev_entry, draft_updated = await repo.commit_sent(p["sheet_id"], p["sheet"], _user_label(connection), "Sent to controller",
+                                                              _known_entities(hass), p["expected_version"])
+            p["rev"] = rev_entry["rev"]
+        except RepoError as err:
+            await repo.add_audit({"by": _user_label(connection), "action": "send", "target": target, "ok": False,
+                                  "detail": f"Program written but the sent revision could not be recorded: {err}"})
+            connection.send_error(msg["id"], "record", f"The controller was written, but the revision could not be recorded: {err}")
+            return
     running = bool(result.get("ok") and (msg["start"] or result.get("running")))
     status = ("running" if running else "loaded") if result.get("ok") else "failed"
     if result.get("ok"):
         await _panel_changed(hass, p["instance"], p["slot"])
-    await repo.record_deployment(p["sheet_id"], {
+    superseded = await repo.record_deployment(p["sheet_id"], {
         "target": target, "rev": p["rev"], "deployed_at": datetime.now(UTC).isoformat(), "by": _user_label(connection), "status": status,
-        "kind": "t3000", "sha256": sha, "logic": logic,
+        "kind": "t3000", "sha256": sha, "logic": logic, "verified": bool(result.get("ok")),  # ok = written and read back identical
+        **({} if result.get("ok") else {"error": result.get("error"), "result": {k: result.get(k) for k in ("restored", "restore_error")}}),
         "backup": {"code_hex": p["backup"].hex(), "status_hex": p["plan"].old_status}, "backup_of": None})
+    if result.get("ok"):
+        await repo.note_slot_state(target, {"on": running, "logic": logic, "used": len(p["code"])})
     await repo.add_audit({"by": _user_label(connection), "action": "send", "target": target, "ok": bool(result.get("ok")),
                           "detail": (f"r{p['rev']} sent to program {p['slot']} ({'replaced' if p['kind'] == 'replace' else 'loaded'}), {status}"
                                      if result.get("ok") else f"Send r{p['rev']} failed: {result.get('error')}")})
-    connection.send_result(msg["id"], {**result, "status": status, "revision": p["rev"]})
+    await hass.data[DOMAIN]["exposures"].refresh()  # which exposed parameters the loaded program uses now
+    connection.send_result(msg["id"], {**result, "status": status, "revision": p["rev"], "superseded": superseded, "draft_updated": draft_updated})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_upload_apply", vol.Required("token"): str})
@@ -2258,7 +2629,8 @@ async def ws_t3_upload_apply(hass, connection, msg):
     await _repo(hass).record_deployment(p["sheet_id"], {
         "target": _t3_target(p["instance"], p["slot"]), "rev": p["rev"], "deployed_at": datetime.now(UTC).isoformat(), "by": _user_label(connection),
         "status": "loaded" if result["ok"] else "failed", "kind": "t3000", "sha256": p["plan"].new_sha,
-        "logic": t3000_import.logic_digest(p["code"]),
+        "logic": t3000_import.logic_digest(p["code"]), "verified": bool(result.get("ok")),
+        **({} if result.get("ok") else {"error": result.get("error")}),
         "backup": {"code_hex": p["backup"].hex(), "status_hex": p["plan"].old_status}, "backup_of": None})
     connection.send_result(msg["id"], result)
 
@@ -2473,7 +2845,8 @@ def _check_sheet_shape(sheet: dict) -> str | None:
     return None
 
 
-@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/save_draft", vol.Required("sheet"): dict, vol.Optional("create", default=False): bool})
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/save_draft", vol.Required("sheet"): dict, vol.Optional("create", default=False): bool,
+                                  vol.Optional("expected_version"): vol.Any(None, vol.All(int, vol.Range(min=0)))})
 @websocket_api.async_response
 async def ws_save_draft(hass, connection, msg):
     if not _require_editor(hass, connection, msg):
@@ -2485,15 +2858,20 @@ async def ws_save_draft(hass, connection, msg):
         connection.send_error(msg["id"], "invalid", err)
         return
     try:
-        await _repo(hass).save_draft(msg["sheet"], _user_label(connection), create_only=msg["create"])
+        rec = await _repo(hass).save_draft(msg["sheet"], _user_label(connection), create_only=msg["create"], expected_version=msg.get("expected_version"))
+    except DraftConflict as e:
+        connection.send_error(msg["id"], "draft_conflict", str(e))
+        return
     except RepoError as e:
         connection.send_error(msg["id"], "invalid", str(e))
         return
     issues = validate_sheet(msg["sheet"], known_entities=_known_entities(hass))
-    connection.send_result(msg["id"], {"saved": True, "valid": not has_errors(issues), "issues": issues})
+    connection.send_result(msg["id"], {"saved": True, "valid": not has_errors(issues), "issues": issues, "draft_version": rec["draft_version"],
+                                       "draft_dirty": rec["draft_dirty"]})
 
 
-@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/import", vol.Required("sheet"): dict})
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/import", vol.Required("sheet"): dict,
+                                  vol.Optional("expected_version"): vol.Any(None, vol.All(int, vol.Range(min=0)))})
 @websocket_api.async_response
 async def ws_import(hass, connection, msg):
     if not _require_editor(hass, connection, msg):
@@ -2506,7 +2884,11 @@ async def ws_import(hass, connection, msg):
     if hard:
         connection.send_error(msg["id"], "invalid", hard[0]["message"])
         return
-    await _repo(hass).save_draft(sheet, _user_label(connection))
+    try:
+        await _repo(hass).save_draft(sheet, _user_label(connection), expected_version=msg.get("expected_version"))
+    except DraftConflict as e:
+        connection.send_error(msg["id"], "draft_conflict", str(e))
+        return
     connection.send_result(msg["id"], {"imported": sheet["id"], "valid": not has_errors(issues), "issues": issues})
 
 
@@ -2525,7 +2907,8 @@ async def ws_commit(hass, connection, msg):
     connection.send_result(msg["id"], {"rev": r["rev"], "saved_at": r["saved_at"]})
 
 
-@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/restore", vol.Required("sheet_id"): str, vol.Required("revision"): int})
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/restore", vol.Required("sheet_id"): str, vol.Required("revision"): int,
+                                  vol.Optional("expected_version"): vol.Any(None, vol.All(int, vol.Range(min=0)))})
 @websocket_api.async_response
 async def ws_restore(hass, connection, msg):
     if not _require_editor(hass, connection, msg):
@@ -2533,11 +2916,14 @@ async def ws_restore(hass, connection, msg):
     if not _sheet_allowed(hass, connection, msg, msg["sheet_id"]):
         return
     try:
-        await _repo(hass).restore(msg["sheet_id"], msg["revision"], _user_label(connection))
+        rec = await _repo(hass).restore(msg["sheet_id"], msg["revision"], _user_label(connection), expected_version=msg.get("expected_version"))
+    except DraftConflict as e:
+        connection.send_error(msg["id"], "draft_conflict", str(e))
+        return
     except RepoError as e:
         connection.send_error(msg["id"], "not_found", str(e))
         return
-    connection.send_result(msg["id"], {"restored": msg["revision"]})
+    connection.send_result(msg["id"], {"restored": msg["revision"], "draft_version": rec["draft_version"]})
 
 
 def _target_client(hass, connection, msg) -> NodeRedClient | None:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +39,33 @@ def _ref(macro_id: str, ref: str) -> tuple[str, str]:
     return f"{macro_id}{SEP}{block}", port
 
 
-def expand(sheet: dict, blocks: dict | None = None) -> tuple[dict, dict[str, str], dict[str, dict], list[dict]]:
-    """Return (flat sheet, origin {inner block id: macro id}, outputs {macro id: {port: (inner id, port)}}, issues)."""
+VAR_RE = re.compile(r"^VAR([1-9]\d{0,2})$")
+
+
+def exposed(m: dict, d: dict) -> tuple[dict[str, str], dict[str, str]]:
+    """Parameters of an HVAC block exposed to Home Assistant with a VAR: (adjustable {param: VAR}, read_only {param: VAR}).
+    Only parameters the catalog marks exposable count; an adjustable one must be marked adjustable."""
+    adj: dict[str, str] = {}
+    ro: dict[str, str] = {}
+    meta = {p["id"]: p.get("ha") for p in d.get("params", [])}
+    for pid, e in (m.get("expose") or {}).items() if isinstance(m.get("expose"), dict) else []:
+        h = meta.get(pid)
+        var = str((e or {}).get("var") or "").upper()
+        if not h or not VAR_RE.match(var) or int(var[3:]) > 128:
+            continue
+        if (e or {}).get("mode") == "adjustable" and h.get("mode") == "adjustable":
+            adj[pid] = var
+        elif (e or {}).get("mode") in ("read_only", "adjustable"):
+            ro[pid] = var
+    return adj, ro
+
+
+def expand(sheet: dict, blocks: dict | None = None, expose: bool = False) -> tuple[dict, dict[str, str], dict[str, dict], list[dict]]:
+    """Return (flat sheet, origin {inner block id: macro id}, outputs {macro id: {port: (inner id, port)}}, issues).
+
+    expose=True (T3000 sheets, compiling and Live Monitoring): an adjustable parameter exposed to Home Assistant is read
+    from its VAR (a constant becomes a T3000 Read; any other use becomes {"var": "VARn"}), and a read-only one is written
+    to its VAR every scan, so the controller program keeps running on its own with the values set from Home Assistant."""
     blocks = blocks or catalog()
     if not has_macros(sheet, blocks):
         return sheet, {}, {}, []
@@ -64,11 +90,32 @@ def expand(sheet: dict, blocks: dict | None = None) -> tuple[dict, dict[str, str
         params.update({k: v for k, v in (m.get("params") or {}).items() if v is not None})
         pos = copy.deepcopy(m.get("position") or {"x": 0, "y": 0})
         name = m.get("label") or d.get("label") or m["type"]
+        adj, ro = exposed(m, d) if expose and sheet.get("mode") == "t3000" else ({}, {})
+        meta = {p["id"]: p.get("ha") or {} for p in d.get("params", [])}
+
+        def var_of(raw):
+            """An adjustable parameter: read from its VAR every scan, with the design value as fallback whenever the VAR
+            holds a value outside the parameter's limits (for example after a controller restart that cleared it)."""
+            if not (isinstance(raw, str) and raw.startswith("$") and raw[1:] in adj):
+                return None
+            pid = raw[1:]
+            return {"var": adj[pid], "min": meta[pid].get("min"), "max": meta[pid].get("max"), "fallback": params.get(pid)}
+
         for ib in spec["blocks"]:
             bid = f"{mid}{SEP}{ib['id']}"
+            raw = ib.get("params") or {}
             out_blocks.append({"id": bid, "type": ib["type"], "label": f"{name} · {ib['id']}",
-                               "params": {k: _resolve(v, params) for k, v in (ib.get("params") or {}).items()}, "position": copy.deepcopy(pos)})
+                               "params": {k: (var_of(v) or _resolve(v, params)) for k, v in raw.items()},
+                               "position": copy.deepcopy(pos)})
             origin[bid] = mid
+        for pid, var in sorted(ro.items()):  # read-only: the program publishes the value in its VAR every scan
+            cid, wid = f"{mid}{SEP}ha_{pid}", f"{mid}{SEP}ha_{pid}_w"
+            out_blocks.append({"id": cid, "type": "constant", "label": f"{name} · {pid}", "params": {"value_type": "number", "value": params.get(pid), "unit": ""},
+                               "position": copy.deepcopy(pos)})
+            out_blocks.append({"id": wid, "type": "t3_write", "label": f"{name} · {pid} → {var}", "params": {"point": var, "value_type": "number"},
+                               "position": copy.deepcopy(pos)})
+            out_wires.append({"id": f"{mid}{SEP}ha_{pid}_wire", "from": {"block": cid, "port": "value"}, "to": {"block": wid, "port": "in"}})
+            origin[cid] = origin[wid] = mid
         for n, (src, dst) in enumerate(spec.get("wires", [])):
             fb, fp = _ref(mid, src)
             tb, tp = _ref(mid, dst)
@@ -83,7 +130,7 @@ def expand(sheet: dict, blocks: dict | None = None) -> tuple[dict, dict[str, str
                 cid = f"{mid}{SEP}in_{port}"
                 vt = "boolean" if isinstance(value, bool) else "number"
                 out_blocks.append({"id": cid, "type": "constant", "label": f"{name} · {port}",
-                                   "params": {"value_type": vt, "value": value, "unit": ""}, "position": copy.deepcopy(pos)})
+                                   "params": {"value_type": vt, "value": var_of(spec["defaults"][port]) or value, "unit": ""}, "position": copy.deepcopy(pos)})
                 origin[cid] = mid
                 for k, ref in enumerate(spec["inputs"].get(port, [])):
                     tb, tp = _ref(mid, ref)

@@ -529,8 +529,24 @@
   function hasMacros(sheet, blocks) {
     return !!(blocks && sheet && Array.isArray(sheet.blocks) && sheet.blocks.some(function (b) { return b && blocks[b.type] && blocks[b.type].macro; }));
   }
-  function expandMacros(sheet, blocks) {
+  // HVAC parameters exposed to Home Assistant (same rules as macros.exposed in Python)
+  var VAR_RE = /^VAR([1-9]\d{0,2})$/;
+  function exposedParams(m, d) {
+    var adj = {}, ro = {}, meta = {};
+    (d.params || []).forEach(function (p) { meta[p.id] = p.ha; });
+    var ex = m.expose && typeof m.expose === "object" ? m.expose : {};
+    Object.keys(ex).forEach(function (pid) {
+      var e = ex[pid] || {}, h = meta[pid], v = String(e["var"] || "").toUpperCase();
+      if (!h || !VAR_RE.test(v) || Number(v.slice(3)) > 128) return;
+      if (e.mode === "adjustable" && h.mode === "adjustable") adj[pid] = v;
+      else if (e.mode === "read_only" || e.mode === "adjustable") ro[pid] = v;
+    });
+    return { adj: adj, ro: ro };
+  }
+
+  function expandMacros(sheet, blocks, opts) {
     blocks = blocks || MACRO_CATALOG;
+    var expose = !!(opts && opts.expose) && sheet && sheet.mode === "t3000";
     if (!hasMacros(sheet, blocks)) return { sheet: sheet, origin: {}, outputs: {}, issues: [] };
     var macros = {}, order = [];
     sheet.blocks.forEach(function (b) { if (b && blocks[b.type] && blocks[b.type].macro && typeof b.id === "string") { macros[b.id] = b; order.push(b.id); } });
@@ -544,11 +560,26 @@
       (d.params || []).forEach(function (p) { params[p.id] = p["default"] === undefined ? null : p["default"]; });
       Object.keys(m.params || {}).forEach(function (k) { if (m.params[k] !== null && m.params[k] !== undefined) params[k] = m.params[k]; });
       var pos = JSON.parse(JSON.stringify(m.position || { x: 0, y: 0 })), name = m.label || d.label || m.type;
+      var ex = expose ? exposedParams(m, d) : { adj: {}, ro: {} }, meta = {};
+      (d.params || []).forEach(function (p) { meta[p.id] = p.ha || {}; });
+      // adjustable: read from its VAR, with the design value whenever the VAR is outside the limits (macros.var_of)
+      var varOf = function (raw) {
+        if (!(typeof raw === "string" && raw.charAt(0) === "$" && ex.adj[raw.slice(1)])) return null;
+        var pid = raw.slice(1), h = meta[pid];
+        return { "var": ex.adj[pid], min: h.min === undefined ? null : h.min, max: h.max === undefined ? null : h.max, fallback: params[pid] === undefined ? null : params[pid] };
+      };
       spec.blocks.forEach(function (ib) {
-        var bid = mid + "__" + ib.id, ps = {};
-        Object.keys(ib.params || {}).forEach(function (k) { ps[k] = resolveParam(ib.params[k], params); });
+        var bid = mid + "__" + ib.id, ps = {}, raw = ib.params || {};
+        Object.keys(raw).forEach(function (k) { ps[k] = varOf(raw[k]) || resolveParam(raw[k], params); });
         outBlocks.push({ id: bid, type: ib.type, label: name + " · " + ib.id, params: ps, position: JSON.parse(JSON.stringify(pos)) });
         origin[bid] = mid;
+      });
+      Object.keys(ex.ro).sort().forEach(function (pid) {
+        var cid = mid + "__ha_" + pid, wid = mid + "__ha_" + pid + "_w", v = ex.ro[pid];
+        outBlocks.push({ id: cid, type: "constant", label: name + " · " + pid, params: { value_type: "number", value: params[pid] === undefined ? null : params[pid], unit: "" }, position: JSON.parse(JSON.stringify(pos)) });
+        outBlocks.push({ id: wid, type: "t3_write", label: name + " · " + pid + " → " + v, params: { point: v, value_type: "number" }, position: JSON.parse(JSON.stringify(pos)) });
+        outWires.push({ id: mid + "__ha_" + pid + "_wire", from: { block: cid, port: "value" }, to: { block: wid, port: "in" } });
+        origin[cid] = mid; origin[wid] = mid;
       });
       (spec.wires || []).forEach(function (pair, n) {
         var f = mref(mid, pair[0]), t = mref(mid, pair[1]);
@@ -561,7 +592,7 @@
         if (wired[mid + "\u0000" + port]) return;
         if (spec.defaults && Object.prototype.hasOwnProperty.call(spec.defaults, port)) {
           var value = resolveParam(spec.defaults[port], params), cid = mid + "__in_" + port;
-          outBlocks.push({ id: cid, type: "constant", label: name + " · " + port, params: { value_type: typeof value === "boolean" ? "boolean" : "number", value: value, unit: "" }, position: JSON.parse(JSON.stringify(pos)) });
+          outBlocks.push({ id: cid, type: "constant", label: name + " · " + port, params: { value_type: typeof value === "boolean" ? "boolean" : "number", value: varOf(spec.defaults[port]) || value, unit: "" }, position: JSON.parse(JSON.stringify(pos)) });
           origin[cid] = mid;
           (spec.inputs[port] || []).forEach(function (ref, k) {
             var t = mref(mid, ref);
@@ -596,10 +627,27 @@
     return { sheet: flat, origin: origin, outputs: outputs, issues: issues };
   }
 
+  // a parameter read from a VAR (HVAC parameter exposed to Home Assistant): the VAR's current value, as the controller does
+  function withVarParams(b, ctx) {
+    var p = b.params, hit = false, q = {};
+    if (!p) return b;
+    Object.keys(p).forEach(function (k) {
+      var v = p[k];
+      if (v && typeof v === "object" && typeof v["var"] === "string") {
+        hit = true;
+        var x = ctx.points && ctx.points[String(v["var"]).toUpperCase()];
+        x = x && typeof x === "object" ? x.v : x;
+        var n = Number(x), ok = x !== null && x !== undefined && isFinite(n) && (v.min === null || v.min === undefined || n >= v.min) && (v.max === null || v.max === undefined || n <= v.max);
+        q[k] = ok ? n : v.fallback; // outside the limits (or not read): the design value, as the controller program does
+      } else q[k] = v;
+    });
+    return hit ? Object.assign({}, b, { params: q }) : b;
+  }
+
   function createRuntime(sheet, opts) {
     opts = opts || {};
     if (sheet.schema !== SCHEMA) throw new Error("Unsupported sheet schema: " + sheet.schema);
-    var mx = expandMacros(sheet, opts.catalog || MACRO_CATALOG), macroOutputs = mx.outputs;
+    var mx = expandMacros(sheet, opts.catalog || MACRO_CATALOG, { expose: !!opts.expose }), macroOutputs = mx.outputs;
     sheet = expandPanels(mx.sheet).sheet;
     var order = topoOrder(sheet);
     var byId = {};
@@ -639,7 +687,7 @@
         });
         var st = state[id] = state[id] || {};
         var fn = EVAL[b.type];
-        var o = fn ? fn(b, inp, st, now, ctx) : {};
+        var o = fn ? fn(withVarParams(b, ctx), inp, st, now, ctx) : {};
         outs[id] = o;
         if (o._display) displays[id] = { label: (b.params && b.params.label) || b.label || id, value: o._display };
         var summary = {};

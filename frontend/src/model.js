@@ -175,8 +175,17 @@ export function t3LiveSnapshot(sheet, points, now, RT, ctl = null, stateMap = nu
   let calc = null;
   if (RT) {
     try {
-      const rt = RT.createRuntime(clone);
-      sheet.blocks.forEach((b) => { if (b.type === "t3_read") { const x = read({ ...b, params: { ...b.params, value_type: "number" } }); if (x.q === "good") rt.setPoint(b.params.point, x.v); } });
+      // HVAC parameters exposed to Home Assistant are read from their VARs, as the controller program does
+      const rt = RT.createRuntime(clone, { expose: true });
+      const pts = new Set(sheet.blocks.filter((b) => b.type === "t3_read").map((b) => b.params.point));
+      if (RT.expandMacros) {
+        const flatX = RT.expandMacros(sheet, null, { expose: true }).sheet;
+        flatX.blocks.forEach((b) => {
+          if (b.type === "t3_read" && b.params && b.params.point) pts.add(b.params.point);
+          Object.values(b.params || {}).forEach((v) => { if (v && typeof v === "object" && typeof v.var === "string") pts.add(v.var); });
+        });
+      }
+      pts.forEach((pt) => { const x = read({ id: `pt:${pt}`, params: { point: pt, value_type: "number" } }); if (x.q === "good") rt.setPoint(pt, x.v); });
       Object.entries(cv.values).forEach(([id, v]) => rt.setPoint(`CTL:${id}`, v === true ? 1 : v === false ? 0 : v));
       calc = rt.tick(now);
     } catch { calc = null; }
