@@ -6,6 +6,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import llm
 
 from .catalog import TOOLS
+from .policy import BASE
 from .server import OPERATION_TOOLS, call_tool
 
 API_ID = "bas_wiresheet"
@@ -19,7 +20,9 @@ PROMPT = (
 
 
 class BasTool(llm.Tool):
-    def __init__(self, name: str, description: str, params: dict) -> None:
+    def __init__(self, name: str, description: str, params: dict, read_only: bool = False, destructive: bool = False) -> None:
+        if hasattr(llm, "ToolAnnotations"):  # Home Assistant 2026.11+: hints for clients and its read-only option
+            self.annotations = llm.ToolAnnotations(read_only=read_only, destructive=destructive, idempotent=read_only, open_world=False)
         self.name, self.description = f"bas_{name}", description
         self.parameters = vol.Schema(params)
         self._tool = name
@@ -30,8 +33,10 @@ class BasTool(llm.Tool):
 
 
 def tools() -> list[llm.Tool]:
-    out = [BasTool(t.name, t.description + (" Requires operator approval." if t.approval else ""), t.params) for t in TOOLS]
-    out += [BasTool(name, desc, {vol.Required(k): v for k, v in params.items()}) for name, (_fn, desc, params) in OPERATION_TOOLS.items()]
+    out = [BasTool(t.name, t.description + (" Requires operator approval." if t.approval else ""), t.params,
+                   read_only=t.family == BASE, destructive=t.approval) for t in TOOLS]
+    out += [BasTool(name, desc, {vol.Required(k): v for k, v in params.items()}, read_only=name in ("get_operation", "list_operations"),
+                    destructive=name == "apply_operation") for name, (_fn, desc, params) in OPERATION_TOOLS.items()]
     return out
 
 

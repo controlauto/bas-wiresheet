@@ -11,6 +11,7 @@ import {
 } from "./model.js";
 import { Faceplate, PANEL_TYPES, TerminalPanel } from "./Faceplate.jsx";
 import { transferText, typedOk } from "./confirm.js";
+import { Approvals } from "./Approvals.jsx";
 import { pollLoop } from "./poll.js";
 import { traceSignal } from "./trace.js";
 import { CompareDialog, DraftConflictDialog, ExposeDialog, FindSheetDialog, ReconcileDialog, isDraftConflict } from "./Ops.jsx";
@@ -1641,8 +1642,9 @@ function Shell({ hass, boot }) {
         <button className={`seg-b ${view === "sheets" ? "on" : ""}`} onClick={() => setView("sheets")} data-testid="view-sheets">Wire Sheets</button>
         <button className={`seg-b ${view === "t3000" ? "on" : ""}`} onClick={() => setView("t3000")} data-testid="view-t3000">T3000 Explorer</button>
         <button className={`seg-b ${view === "history" ? "on" : ""}`} onClick={() => setView("history")} data-testid="view-history">History</button>
+        {boot.mcp && boot.mcp.enabled && boot.role === "editor" && <button className={`seg-b ${view === "approvals" ? "on" : ""}`} onClick={() => setView("approvals")} data-testid="view-approvals">MCP Approvals</button>}
       </nav>
-      {view === "history" ? <History hass={hass} role={boot.role} /> : view === "sheets" ? <ReactFlowProvider><Editor key={openSheet || "editor"} hass={hass} boot={boot} initialSheet={openSheet} /></ReactFlowProvider> : <div className="app"><Explorer hass={hass} role={boot.role} onOpenSheet={(id) => { setOpenSheet(id); setView("sheets"); }} /></div>}
+      {view === "approvals" ? <Approvals hass={hass} /> : view === "history" ? <History hass={hass} role={boot.role} /> : view === "sheets" ? <ReactFlowProvider><Editor key={openSheet || "editor"} hass={hass} boot={boot} initialSheet={openSheet} /></ReactFlowProvider> : <div className="app"><Explorer hass={hass} role={boot.role} onOpenSheet={(id) => { setOpenSheet(id); setView("sheets"); }} /></div>}
     </div>
   );
 }

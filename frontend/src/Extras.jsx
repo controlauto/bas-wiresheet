@@ -10,10 +10,11 @@ export const ACTION_LABEL = {
   code_update: "Program code updated", code_restore: "Program code restored", point_write: "Point written", sheet_access: "Sheet access changed",
   revision: "Revision saved", deploy: "Deployed to test", rollback: "Test rollback",
   program_changed_outside: "Program changed outside the panel", program_checked: "Panel change confirmed",
+  send: "Sent to controller", upload: "Program loaded", snapshot_restore: "Backup restored", snapshot: "Backup taken", reconcile: "Slot reconciled",
   sheet_run_start: "Sheet started in Home Assistant", sheet_run_stop: "Sheet stopped in Home Assistant", sheet_alert: "Sheet alert", sheet_alert_cleared: "Sheet alert cleared",
 };
 const CONTROLLER_ACTIONS = new Set(["program_load", "program_start", "program_stop", "program_remove", "code_update", "code_restore", "point_write",
-  "program_changed_outside", "program_checked"]);
+  "program_changed_outside", "program_checked", "send", "upload", "code_restore", "snapshot_restore"]);
 
 export function downloadBase64(name, b64, type) {
   const bin = atob(b64); const bytes = new Uint8Array(bin.length);
@@ -70,7 +71,7 @@ export function History({ hass, role }) {
     if (!data) return [];
     const f = filter.trim().toLowerCase();
     return data.items.filter((r) => (kind === "all" || (kind === "controller" ? CONTROLLER_ACTIONS.has(r.action) : !CONTROLLER_ACTIONS.has(r.action)))
-      && (!f || [r.by, r.action, ACTION_LABEL[r.action], r.target_label, r.sheet_name, r.detail].join(" ").toLowerCase().includes(f)));
+      && (!f || [r.by, r.approved_by, r.action, ACTION_LABEL[r.action], r.target_label, r.sheet_name, r.detail].join(" ").toLowerCase().includes(f)));
   }, [data, kind, filter]);
   return (
     <div className="app" data-testid="history-view">
@@ -94,7 +95,7 @@ export function History({ hass, role }) {
             {rows.map((r, i) => (
               <tr key={`${r.at}-${i}`}>
                 <td className="small mono">{r.at ? fmtTime(Date.parse(r.at)) : "—"}</td>
-                <td>{r.by || "—"}</td>
+                <td>{r.by || "—"}{r.approved_by && <div className="small muted">approved by {r.approved_by}</div>}</td>
                 <td>{ACTION_LABEL[r.action] || r.action}</td>
                 <td className="small">{r.target_label || <span className="muted">—</span>}</td>
                 <td className="small">{r.sheet_name || <span className="muted">—</span>}</td>

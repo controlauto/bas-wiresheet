@@ -3195,7 +3195,8 @@ def ws_history(hass, connection, msg):
     names = {d["instance"]: d["name"] for d in t3000.list_devices(hass, hass.data[DOMAIN]["conf"].get("t3000", {}))}
     rows: list[dict] = []
     for a in repo.audit():
-        rows.append({k: a.get(k) for k in ("at", "by", "action", "target", "ok", "detail", "sheet")})
+        rows.append({**{k: a.get(k) for k in ("at", "by", "action", "target", "ok", "detail", "sheet")},
+                     **({"approved_by": a["approved_by"]} if a.get("approved_by") else {})})
     audited = {a.get("backup_at") for a in repo.audit() if a.get("backup_at")}
     for target, items in (repo._data.get("program_backups") or {}).items():
         for b in items:

@@ -169,8 +169,9 @@ async def t_compare_revisions(ctx: Ctx, args: dict):
 
 async def t_scenarios(ctx: Ctx, args: dict):
     from . import simulate
+    found = await ctx.hass.async_add_executor_job(simulate.scenarios)
     return {"scenarios": [{"name": s["name"], "duration_s": s["duration_s"], "t3000": bool(s.get("t3000")), "description": s.get("description", "")}
-                          for s in simulate.scenarios().values()]}
+                          for s in found.values()]}
 
 
 def _session(ctx: Ctx, args: dict):
@@ -188,7 +189,7 @@ async def t_sim_start(ctx: Ctx, args: dict):
     from . import simulate
     scenario = None
     if args.get("scenario"):
-        scenario = simulate.scenarios().get(args["scenario"])
+        scenario = (await ctx.hass.async_add_executor_job(simulate.scenarios)).get(args["scenario"])
         if not scenario:
             raise CommandError("not_found", "Unknown scenario")
     sheet = await ctx.sheet(args)
