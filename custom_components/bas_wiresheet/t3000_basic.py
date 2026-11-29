@@ -93,6 +93,15 @@ def format_number(value: float) -> str:
     return "0" if text in ("-0", "") else text
 
 
+def stable_negatives(text: str) -> str:
+    """In a condition with AND / OR, T3000 lists a negative number so that it compiles with another grouping (unary
+    minus binds looser than OR), and the round-trip check refuses the program. Such lines write it as ( 0 - n )."""
+    if text.startswith("REM") or not (" AND " in text or " OR " in text):
+        return text
+    text = re.sub(r"([<>=] )-(\d+(?:\.\d+)?)(?![\d.])", r"\1( 0 - \2 )", text)          # x >= -20
+    return re.sub(r"(\( )-(\d+(?:\.\d+)?)( [<>=])", r"\1( 0 - \2 )\3", text)             # ( -20 < x )
+
+
 def rx_ref(name: str):
     return re.compile(rf"(?<![A-Z0-9_.]){re.escape(name)}(?![A-Z0-9_])")
 
@@ -146,7 +155,7 @@ class _Gen:
         self.issues.append(item)
 
     def emit(self, text: str) -> None:
-        self.lines.append(text)
+        self.lines.append(stable_negatives(text))
 
     def take_work(self, bid: str, timer: bool = False) -> str:
         """A work variable. With t3000.work_locals, values that are not timed are kept in program-local variables
