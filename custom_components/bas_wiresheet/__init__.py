@@ -41,6 +41,7 @@ from . import t3000, t3000_alarms, t3000_bacnet, t3000_basic, t3000_import, t300
 from .controller_tools import AlarmWatch, SnapshotStore
 from .t3000_policy import make_guard
 from . import exposure, mapping, program_watch, protection, slots
+from .mcp_tools import policy as mcp_policy
 from .program_watch import ProgramWatch
 from .sheet_runner import SheetRunner
 from .nodered import NodeRedClient, NodeRedError, flow_differences
@@ -105,6 +106,12 @@ CONFIG_SCHEMA = vol.Schema({
         vol.Optional("admins_are_editors", default=True): cv.boolean,
         vol.Optional(CONF_NODERED_TEST): NODERED_SCHEMA,
         vol.Optional("t3000", default={}): T3000_SCHEMA,
+        # Model Context Protocol access (off by default): see docs/mcp.md
+        vol.Optional("mcp", default={}): vol.Schema({
+            vol.Optional("enabled", default=False): cv.boolean,
+            vol.Optional("families", default=[]): vol.All(cv.ensure_list, [vol.In(list(mcp_policy.FAMILIES))]),
+            vol.Optional("agent_users", default=[]): vol.All(cv.ensure_list, [cv.string]),
+        }),
     })
 }, extra=vol.ALLOW_EXTRA)
 
@@ -160,12 +167,27 @@ def _apply_conf(hass: HomeAssistant, conf: dict) -> None:
         _LOGGER.warning("BAS Wire Sheet: unlock_protected_points no longer unlocks safety or Commissioning Pending points; remove it")
     from .validation import set_excluded_equipment
     set_excluded_equipment(conf.get("t3000", {}).get("locked_equipment", []))
+    _register_mcp(hass)
     watch = data.get("alarm_watch")
     if watch is not None:
         watch.stop()
         watch.interval_s = conf.get("t3000", {}).get("alarm_poll_s", 60)
         watch.start()
     data.pop("t3_settings", None)
+
+
+def _register_mcp(hass: HomeAssistant) -> None:
+    """Offer the MCP tools as a Home Assistant LLM API while MCP access is enabled (the Model Context Protocol Server
+    integration serves it); withdraw them when it is turned off."""
+    data = hass.data[DOMAIN]
+    wanted = mcp_policy.settings(data["conf"])["enabled"]
+    if wanted and "mcp_unregister" not in data:
+        from homeassistant.helpers import llm
+
+        from .mcp_tools.api import BasWireSheetApi
+        data["mcp_unregister"] = llm.async_register_api(hass, BasWireSheetApi(hass))
+    elif not wanted and "mcp_unregister" in data:
+        data.pop("mcp_unregister")()
 
 
 async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType) -> bool:
@@ -185,6 +207,7 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
     }
     hass.data[DOMAIN] = data
     data["templates"] = await hass.async_add_executor_job(_load_templates)
+    _register_mcp(hass)
     t3000_policy.set_site_patterns(conf.get("t3000", {}).get("locked_equipment", []))
     from .validation import set_excluded_equipment
     set_excluded_equipment(conf.get("t3000", {}).get("locked_equipment", []))
@@ -294,7 +317,7 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         require_admin=False,
         config={"version": VERSION},
     )
-    for handler in (ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview,
+    for handler in (ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview,
                     ws_t3_send_preview, ws_t3_expose_status, ws_t3_expose_assign, ws_t3_expose_init, ws_t3_expose_set,
                     ws_t3_reconcile_apply, ws_list, ws_get, ws_validate, ws_save_draft, ws_import, ws_commit, ws_restore,
                     ws_deploy_preview, ws_deploy, ws_rollback, ws_target_status, ws_subscribe_live, ws_push_result,
@@ -325,6 +348,8 @@ async def _user_may_adjust(hass: HomeAssistant, user_id: str | None, sheet_id: s
     if user_id is None:
         return True
     user = await hass.auth.async_get_user(user_id)
+    if mcp_policy.write_refused(hass.data[DOMAIN]["conf"], user_id):
+        return False
     if user is None or _role(hass, user) != "editor":
         return False
     allowed = _repo(hass).editors_of(sheet_id)
@@ -350,6 +375,10 @@ def _role(hass: HomeAssistant, user) -> str:
 
 
 def _require_editor(hass, connection, msg) -> bool:
+    refused = mcp_policy.write_refused(hass.data[DOMAIN]["conf"], connection.user.id if connection.user else None)
+    if refused:
+        connection.send_error(msg["id"], "unauthorized", refused)
+        return False
     if _role(hass, connection.user) != "editor":
         connection.send_error(msg["id"], "unauthorized", "Editor permission is required for this action")
         return False
@@ -543,6 +572,7 @@ async def ws_catalog(hass, connection, msg):
     targets = [{"id": k, "name": c.name} for k, c in hass.data[DOMAIN]["nodered"].items()]
     connection.send_result(msg["id"], {
         "catalog": catalog, "role": _role(hass, connection.user), "version": VERSION, "unrestricted": _unrestricted(hass),
+        "mcp": {"enabled": mcp_policy.settings(hass.data[DOMAIN]["conf"])["enabled"]},
         "access_policy": {k: bool(hass.data[DOMAIN]["conf"].get("t3000", {}).get(k))
                           for k in ("unrestricted", "full_access_all_devices", "unlock_protected_points")},
         "runtime_url": f"{STATIC_URL}/runtime/runtime.js", "targets": targets,
@@ -867,6 +897,58 @@ def _load_templates() -> list[dict]:
 @callback
 def ws_templates(hass, connection, msg):
     connection.send_result(msg["id"], {"templates": hass.data[DOMAIN]["templates"]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/mcp_approvals"})
+@websocket_api.async_response
+async def ws_mcp_approvals(hass, connection, msg):
+    """MCP operations waiting for an operator, and the latest decided ones."""
+    if not _require_editor(hass, connection, msg):
+        return
+    from .mcp_tools import server
+    store = server.store(hass.data[DOMAIN])
+    ops = [store.get(i) for i in list(store.items)]
+    for op in ops:
+        await server._settle_job(hass, hass.data[DOMAIN], op)
+    connection.send_result(msg["id"], {"operations": [o.public() for o in reversed(ops)][:50], "pending": len(store.pending())})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/mcp_decide", vol.Required("operation_id"): str, vol.Required("approve"): bool,
+                                  vol.Required("fingerprint"): str})
+@websocket_api.async_response
+async def ws_mcp_decide(hass, connection, msg):
+    """Approve or reject one exact MCP operation. Only a person in an interactive Home Assistant session: never an MCP
+    agent, never a long-lived access token. fingerprint: of the preview the person is looking at."""
+    if not _require_editor(hass, connection, msg):
+        return
+    user = connection.user
+    if user is None or mcp_policy.is_agent(hass.data[DOMAIN]["conf"], user.id):
+        connection.send_error(msg["id"], "unauthorized", "An MCP agent cannot approve operations")
+        return
+    token = hass.auth.async_get_refresh_token(connection.refresh_token_id) if connection.refresh_token_id else None
+    if token is None or token.token_type != "normal":
+        connection.send_error(msg["id"], "unauthorized", "Approve from the Home Assistant interface: access tokens cannot approve")
+        return
+    from .mcp_tools import server
+    store = server.store(hass.data[DOMAIN])
+    op = store.get(msg["operation_id"])
+    if op is None:
+        connection.send_error(msg["id"], "not_found", "Unknown operation")
+        return
+    if op.public()["fingerprint"] != msg["fingerprint"]:
+        connection.send_error(msg["id"], "conflict", "This is not the change shown to you; reload the list")
+        return
+    if isinstance(op.args.get("sheet_id"), str) and not _sheet_allowed(hass, connection, msg, op.args["sheet_id"]):
+        return
+    try:
+        op = store.decide(op.id, msg["approve"], user)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    persistent_notification.async_dismiss(hass, f"bws_mcp_{op.id}")
+    await _repo(hass).add_audit({"by": _user_label(connection), "action": f"mcp_{'approve' if msg['approve'] else 'reject'}", "target": op.target,
+                                 "ok": True, "detail": f"{'Approved' if msg['approve'] else 'Rejected'} {op.tool} requested by {op.user_name} ({op.id})"})
+    connection.send_result(msg["id"], op.public())
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/create_from_template", vol.Required("template_id"): str,
@@ -2861,7 +2943,7 @@ async def _transfer(hass, connection, msg, cfg, send, *, instance, slot, sheet_i
         await repo.drop_program_backup(target, backup_id)
         await repo.end_transfer(journal)
         await repo.add_audit({"by": by, "action": action, "target": target, "ok": False, "detail": f"Nothing was written: {err}"})
-        connection.send_error(msg["id"], "t3000", str(err))
+        connection.send_error(msg["id"], "t3000", f"Nothing was written: {err}")
         return None
     except Exception as err:  # noqa: BLE001 - unexpected: it cannot be told what was written
         _LOGGER.exception("BAS Wire Sheet: transfer failed unexpectedly")

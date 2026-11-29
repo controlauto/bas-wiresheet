@@ -12,6 +12,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import aiohttp
 import pytest
 
 pytest.importorskip("homeassistant")
@@ -41,13 +42,16 @@ class User(SimpleNamespace):
 ADMIN = User(id="admin-1", name="Admin", is_admin=True, system_generated=False, is_active=True)
 EDITOR = User(id="editor-1", name="Editor", is_admin=False, system_generated=False, is_active=True)
 OPERATOR = User(id="viewer-1", name="Viewer", is_admin=False, system_generated=False, is_active=True)
+AGENT = User(id="agent-1", name="Claude agent", is_admin=False, system_generated=False, is_active=True)
+USERS = {u.id: u for u in (ADMIN, EDITOR, OPERATOR, AGENT)}
 
 
 class Conn:
     """What a websocket handler needs from its connection."""
 
-    def __init__(self, user=ADMIN):
-        self.user, self.replies, self.subscriptions, self.refresh_token_id = user, {}, {}, None
+    def __init__(self, user=ADMIN, session="ui"):
+        self.user, self.replies, self.subscriptions = user, {}, {}
+        self.refresh_token_id = f"{session}:{user.id}" if user else None
 
     def send_result(self, mid, result=None):
         self.replies[mid] = {"success": True, "result": result}
@@ -91,7 +95,7 @@ class Lab:
     def repo(self):
         return self.data["repo"]
 
-    async def call(self, command: str, user=ADMIN, **kwargs) -> Reply:
+    async def call(self, command: str, user=ADMIN, session="ui", **kwargs) -> Reply:
         """One websocket command of the integration, through its schema and handler."""
         name = command.replace("/", "_")
         handler = getattr(bws, f"ws_{name}")
@@ -101,7 +105,7 @@ class Lab:
         schema = getattr(handler, "_ws_schema", False)
         if schema:
             msg = schema(msg)
-        conn = Conn(user)
+        conn = Conn(user, session)
         inner = getattr(handler, "__wrapped__", None)
         if inner is not None and asyncio.iscoroutinefunction(inner):
             await inner(self.hass, conn, msg)
@@ -124,7 +128,7 @@ async def build(tmp_path, controller, t3000=None, extra_conf=None) -> Lab:
     await hass.config_entries.async_initialize()
     await dr.async_load(hass)
     await er.async_load(hass)
-    hass.auth = SimpleNamespace(async_get_user=_get_user, async_get_users=_get_users)
+    hass.auth = SimpleNamespace(async_get_user=_get_user, async_get_users=_get_users, async_get_refresh_token=_get_token)
     # the pacing proven on site would only slow the simulator down
     bws.t3000_bacnet.WRITE_GAP = 0.0
     bws.t3000_bacnet.LinkProfile.GAP_START = bws.t3000_bacnet.LinkProfile.GAP_MIN = 0.0
@@ -136,8 +140,15 @@ async def build(tmp_path, controller, t3000=None, extra_conf=None) -> Lab:
     hass.http = SimpleNamespace(async_register_static_paths=_nothing, register_view=lambda *a, **k: None)
     bws.panel_custom.async_register_panel = _nothing
     bws.discovery.async_load_platform = _nothing  # the tests attach their own entity platform
+    sessions = []
+
+    def session(_hass, *a, **k):  # Home Assistant's shared client session needs the network integration
+        sessions.append(aiohttp.ClientSession())
+        return sessions[-1]
+
+    bws.async_get_clientsession = session
     t3 = {"devices": {controller.instance: device(controller)}, "program_watch": False, "alarm_poll_s": 0, **(t3000 or {})}
-    conf = bws.CONFIG_SCHEMA({DOMAIN: {"t3000": t3, "admins_are_editors": True, "editors": [EDITOR.id], **(extra_conf or {})}})[DOMAIN]
+    conf = bws.CONFIG_SCHEMA({DOMAIN: {"t3000": t3, "admins_are_editors": True, "editors": [EDITOR.id, AGENT.id], **(extra_conf or {})}})[DOMAIN]
     await bws._async_setup_core(hass, conf, {})
     platform = EntityPlatform(hass=hass, logger=logging.getLogger("test"), domain="sensor", platform_name=DOMAIN, platform=None,
                               scan_interval=timedelta(seconds=30), entity_namespace=None)
@@ -151,11 +162,16 @@ async def build(tmp_path, controller, t3000=None, extra_conf=None) -> Lab:
 
 
 async def _get_users():
-    return [ADMIN, EDITOR, OPERATOR]
+    return list(USERS.values())
 
 
 async def _get_user(uid):
-    return {u.id: u for u in (ADMIN, EDITOR, OPERATOR)}.get(uid)
+    return USERS.get(uid)
+
+
+def _get_token(token_id):
+    kind = token_id.split(":")[0]
+    return SimpleNamespace(token_type={"ui": "normal", "llat": "long_lived_access_token"}.get(kind, "system"))
 
 
 def run(tmp_path, scenario, t3000=None, extra_conf=None, **controller_kwargs):

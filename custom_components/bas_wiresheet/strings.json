@@ -26,7 +26,8 @@
           "general": "General and access",
           "controller": "A controller",
           "locked": "Locked equipment",
-          "nodered": "Node-RED (optional)"
+          "nodered": "Node-RED (optional)",
+          "mcp": "MCP access (optional)"
         }
       },
       "general": {
@@ -119,6 +120,18 @@
         "title": "Remove locked equipment",
         "data": {
           "remove": "Equipment to remove"
+        }
+      },
+      "mcp": {
+        "title": "MCP access",
+        "description": "Lets Claude and other MCP clients use BAS Wire Sheet through the Model Context Protocol Server integration. Off by default; reading, simulating and compiling only until you enable families. Writes always need an operator's approval.",
+        "data": {
+          "enabled": "Enable MCP access",
+          "families": "Operation families that may write",
+          "agent_users": "MCP agent accounts (not administrators)"
+        },
+        "data_description": {
+          "agent_users": "Writes through MCP are allowed only to these accounts. They cannot change anything from the panel and cannot approve operations."
         }
       }
     },

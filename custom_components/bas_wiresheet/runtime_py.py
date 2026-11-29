@@ -626,6 +626,47 @@ KEEP = {"on_delay": ["since"], "off_delay": ["held", "off_since"], "hysteresis":
         "counter": ["n", "prev"], "trim_respond": ["sp", "count"], "toggle": ["on", "prev"], "ramp": ["y"], "alarm": ["since"], "edge": ["prev", "until"]}
 
 
+# T3000 program blocks run on the controller; for simulation they read the injected point values, as runtime.js does
+MB_TYPES = {"holding": "MB_REG", "input_register": "MB_INPUTREG", "coil": "MB_COIL", "discrete_input": "MB_DISINPUT",
+            **{f"holding_float_{o}": f"MB_REG_FLOAT_{o.upper()}" for o in ("abcd", "cdab", "badc", "dcba")},
+            **{f"input_float_{o}": f"MB_INPUT_FLOAT_{o.upper()}" for o in ("abcd", "cdab", "badc", "dcba")}}
+
+
+def _t3_read(b, inp, st, now, ctx):
+    p = b.get("params") or {}
+    name = str(p.get("point") or "").upper()
+    x = ctx["points"].get(name)
+    meta = {"src": name or None, "unit": p.get("unit") or None}
+    if x is None:
+        return {"value": bad("no_telemetry", f"No value for {name or 'point'}", meta)}
+    return {"value": val(float(x) != 0 if p.get("value_type") == "boolean" else float(x), "good", meta)}
+
+
+def _modbus_read(b, inp, st, now, ctx):
+    p = b.get("params") or {}
+    name = f"{int(float(p.get('slave') or 0))}.{MB_TYPES.get(p.get('register_type') or 'holding', 'MB_REG')}{int(float(p.get('address') or 0))}"
+    x = ctx["points"].get(name)
+    meta = {"src": name, "unit": p.get("unit") or None}
+    if x is None:
+        return {"value": bad("no_telemetry", f"No value for {name}", meta)}
+    v = float(x) * (1 if p.get("scale") in (None, "") else float(p["scale"]))
+    return {"value": val(v != 0 if p.get("value_type") == "boolean" else v, "good", meta)}
+
+
+def _write_display(b, inp, st, now, ctx):
+    return {"_display": inp.get("in") or bad("invalid", "Not connected")}
+
+
+def _cb_local_read(b, inp, st, now, ctx):
+    p = b.get("params") or {}
+    x = ctx["points"].get(f"L:{str(p.get('name') or '').upper()}")
+    return {"value": val(float(p.get("initial") or 0) if x is None else float(x), "good", {"src": p.get("name") or None})}
+
+
+EVAL.update({"t3_read": _t3_read, "t3_write": _write_display, "modbus_read": _modbus_read, "modbus_write": _write_display,
+             "cb_local_read": _cb_local_read, "cb_local_write": _write_display})
+
+
 def topo_order(sheet: dict) -> list[str]:
     ids = [b["id"] for b in sheet["blocks"]]
     indeg = {i: 0 for i in ids}
@@ -678,6 +719,9 @@ class Runtime:
             self.in_wires.setdefault(w["to"]["block"], []).append(w)
         self.ctx: dict[str, Any] = {"samples": {}, "points": {}, "ts_source": {"ok": True, "reason": None}}
         self.state: dict[str, dict] = {}
+
+    def set_point(self, name: str, value) -> None:
+        self.ctx["points"][str(name).upper()] = value
 
     def set_timestamp_source(self, ok: bool, reason: str | None = None) -> None:
         self.ctx["ts_source"] = {"ok": bool(ok), "reason": reason}

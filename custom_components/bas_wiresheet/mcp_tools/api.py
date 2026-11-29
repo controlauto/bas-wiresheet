@@ -1,0 +1,43 @@
+"""The tools as a Home Assistant LLM API, served to MCP clients by the Model Context Protocol Server integration."""
+from __future__ import annotations
+
+import voluptuous as vol
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import llm
+
+from .catalog import TOOLS
+from .server import OPERATION_TOOLS, call_tool
+
+API_ID = "bas_wiresheet"
+PROMPT = (
+    "BAS Wire Sheet: building automation logic for TEMCO controllers and Home Assistant. Read, simulate, validate and compile freely. "
+    "Every tool that writes to a controller, changes production, restores, deletes or widens access only returns a preview with an "
+    "operation_id: show it to the person, wait until they approve it in BAS Wire Sheet > MCP Approvals, then call apply_operation once. "
+    "You cannot approve operations. Report the outcome exactly: verified, partial, failed or state_unknown. Never retry a write after "
+    "state_unknown: read the target again first. Readings of equipment in Commissioning Pending are not faults."
+)
+
+
+class BasTool(llm.Tool):
+    def __init__(self, name: str, description: str, params: dict) -> None:
+        self.name, self.description = f"bas_{name}", description
+        self.parameters = vol.Schema(params)
+        self._tool = name
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext):
+        user_id = llm_context.context.user_id if llm_context.context else None
+        return await call_tool(hass, user_id, self._tool, dict(tool_input.tool_args or {}))
+
+
+def tools() -> list[llm.Tool]:
+    out = [BasTool(t.name, t.description + (" Requires operator approval." if t.approval else ""), t.params) for t in TOOLS]
+    out += [BasTool(name, desc, {vol.Required(k): v for k, v in params.items()}) for name, (_fn, desc, params) in OPERATION_TOOLS.items()]
+    return out
+
+
+class BasWireSheetApi(llm.API):
+    def __init__(self, hass: HomeAssistant) -> None:
+        super().__init__(hass=hass, id=API_ID, name="BAS Wire Sheet")
+
+    async def async_get_api_instance(self, llm_context: llm.LLMContext) -> llm.APIInstance:
+        return llm.APIInstance(api=self, api_prompt=PROMPT, llm_context=llm_context, tools=tools())

@@ -1,0 +1,45 @@
+{
+ "name": "vav-ahu-static-reset",
+ "t3000": true,
+ "description": "Zone warms to 78 °F at T+30 s: the box opens its damper but gets only 500 cfm, so it asks for static pressure; the setpoint steps up every 30 s and the fan speeds up. At T+240 s the box gets its airflow, the request ends and the setpoint trims down.",
+ "start": "2026-01-01T12:00:00Z",
+ "duration_s": 420,
+ "step_s": 1,
+ "points": {
+  "IN1": 72,
+  "VAR1": 74,
+  "VAR2": 70,
+  "IN2": 500,
+  "IN3": 55,
+  "IN4": 1,
+  "IN5": 0.9
+ },
+ "events": [
+  {
+   "t": 30,
+   "point": "IN1",
+   "value": 78
+  },
+  {
+   "t": 150,
+   "point": "IN5",
+   "value": 1.0
+  },
+  {
+   "t": 240,
+   "point": "IN2",
+   "value": 1100
+  },
+  {
+   "t": 240,
+   "point": "IN5",
+   "value": 1.2
+  },
+  {
+   "t": 270,
+   "point": "IN1",
+   "value": 73
+  }
+ ],
+ "entities": {}
+}
