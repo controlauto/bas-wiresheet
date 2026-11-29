@@ -10,7 +10,7 @@ export function sheetStates(row) {
   if (row.draft_dirty || row.latest_revision === null || row.latest_revision === undefined) states.add("Draft");
   if (slots.some((s) => s.status === "running")) states.add("Running");
   if (slots.some((s) => s.status === "stopped" || s.status === "loaded")) states.add("Stopped");
-  if (slots.some((s) => s.conflict)) states.add("Conflict");
+  if (slots.some((s) => s.conflict || s.status === "uncertain")) states.add("Conflict");
   return states;
 }
 
@@ -40,13 +40,14 @@ export function findSheets(rows, query = "", filters = []) {
 
 // What the operator sees per slot: the state Wire Sheet recorded, and the last state read from the controller
 export function slotSummary(s, now = Date.now()) {
-  const recorded = { running: "Running", stopped: "Stopped", loaded: "Loaded, stopped" }[s.status] || s.status;
+  const recorded = { running: "Running", stopped: "Stopped", loaded: "Loaded, stopped", uncertain: "Not verified: reconcile" }[s.status] || s.status;
   const v = s.verified;
   let verified = "Not read yet";
   if (v) {
     const age = v.at ? Math.max(0, Math.round((now - Date.parse(v.at)) / 60000)) : null;
     const when = age === null ? "" : age < 1 ? " · just now" : ` · ${age} min ago`;
-    verified = v.empty ? `Empty slot${when}` : !v.matches ? `Other program in the slot${when}` : `${v.on ? "Running" : "Stopped"}${when}`;
+    verified = v.unknown ? `Unknown: last read or write failed${when}` : v.empty ? `Empty slot${when}` : !v.matches ? `Other program in the slot${when}` : `${v.on ? "Running" : "Stopped"}${when}`;
   }
-  return { recorded: `r${s.rev} · ${recorded}`, verified, mismatch: !!(v && (!v.matches || v.on !== (s.status === "running"))) };
+  return { recorded: `${s.rev == null ? "No revision" : `r${s.rev}`} · ${recorded}`, verified,
+    mismatch: s.status === "uncertain" || !!(v && (v.unknown || !v.matches || v.on !== (s.status === "running"))) };
 }

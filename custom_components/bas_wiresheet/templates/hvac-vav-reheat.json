@@ -57,13 +57,15 @@
     "key": "damper",
     "label": "Damper % (output)",
     "kind": "point",
-    "default": "OUT1"
+    "default": "OUT1",
+    "signal": "analog"
    },
    {
     "key": "reheat_valve",
     "label": "Reheat Valve % (output)",
     "kind": "point",
-    "default": "OUT2"
+    "default": "OUT2",
+    "signal": "analog"
    },
    {
     "key": "airflow_sp",
@@ -231,6 +233,7 @@
        "point": "{{damper}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 720,
        "y": 40
@@ -244,6 +247,7 @@
        "point": "{{reheat_valve}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 720,
        "y": 212

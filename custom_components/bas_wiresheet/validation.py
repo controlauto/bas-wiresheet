@@ -263,6 +263,9 @@ def _validate_sheet(
             issues.append(_issue("t3_point", "Point must look like IN5, OUT60 or VAR120", block=bid, param="point"))
 
     # wires
+    if mode == "t3000" and not imported:
+        issues.extend(_t3_point_ranges(blocks))
+        issues.extend(_heartbeat_issues(sheet, by_id, wires))
     wire_ids: set[str] = set()
     used_inputs: dict[tuple[str, str], str] = {}
     adj: dict[str, list[tuple[str, str]]] = {k: [] for k in by_id}
@@ -354,6 +357,52 @@ def _validate_sheet(
         if color[n] == 0:
             dfs(n)
     return issues
+
+
+T3_POINT_LIMITS = {"IN": 64, "OUT": 64, "VAR": 128}
+
+
+def _point_of(b: dict) -> tuple[str, int] | None:
+    m = re.match(r"^(IN|OUT|VAR)([1-9]\d*)$", str((b.get("params") or {}).get("point", "")).upper())
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def _t3_point_ranges(blocks: list) -> list[dict]:
+    out = []
+    for b in blocks:
+        if isinstance(b, dict) and b.get("type") in T3_ONLY_BLOCKS:
+            p = _point_of(b)
+            if p and p[1] > T3_POINT_LIMITS[p[0]]:
+                out.append(_issue("t3_point", f"{p[0]} goes from {p[0]}1 to {p[0]}{T3_POINT_LIMITS[p[0]]}", block=b.get("id"), param="point"))
+    return out
+
+
+def _heartbeat_issues(sheet: dict, by_id: dict, wires: list) -> list[dict]:
+    """The heartbeat between two programs travels in a VAR reserved for it: never an input or output port, never a work
+    variable."""
+    work: set[str] = set()
+    for raw in ((sheet.get("t3000") or {}).get("work_vars") or []) if isinstance(sheet.get("t3000"), dict) else []:
+        m = re.match(r"^VAR(\d+)(?:-(?:VAR)?(\d+))?$", str(raw).strip().upper())
+        if m:
+            work.update(f"VAR{n}" for n in range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1))
+    out = []
+    for w in wires:
+        if not isinstance(w, dict):
+            continue
+        src, dst = by_id.get((w.get("from") or {}).get("block")), by_id.get((w.get("to") or {}).get("block"))
+        if not src or not dst:
+            continue
+        if src.get("type") == "heartbeat" and dst.get("type") == "t3_write":
+            target = dst
+        elif dst.get("type") == "activity_monitor" and (w.get("to") or {}).get("port") == "signal" and src.get("type") == "t3_read":
+            target = src
+        else:
+            continue
+        p = _point_of(target)
+        if p and (p[0] != "VAR" or f"VAR{p[1]}" in work):
+            out.append(_issue("t3_heartbeat", "A heartbeat needs a variable (VAR1-128) of its own, outside the work variables",
+                              block=target.get("id"), param="point"))
+    return out
 
 
 def _validate_t3000_config(cfg: Any) -> list[dict[str, Any]]:

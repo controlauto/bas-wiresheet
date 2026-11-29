@@ -14,7 +14,7 @@ CATALOG = json.loads((ROOT / "custom_components" / "bas_wiresheet" / "runtime" /
 class Sheet:
     def __init__(self, suffix, title, program_offset, work_vars, note):
         self.suffix, self.title, self.offset, self.work_vars, self.note = suffix, title, program_offset, work_vars, note
-        self.blocks, self.wires, self.points = [], [], []
+        self.blocks, self.wires, self.points, self.signals = [], [], [], {}
 
     def add(self, bid, type_, label=None, **params):
         self.blocks.append({"id": bid, "type": type_, "label": label or CATALOG[type_]["label"], "params": params})
@@ -39,6 +39,8 @@ class Sheet:
     def write(self, bid, key, label, default, src, boolean=False):
         self.points.append((key, label, default))
         self.add(bid, "t3_write", label, point="{{%s}}" % key, value_type="boolean" if boolean else "number")
+        if default.startswith("OUT"):  # what the physical port must be able to do
+            self.signals[key] = self.blocks[-1]["signal"] = "digital" if boolean else "analog"
         self.wire(src, f"{bid}.in")
 
     def read_shared(self, bid, key, label, unit="", boolean=False):
@@ -85,9 +87,14 @@ def template(tid, name, description, sheets, shared=(), exclusive=()):
     for key, label, default in [*shared, *[p for s in sheets for p in s.points]]:
         if key not in seen:
             seen.add(key)
-            inputs.append({"key": key, "label": label, "kind": "point", "default": default, **({"exclusive": True} if key in exclusive else {})})
+            signal = next((s.signals[key] for s in sheets if key in s.signals), None)
+            inputs.append({"key": key, "label": label, "kind": "point", "default": default, **({"exclusive": True} if key in exclusive else {}),
+                           **({"signal": signal} if signal else {})})
     data = {"template": {"id": tid, "name": name, "description": description, "mode": "t3000", "inputs": inputs},
             "sheets": [{"suffix": s.suffix, "title": s.title, "note": s.note, "sheet": s.json()} for s in sheets]}
+    if len(sheets) > 1:  # the programs of one set are checked together when they are compiled or sent
+        for item in data["sheets"]:
+            item["sheet"]["t3000"]["template"] = {"id": tid, "set": "{{set}}", "part": item["suffix"]}
     (OUT / f"{tid}.json").write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return data
 

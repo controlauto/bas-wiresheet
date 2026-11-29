@@ -89,6 +89,8 @@ class NodeRedClient:
                 return await r.json() if r.status == 200 else {}
         except aiohttp.ClientError as err:
             raise NodeRedError(f"Node-RED is not reachable: {err}") from err
+        except TimeoutError as err:
+            raise NodeRedError("Node-RED request timed out") from err
 
     async def info(self) -> dict:
         settings = await self._req("GET", "/settings")
@@ -131,6 +133,36 @@ class NodeRedClient:
             return
         _assert_generated(existing, flow_id)
         await self._req("DELETE", f"/flow/{flow_id}")
+
+
+# ---------------- verification: the whole effective configuration of a tab ----------------
+def normalize_flow(flow: dict | None) -> dict | None:
+    """A tab as Node-RED runs it. Only what Node-RED itself changes by design is ignored: the `z` it stamps on every
+    node, empty defaults (disabled false, no info, no env), the order of nodes and credentials, which it never returns."""
+    if flow is None:
+        return None
+    nodes = {}
+    for n in flow.get("nodes") or []:
+        nodes[n.get("id")] = {k: v for k, v in n.items() if k not in ("z", "credentials") and not (k == "d" and not v) and not (k == "info" and not v)}
+    return {"label": flow.get("label"), "disabled": bool(flow.get("disabled")), "info": flow.get("info") or "",
+            "env": sorted(((e.get("name"), str(e.get("value")), e.get("type")) for e in flow.get("env") or []), key=str), "nodes": nodes}
+
+
+def flow_differences(expected: dict | None, actual: dict | None) -> list[str]:
+    """What differs between two tabs, in words (never the values: they can hold whole programs or secrets)."""
+    a, b = normalize_flow(expected), normalize_flow(actual)
+    if a is None or b is None:
+        return [] if a is b else ["the tab does not exist" if b is None else "the tab still exists"]
+    out = [f"tab {k}" for k in ("label", "disabled", "info", "env") if a[k] != b[k]]
+    for nid in sorted(set(a["nodes"]) | set(b["nodes"]), key=str):
+        x, y = a["nodes"].get(nid), b["nodes"].get(nid)
+        if x is None:
+            out.append(f"unexpected node {nid} ({y.get('type')})")
+        elif y is None:
+            out.append(f"missing node {nid} ({x.get('type')})")
+        elif x != y:
+            out.append(f"node {nid} ({x.get('type')}): " + ", ".join(sorted(k for k in set(x) | set(y) if x.get(k) != y.get(k))))
+    return out
 
 
 def _assert_generated(flow: dict, flow_id: str) -> None:

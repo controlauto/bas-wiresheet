@@ -87,10 +87,15 @@ class SheetRunner:
         if self._unsub is None:
             self._unsub = async_track_time_interval(self.hass, self._tick, TICK)
 
-    async def start(self, sheet_id: str, sheet: dict, rev: int, by: str) -> int:
-        """Start (or restart with a new revision). Returns how many timer states were restored."""
+    async def start(self, sheet_id: str, sheet: dict, rev: int, by: str, saved_ms: int | None = None) -> int:
+        """Start (or restart with a new revision). Returns how many timer states were restored.
+
+        saved_ms: when this revision was saved. State stored before that belongs to an earlier sheet that had the same
+        id and revision number, and is discarded."""
         run = RunningSheet({**sheet, "revision": rev}, rev, by)
         saved = self._saved.get(sheet_id)
+        if saved and saved_ms and saved.get("at", 0) < saved_ms:
+            saved = self._saved.pop(sheet_id) and None
         restored = run.rt.import_state(saved["state"], saved["at"], time.time() * 1000) if saved and saved.get("revision") == rev else 0
         self.sheets[sheet_id] = run
         self._ensure_entity(sheet_id, sheet.get("name", sheet_id))
@@ -112,6 +117,50 @@ class SheetRunner:
         self._clear_alert(sheet_id)
         if run:
             await self._store.async_save(self._saved)
+
+    async def remove(self, sheet_id: str) -> None:
+        """A deleted sheet: no sensor, no published display, no saved timers, latches or counters."""
+        from homeassistant.helpers import entity_registry as er
+        self.sheets.pop(sheet_id, None)
+        self.live.pop(sheet_id, None)
+        reg = er.async_get(self.hass)
+        ent = self.entities.pop(sheet_id, None)
+        eid = reg.async_get_entity_id("sensor", DOMAIN, f"bas_wiresheet_sheet_{sheet_id}")
+        if eid:
+            reg.async_remove(eid)
+        elif ent is not None and ent.hass is not None:
+            await ent.async_remove()
+        self.prune_displays(sheet_id)
+        self.display_entities.pop(sheet_id, None)
+        self._clear_alert(sheet_id)
+        if self._saved.pop(sheet_id, None) is not None:
+            await self._store.async_save(self._saved)
+
+    async def reconcile(self, sheet_ids: set[str]) -> list[str]:
+        """Remove what sheets that no longer exist left behind (entities and saved state, matched by unique id against
+        the sheets in storage). Sheets that exist keep theirs, running or stopped. Returns the orphaned sheet ids."""
+        from homeassistant.helpers import entity_registry as er
+        reg = er.async_get(self.hass)
+        orphans: set[str] = set()
+        for entry in list(reg.entities.values()):
+            uid = entry.unique_id or ""
+            if entry.platform != DOMAIN or entry.domain not in ("sensor", "number"):
+                continue
+            if uid.startswith("bas_wiresheet_sheet_"):
+                sid = uid[len("bas_wiresheet_sheet_"):]
+            elif uid.startswith(("bas_wiresheet_display:", "bas_wiresheet_expose:")):
+                sid = uid.split(":")[1]
+            else:
+                continue
+            if sid not in sheet_ids:
+                orphans.add(sid)
+                reg.async_remove(entry.entity_id)
+        gone = set(self._saved) - sheet_ids
+        for sid in gone:
+            del self._saved[sid]
+        if gone:
+            await self._store.async_save(self._saved)
+        return sorted(orphans | gone)
 
     def status(self) -> dict:
         return {sid: {"revision": r.rev, "started_at": r.started_at, "started_by": r.started_by, "status": r.status, "points": r.per,
@@ -197,7 +246,7 @@ class SheetRunner:
         run.status, run.per = sheet_status(snap)
         ent = self.entities.get(sid)
         if ent:
-            ent.update_status(run.status, run.per, run.rev)
+            ent.update_status(run.status, run.per, run.rev, run.commissioning)
         self._alerts(sid, run, now)
         digest = json.dumps([[k, {p: [o.get("v"), o.get("q")] for p, o in b["outputs"].items() if isinstance(o, dict)}] for k, b in snap["blocks"].items()],
                             default=str)
@@ -209,8 +258,10 @@ class SheetRunner:
             async_dispatcher_send(self.hass, self.signal.format(sid), item)
 
     def _alerts(self, sid: str, run: RunningSheet, now: float) -> None:
+        if run.commissioning:  # readings of Commissioning Pending equipment are not operational faults, alarm blocks included
+            return
         alarms = [k for k, v in run.per.items() if v == "Alarm"]
-        quality = [] if run.commissioning else [k for k, v in run.per.items() if v in ("Stale", "Unavailable", "No Telemetry")]
+        quality = [k for k, v in run.per.items() if v in ("Stale", "Unavailable", "No Telemetry")]
         bad = alarms + quality
         if not bad:
             run.bad_since = None

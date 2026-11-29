@@ -291,8 +291,10 @@ export function Alarms({ ws, device, canWrite }) {
   const load = () => ws({ type: "bas_wiresheet/t3_alarms", instance: device.instance }).then((r) => { setData(r); setErr(null); }).catch((e) => setErr(e.message));
   useEffect(() => { setData(null); load(); const h = setInterval(load, 30000); return () => clearInterval(h); }, [device.instance]); // eslint-disable-line
   const act = async (index, action) => {
+    const confirm = action === "delete" ? window.prompt(`Type ALARM ${index} to delete this alarm from the controller`) : "";
+    if (confirm === null) return;
     setBusy(true); setErr(null);
-    try { await ws({ type: "bas_wiresheet/t3_alarm_set", instance: device.instance, index, action }); await load(); } catch (e) { setErr(e.message); }
+    try { await ws({ type: "bas_wiresheet/t3_alarm_set", instance: device.instance, index, action, confirm }); await load(); } catch (e) { setErr(e.message); }
     setBusy(false);
   };
   const active = data ? data.alarms.filter((a) => a.active) : [];
@@ -400,7 +402,12 @@ export function Backups({ ws, device, canWrite, canRestore }) {
       </div>}
       {job && <div className={job.state === "failed" ? "errtxt" : "muted"} data-testid="t3-backup-job">
         {job.kind === "restore" ? "Restore" : "Backup"}: {job.state === "running" ? <><progress max={job.total} value={job.done} style={{ verticalAlign: "middle" }} /> {Math.round(100 * job.done / job.total)} %</> : job.state === "failed" ? `failed: ${job.error}` : "done"}
-        {job.state === "done" && job.result && job.result.results && <span> · {job.result.results.filter((r) => r.ok).length} of {job.result.results.length} items restored and verified{job.result.ok ? "" : " (see History for the failures)"} · backup taken before restoring: {job.result.pre_restore}</span>}
+        {job.kind === "restore" && job.state !== "running" && job.result && job.result.results && <div data-testid="t3-restore-result" data-status={job.result.status}>
+          <b className={job.result.status === "ok" ? "ok-txt" : job.result.status === "partial" ? "warn-txt" : "errtxt"}>{{ ok: "Restored and verified", partial: "PARTIALLY restored", failed: "Restore failed: nothing was changed", uncertain: "UNCERTAIN: the controller could not be verified" }[job.result.status] || job.result.status}</b>
+          {" · "}{job.result.results.filter((r) => r.ok).length} of {job.result.results.length} items verified
+          {job.result.pre_restore && <div><b>Backup taken before restoring: {job.result.pre_restore}</b> (kept below as "auto")</div>}
+          {job.result.results.filter((r) => !r.ok).map((r) => <div key={r.item} className={r.status === "partial" ? "warn-txt" : "errtxt"}>{r.item}: {r.status}{r.error ? ` - ${r.error}` : ""}{r.parts ? ` (${Object.entries(r.parts).map(([k, v]) => `${k}: ${v}`).join(", ")})` : ""}</div>)}
+        </div>}
       </div>}
       {data && (data.snapshots.length ? <table className="points" data-testid="t3-backup-table"><thead><tr><th>Taken</th><th>By</th><th>Note</th><th>Programs</th><th>PID</th><th /></tr></thead>
         <tbody>{data.snapshots.map((s, i) => (

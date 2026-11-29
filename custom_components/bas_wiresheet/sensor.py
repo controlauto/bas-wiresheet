@@ -41,11 +41,14 @@ class SheetStatusSensor(SensorEntity):
     def set_name(self, name: str) -> None:
         self._attr_name = f"Wire Sheet {name}"
 
-    def update_status(self, status: str, per: dict[str, str], rev: int) -> None:
-        changed = status != self._attr_native_value or per != self._attr_extra_state_attributes.get("points") or not self._attr_available
+    def update_status(self, status: str, per: dict[str, str], rev: int, commissioning: bool = False) -> None:
+        attrs = {"sheet_id": self._sheet_id, "revision": rev, "points": dict(per)}
+        if commissioning:  # so that automations do not take these readings for operating faults
+            attrs["commissioning_pending"] = True
+        changed = status != self._attr_native_value or attrs != self._attr_extra_state_attributes or not self._attr_available
         self._attr_native_value = status
         self._attr_available = True
-        self._attr_extra_state_attributes = {"sheet_id": self._sheet_id, "revision": rev, "points": per}
+        self._attr_extra_state_attributes = attrs
         if changed and self.hass is not None:
             self.async_write_ha_state()
 

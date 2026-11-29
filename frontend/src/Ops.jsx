@@ -22,7 +22,7 @@ export function ReconcileDialog({ ws, Modal, instance, slot, onClose, onDone }) 
   };
   return (
     <Modal title={`Reconcile Controller ${instance} · Program ${slot}`} onClose={onClose}
-      actions={plan && plan.token && !done && <button className="btn primary" disabled={busy} onClick={apply} data-testid="reconcile-apply">Keep {plan.keep} · Mark Others Superseded</button>}>
+      actions={plan && plan.token && !done && <button className="btn primary" disabled={busy} onClick={apply} data-testid="reconcile-apply">{plan.decision === "clear_uncertain" ? "Mark as Not Loaded" : plan.decision === "confirm" ? `Confirm ${plan.keep}` : `Keep ${plan.keep} · Mark Others Superseded`}</button>}>
       <p className="muted small">Reads the program in the slot and compares its logic with the revisions each sheet recorded as deployed.
         Applying changes the Wire Sheet records only: the controller program is not written, started, stopped, restored or erased.</p>
       {busy && !plan && <div className="muted">Reading the controller…</div>}
@@ -34,16 +34,16 @@ export function ReconcileDialog({ ws, Modal, instance, slot, onClose, onDone }) 
           <tbody>{plan.candidates.map((c) => (
             <tr key={c.sheet_id} data-testid={`reconcile-row-${c.sheet_id}`}>
               <td>{c.name} <span className="mono muted">{c.sheet_id}</span></td>
-              <td>r{c.rev} · {c.status}</td>
+              <td>{c.rev == null ? "No revision" : `r${c.rev}`} · {c.status}</td>
               <td>{c.matches ? <span className="ok-txt">Yes</span> : c.logic ? "No" : "Unknown (no logic recorded)"}</td>
-              <td>{plan.keep === c.sheet_id ? <b>Keep</b> : plan.supersede.includes(c.sheet_id) ? "Superseded" : "Pending"}</td>
+              <td>{plan.keep === c.sheet_id ? <b>Keep</b> : plan.supersede.includes(c.sheet_id) ? "Superseded" : (plan.clear || []).includes(c.sheet_id) ? "Not loaded" : "Pending"}</td>
             </tr>))}</tbody>
         </table>
-        <div className={plan.decision === "keep_one" ? "ok-txt" : "warn-txt"} data-testid="reconcile-reason">{plan.reason}</div>
+        <div className={plan.decision === "keep_one" || plan.decision === "confirm" ? "ok-txt" : "warn-txt"} data-testid="reconcile-reason">{plan.reason}</div>
         {plan.decision === "pending" && <p className="muted small">Nothing is changed. Send the sheet that should own this program again, or use
           Remove from Controller; the verified deployment then becomes the only active one.</p>}
       </div>}
-      {done && <div className="ok-txt" data-testid="reconcile-done">Kept {done.kept}. Superseded: {done.superseded.join(", ") || "none"}. History and revisions are kept.</div>}
+      {done && <div className="ok-txt" data-testid="reconcile-done">{(done.cleared || []).length ? `Marked as not loaded: ${done.cleared.join(", ")}.` : `Kept ${done.kept}. Superseded: ${done.superseded.join(", ") || "none"}.`} History and revisions are kept.</div>}
     </Modal>
   );
 }
@@ -158,7 +158,7 @@ export function CompareDialog({ ws, Modal, sheetId, revisions, onClose, onLocate
 
 // ---- 7. Expose HVAC parameters to Home Assistant ----
 const STATUS_CLS = { pending_assignment: "unk", needs_deploy: "unk", needs_init: "bad", available: "ok" };
-export function ExposeDialog({ ws, Modal, sheet, block, def, dirty, unrestricted, onApply, onSend, onClose }) {
+export function ExposeDialog({ ws, Modal, sheet, block, def, dirty, onApply, onSend, onClose }) {
   const params = def.params.filter((p) => p.ha);
   const [rows, setRows] = useState(() => Object.fromEntries(params.map((p) => {
     const e = (block.expose || {})[p.id];
@@ -230,8 +230,8 @@ export function ExposeDialog({ ws, Modal, sheet, block, def, dirty, unrestricted
         <div className="warn-txt small">These VARs are new and do not hold a valid value yet. Initialize them with the design value before sending:
           {needInit.map((x) => ` ${x.var} (${x.param_label} = ${x.design_value})`).join(",")}.</div>
         {dirty ? <div className="muted small">Save the draft first: initialization uses the saved draft.</div> : <div className="row">
-          {!unrestricted && <label className="field"><span>Type <b className="mono">INITIALIZE</b></span><input data-confirm value={typed} onChange={(e) => setTyped(e.target.value)} /></label>}
-          <button className="btn danger" disabled={busy || (!unrestricted && typed !== "INITIALIZE")} onClick={init} data-testid="expose-init">Initialize VARs</button></div>}
+          <label className="field"><span>Type <b className="mono">INITIALIZE</b></span><input data-confirm value={typed} onChange={(e) => setTyped(e.target.value)} /></label>
+          <button className="btn danger" disabled={busy || typed !== "INITIALIZE"} onClick={init} data-testid="expose-init">Initialize VARs</button></div>}
       </div>}
       {status && !changed && status.items.some((x) => x.block === block.id && x.status === "needs_deploy") && <div className="row">
         <span className="muted small">Ready: the program uses these VARs once this sheet is sent.</span>

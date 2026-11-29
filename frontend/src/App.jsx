@@ -10,7 +10,8 @@ import {
   qualityLabel, FRESH_CLASS, SCHEMA, t3LiveSnapshot, cloneSelection, nodeTypeOf,
 } from "./model.js";
 import { Faceplate, PANEL_TYPES, TerminalPanel } from "./Faceplate.jsx";
-import { CONFIRM, typedOk } from "./confirm.js";
+import { transferText, typedOk } from "./confirm.js";
+import { Approvals } from "./Approvals.jsx";
 import { pollLoop } from "./poll.js";
 import { traceSignal } from "./trace.js";
 import { CompareDialog, DraftConflictDialog, ExposeDialog, FindSheetDialog, ReconcileDialog, isDraftConflict } from "./Ops.jsx";
@@ -1140,7 +1141,7 @@ function Editor({ hass, boot, initialSheet }) {
   const imported = !!(meta && meta.t3000 && meta.t3000.imported);
   const activeTargets = (info && info.active_targets) || [];
   const t3Target = t3Instance && meta && meta.t3000 ? `t3000:${t3Instance}:${meta.t3000.program_slot}` : null;
-  const slotConflict = !!(t3Target && sheets.some((r) => (r.slots || []).some((x) => x.target === t3Target && x.conflict)));
+  const slotConflict = !!(t3Target && sheets.some((r) => (r.slots || []).some((x) => x.target === t3Target && (x.conflict || x.status === "uncertain"))));
   const latestRev = info && info.revisions.length ? info.revisions[info.revisions.length - 1].rev : null;
   const lastDeploy = info && [...info.deployments].reverse().find((d) => d.target === "test");
 
@@ -1287,13 +1288,18 @@ function Editor({ hass, boot, initialSheet }) {
           </div>
         )}
         {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
-        {dialog && dialog.kind === "template" && <TemplateDialog ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (list) => {
-          const taken = list.filter((sh) => sheets.some((x) => x.id === sh.id));
-          if (taken.length) throw new Error(`A sheet with id ${taken[0].id} already exists: choose another name`);
-          let invalid = false;
-          for (const sh of list) { const r = await ws({ type: "bas_wiresheet/save_draft", sheet: sh, create: true }); invalid = invalid || (r && r.valid === false); }
-          await refreshList(); await loadSheet(list[0].id); setDialog(null);
-          notify(`Created ${list.map((s) => s.id).join(" and ")}${invalid ? " with validation issues" : ""}`, invalid ? "warn" : "ok");
+        {dialog && dialog.kind === "template" && <TemplateDialog ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (req) => {
+          const wanted = req.template ? req.ids : req.sheets.map((s) => s.id);
+          const taken = wanted.filter((i) => sheets.some((x) => x.id === i));
+          if (taken.length) throw new Error(`A sheet with id ${taken[0]} already exists: choose another name`);
+          let created = wanted, invalid = false;
+          if (req.template) { // one server operation: every program sheet of the template, or none
+            created = (await ws({ type: "bas_wiresheet/create_from_template", template_id: req.template, sheet_id: req.id, name: req.name, values: req.values })).created;
+          } else {
+            const r = await ws({ type: "bas_wiresheet/save_draft", sheet: req.sheets[0], create: true }); invalid = r && r.valid === false;
+          }
+          await refreshList(); await loadSheet(created[0]); setDialog(null);
+          notify(`Created ${created.join(" and ")}${invalid ? " with validation issues" : ""}`, invalid ? "warn" : "ok");
         }} />}
         {dialog && dialog.kind === "new" && <NewDialog onClose={() => setDialog(null)} onCreate={async (id, name, t3) => { if (await newSheet(id, name, t3)) setDialog(null); }} />}
         {dialog && dialog.kind === "commit" && <CommitDialog onClose={() => setDialog(null)} onCommit={async (n) => { try { await commit(n); setDialog(null); } catch (e) { notify(e.message, "bad"); } }} />}
@@ -1310,7 +1316,7 @@ function Editor({ hass, boot, initialSheet }) {
           conflict={slotConflict} onReconcile={() => setDialog({ kind: "reconcile", instance: t3Instance, slot: meta.t3000.program_slot })}
           canSend={!imported && !sheetLocked && errors.length === 0} onSend={() => setDialog({ kind: "send" })} onClose={() => setDialog(null)} onChanged={async () => setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId }))} />}
         {dialog && dialog.kind === "expose" && nodeById[dialog.id] && <ExposeDialog ws={ws} Modal={Modal} sheet={sheet} block={nodeById[dialog.id].data.block}
-          def={catalog.blocks[nodeById[dialog.id].data.block.type]} dirty={dirty} unrestricted={!CONFIRM.on} onClose={() => setDialog(null)}
+          def={catalog.blocks[nodeById[dialog.id].data.block.type]} dirty={dirty} onClose={() => setDialog(null)}
           onSend={() => setDialog({ kind: "send" })}
           onApply={(ex) => updateBlock(dialog.id, (b) => { if (Object.keys(ex).length) b.expose = ex; else delete b.expose; return b; })} />}
         {dialog && dialog.kind === "compare" && info && <CompareDialog ws={ws} Modal={Modal} sheetId={sheetId} revisions={info.revisions}
@@ -1327,10 +1333,10 @@ function Editor({ hass, boot, initialSheet }) {
           onPick={(bid) => { setDialog(null); setSelection({ kind: "node", id: bid }); const n = nodeById[bid]; if (n) rf.setCenter(n.position.x + 120, n.position.y + 60, { zoom: 1.1, duration: 300 }); }}
           onOpen={async (id) => { setDialog(null); await refreshList(); await loadSheet(id); setMode(MODE.EDIT); notify(`Opened ${id}: editable copy`); }} />}
         {dialog && dialog.kind === "t3compile" && <T3CompileDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)} />}
-        {dialog && dialog.kind === "deploy" && <DeployDialog ws={ws} sheetId={sheetId} rev={dialog.rev} onClose={() => setDialog(null)} onDone={async (r) => { setDialog(null); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); notify(`Revision ${r.rev} deployed to test Node-RED (${r.status})`); }} />}
+        {dialog && dialog.kind === "deploy" && <DeployDialog ws={ws} sheetId={sheetId} rev={dialog.rev} onClose={() => setDialog(null)} onDone={async (r) => { setDialog(null); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); notify(r.status === "deployed" ? `Revision ${r.rev} deployed to test Node-RED and verified` : `Revision ${r.rev}: ${r.status === "not_applied" ? "nothing was changed" : r.status === "uncertain" ? "NOT verified, check Node-RED" : "verification failed"}${r.detail ? `: ${r.detail}` : ""}`, r.status === "deployed" ? "ok" : "bad"); }} />}
         {dialog && dialog.kind === "rollback" && (
           <Modal title="Rollback Test Deployment" onClose={() => setDialog(null)} actions={<button className="btn danger" onClick={async () => {
-            try { const r = await ws({ type: "bas_wiresheet/rollback", sheet_id: sheetId }); setDialog(null); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); notify(r.removed ? "Rolled back: generated tab removed from test Node-RED" : `Rolled back to revision ${r.restored_rev}`); }
+            try { const r = await ws({ type: "bas_wiresheet/rollback", sheet_id: sheetId, confirm: "ROLLBACK" }); setDialog(null); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); if (!r.verified) notify(`Rollback NOT verified (${r.status}): ${r.detail || "check Node-RED"}`, "bad"); else notify(r.removed ? "Rolled back: generated tab removed from test Node-RED" : `Rolled back to revision ${r.restored_rev}`); }
             catch (e) { notify(e.message, "bad"); }
           }}>Roll Back</button>}>
             <p>Restores the backup taken before the last deployment of this sheet to the test Node-RED instance (r{lastDeploy && lastDeploy.rev}). If no tab existed before, the generated tab is removed. Other Node-RED tabs are never touched.</p>
@@ -1433,7 +1439,7 @@ function T3CompileDialog({ ws, sheet, onClose }) {
 function DeleteDialog({ ws, sheet, onClose, onDone }) {
   const [err, setErr] = useState(null);
   return (
-    <Modal title={`Delete ${sheet.name}`} onClose={onClose} actions={<button className="btn danger" data-testid="confirm-delete" onClick={async () => { try { await ws({ type: "bas_wiresheet/delete_sheet", sheet_id: sheet.id }); onDone(); } catch (e) { setErr(e.message); } }}>Delete</button>}>
+    <Modal title={`Delete ${sheet.name}`} onClose={onClose} actions={<button className="btn danger" data-testid="confirm-delete" onClick={async () => { try { await ws({ type: "bas_wiresheet/delete_sheet", sheet_id: sheet.id, confirm: sheet.id }); onDone(); } catch (e) { setErr(e.message); } }}>Delete</button>}>
       <p>This permanently deletes the sheet and all its revisions. A sheet that is still deployed or loaded on a controller cannot be deleted.</p>
       {err && <div className="errtxt">{err}</div>}
     </Modal>
@@ -1501,7 +1507,6 @@ function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
     try {
       // the plan is bound to this exact content, the draft version and the slot state: any change asks for a new preview
       const r = await ws({ type: "bas_wiresheet/t3_send_apply", token: check.token, start, sheet });
-      if (!r.ok) throw new Error(`Send failed: ${r.error}. Previous program ${r.restored ? "restored" : "NOT restored: " + (r.restore_error || "")}. Recorded as a failed send of revision ${r.revision}.`);
       setDone(r); await onDone(r);
     } catch (e) {
       setErr(e.message);
@@ -1527,13 +1532,15 @@ function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
         {check.same && <div className="chip ok">Same logic as the controller already runs</div>}
         <div className="kv"><span>Writes</span><b className="mono">{check.writes.join(", ") || "None"}</b></div>
         {check.modbus_reads.length > 0 && <div className="kv"><span>Modbus reads</span><b className="mono">{check.modbus_reads.join(", ")}</b></div>}
+        {(check.warnings || []).map((w) => <div key={w} className="warn-txt small" data-testid="send-warning">{w}</div>)}
         {check.diff.length > 0 ? <pre className="mono small diff" data-testid="send-diff">{check.diff.slice(2).map((l, i) => <div key={i} className={l[0] === "+" ? "add" : l[0] === "-" ? "del" : l[0] === "@" ? "hunk" : ""}>{l}</div>)}</pre>
           : <pre className="mono small">{check.listing}</pre>}
         <label className="field"><span><input type="checkbox" checked={start} onChange={(e) => setStart(e.target.checked)} data-testid="send-start" /> Run the program after sending</span></label>
         <p className="muted small">Writes program {check.program} on controller {t3.device_instance}, reads it back and {start ? "starts it" : "leaves it as it was"}. On any error the previous program is put back.</p>
       </div>}
-      {done && <div data-testid="send-done">
-        <div className="ok-txt"><b>Sent and verified.</b> Program {check.program} is {done.status === "running" ? "running" : "loaded (stopped)"} · revision {done.revision}.</div>
+      {done && <div data-testid="send-done" data-outcome={done.transfer === "verified" && done.start !== "failed" ? "ok" : done.transfer === "verified" ? "start-failed" : done.transfer}>
+        <div className={done.transfer === "verified" && done.start !== "failed" ? "ok-txt" : done.transfer === "uncertain" ? "errtxt" : "warn-txt"}><b>{transferText(done, check.program)}</b>{done.revision != null && ` Revision ${done.revision}.`}</div>
+        {done.record_error && <div className="errtxt">{done.record_error}</div>}
         <div className="row" style={{ marginTop: 8 }}><button className="btn primary" onClick={onClose}>Close</button></div>
       </div>}
     </Modal>
@@ -1565,9 +1572,10 @@ function T3UploadDialog({ ws, sheetId, instance, slot, imported, canSend, onSend
         {st.status.label && <div className="kv"><span>Label</span><b>{st.status.label}</b></div>}
         <div className="row">
           <button className="btn" disabled={busy || on || !st.used} onClick={() => control("start")} data-testid="t3-start">Start</button>
-          <button className="btn" disabled={busy || !on} onClick={() => control("stop")} data-testid="t3-stop">Stop</button>
+          <button className="btn" disabled={busy || !on || !typedOk(typed, `PROGRAM ${slot}`)} onClick={() => control("stop")} data-testid="t3-stop">Stop</button>
           <button className="btn" disabled={busy} onClick={() => act(read)} data-testid="t3-refresh">Refresh</button>
         </div>
+        {on && <label className="field"><span>Type <b className="mono">PROGRAM {slot}</b> to stop it</span><input data-confirm value={typed} onChange={(e) => setTyped(e.target.value)} data-testid="t3-stop-confirm" /></label>}
         {!on && st.used > 0 && <div className="row">
           <label className="field"><span>Type <b className="mono">PROGRAM {slot}</b> to erase</span><input data-confirm value={typed} onChange={(e) => setTyped(e.target.value)} /></label>
           <button className="btn danger" disabled={busy || !typedOk(typed, `PROGRAM ${slot}`)} onClick={() => control("remove")} data-testid="t3-remove">Remove from Controller</button>
@@ -1622,15 +1630,21 @@ export default function App({ hass }) {
 function Shell({ hass, boot }) {
   const [view, setView] = useState("sheets");
   const [openSheet, setOpenSheet] = useState(null);
-  CONFIRM.on = !boot.unrestricted;
+  const policy = boot.access_policy || {};
+  const broad = [policy.unrestricted && "unrestricted", policy.full_access_all_devices && "full_access_all_devices"].filter(Boolean);
   return (
-    <div className={`shell ${boot.unrestricted ? "no-confirm" : ""}`}>
+    <div className="shell">
+      {(broad.length > 0 || policy.unlock_protected_points) && <div className="warn-txt small pad" data-testid="access-policy">
+        {broad.length > 0 && `Broad controller access is on (${broad.join(", ")}). Safety and Commissioning Pending points stay locked and destructive actions still need confirmation. `}
+        {policy.unlock_protected_points && "unlock_protected_points is set but no longer unlocks anything."}
+      </div>}
       <nav className="shell-nav">
         <button className={`seg-b ${view === "sheets" ? "on" : ""}`} onClick={() => setView("sheets")} data-testid="view-sheets">Wire Sheets</button>
         <button className={`seg-b ${view === "t3000" ? "on" : ""}`} onClick={() => setView("t3000")} data-testid="view-t3000">T3000 Explorer</button>
         <button className={`seg-b ${view === "history" ? "on" : ""}`} onClick={() => setView("history")} data-testid="view-history">History</button>
+        {boot.mcp && boot.mcp.enabled && boot.role === "editor" && <button className={`seg-b ${view === "approvals" ? "on" : ""}`} onClick={() => setView("approvals")} data-testid="view-approvals">MCP Approvals</button>}
       </nav>
-      {view === "history" ? <History hass={hass} role={boot.role} /> : view === "sheets" ? <ReactFlowProvider><Editor key={openSheet || "editor"} hass={hass} boot={boot} initialSheet={openSheet} /></ReactFlowProvider> : <div className="app"><Explorer hass={hass} role={boot.role} onOpenSheet={(id) => { setOpenSheet(id); setView("sheets"); }} /></div>}
+      {view === "approvals" ? <Approvals hass={hass} /> : view === "history" ? <History hass={hass} role={boot.role} /> : view === "sheets" ? <ReactFlowProvider><Editor key={openSheet || "editor"} hass={hass} boot={boot} initialSheet={openSheet} /></ReactFlowProvider> : <div className="app"><Explorer hass={hass} role={boot.role} onOpenSheet={(id) => { setOpenSheet(id); setView("sheets"); }} /></div>}
     </div>
   );
 }

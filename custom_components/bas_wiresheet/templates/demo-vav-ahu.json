@@ -63,13 +63,15 @@
     "key": "damper",
     "label": "Box Damper %",
     "kind": "point",
-    "default": "OUT1"
+    "default": "OUT1",
+    "signal": "analog"
    },
    {
     "key": "reheat_valve",
     "label": "Box Reheat Valve %",
     "kind": "point",
-    "default": "OUT2"
+    "default": "OUT2",
+    "signal": "analog"
    },
    {
     "key": "airflow_sp",
@@ -93,7 +95,8 @@
     "key": "fan_speed",
     "label": "Supply Fan Speed %",
     "kind": "point",
-    "default": "OUT3"
+    "default": "OUT3",
+    "signal": "analog"
    }
   ]
  },
@@ -288,6 +291,7 @@
        "point": "{{damper}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 1740,
        "y": 40
@@ -301,6 +305,7 @@
        "point": "{{reheat_valve}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 1740,
        "y": 212
@@ -353,6 +358,7 @@
        "point": "{{fan_speed}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 1740,
        "y": 900

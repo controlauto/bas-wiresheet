@@ -1,5 +1,5 @@
 // History view, trend chart and printable documentation. All read only.
-import { templateIssues, templateSheets } from "./templates.js";
+import { templateIssues, templateValue } from "./templates.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fmtTime } from "./model.js";
 
@@ -10,10 +10,11 @@ export const ACTION_LABEL = {
   code_update: "Program code updated", code_restore: "Program code restored", point_write: "Point written", sheet_access: "Sheet access changed",
   revision: "Revision saved", deploy: "Deployed to test", rollback: "Test rollback",
   program_changed_outside: "Program changed outside the panel", program_checked: "Panel change confirmed",
+  send: "Sent to controller", upload: "Program loaded", snapshot_restore: "Backup restored", snapshot: "Backup taken", reconcile: "Slot reconciled",
   sheet_run_start: "Sheet started in Home Assistant", sheet_run_stop: "Sheet stopped in Home Assistant", sheet_alert: "Sheet alert", sheet_alert_cleared: "Sheet alert cleared",
 };
 const CONTROLLER_ACTIONS = new Set(["program_load", "program_start", "program_stop", "program_remove", "code_update", "code_restore", "point_write",
-  "program_changed_outside", "program_checked"]);
+  "program_changed_outside", "program_checked", "send", "upload", "code_restore", "snapshot_restore"]);
 
 export function downloadBase64(name, b64, type) {
   const bin = atob(b64); const bytes = new Uint8Array(bin.length);
@@ -45,6 +46,7 @@ function ProgramWatchBar({ ws, role }) {
       <b>Program Watch</b> · {st.enabled ? `every night at ${String(st.time).slice(0, 5)}` : "off"} · controllers {st.devices.join(", ") || "none"} · {st.programs.filter((p) => p.used).length} program(s) on file
       {last && <> · last read {fmtTime(Date.parse(last.at))} ({last.reason}): {last.external ? <span className="chip bad">{last.external} changed outside the panel</span> : <span className="chip ok">no outside changes</span>}{Object.entries(last.devices).filter(([, v]) => v !== "ok").map(([k, v]) => <span key={k} className="chip dq" style={{ marginLeft: 4 }}>{k}: {v}</span>)}</>}
       {st.running && <span className="chip unk" style={{ marginLeft: 6 }}>Reading…</span>}
+      {Object.entries(st.device_state || {}).filter(([, d]) => d.state !== "current").map(([k, d]) => <span key={k} className="chip dq" style={{ marginLeft: 4 }} title={d.error || ""} data-testid={`watch-state-${k}`}>{k}: {d.state === "not_watched" ? "not watched, stored copies are old" : "unknown since the last check"}</span>)}
       {role === "editor" && <button className="btn sm" style={{ marginLeft: 8 }} disabled={st.running} onClick={run} data-testid="program-watch-run">Check Programs Now</button>}
       {st.devices.map((inst) => (
         <span key={inst} style={{ marginLeft: 8 }}>
@@ -69,7 +71,7 @@ export function History({ hass, role }) {
     if (!data) return [];
     const f = filter.trim().toLowerCase();
     return data.items.filter((r) => (kind === "all" || (kind === "controller" ? CONTROLLER_ACTIONS.has(r.action) : !CONTROLLER_ACTIONS.has(r.action)))
-      && (!f || [r.by, r.action, ACTION_LABEL[r.action], r.target_label, r.sheet_name, r.detail].join(" ").toLowerCase().includes(f)));
+      && (!f || [r.by, r.approved_by, r.action, ACTION_LABEL[r.action], r.target_label, r.sheet_name, r.detail].join(" ").toLowerCase().includes(f)));
   }, [data, kind, filter]);
   return (
     <div className="app" data-testid="history-view">
@@ -93,7 +95,7 @@ export function History({ hass, role }) {
             {rows.map((r, i) => (
               <tr key={`${r.at}-${i}`}>
                 <td className="small mono">{r.at ? fmtTime(Date.parse(r.at)) : "—"}</td>
-                <td>{r.by || "—"}</td>
+                <td>{r.by || "—"}{r.approved_by && <div className="small muted">approved by {r.approved_by}</div>}</td>
                 <td>{ACTION_LABEL[r.action] || r.action}</td>
                 <td className="small">{r.target_label || <span className="muted">—</span>}</td>
                 <td className="small">{r.sheet_name || <span className="muted">—</span>}</td>
@@ -344,10 +346,26 @@ export function TemplateDialog({ ws, hass, onClose, onCreate, Modal }) {
   const t3 = !!(tpl && tpl.template.mode === "t3000");
   const missing = tpl && !t3 ? tpl.template.inputs.filter((i) => !i.optional && !values[i.key]) : [];
   const unknown = tpl && !t3 ? tpl.template.inputs.filter((i) => values[i.key] && !hass.states[values[i.key]]) : [];
-  const issues = t3 ? templateIssues(tpl, values) : {};
+  // the same rules here for immediate feedback, plus the server's check (controller model) before anything is saved
+  const local = t3 ? templateIssues(tpl, values) : {};
+  const [server, setServer] = useState({ issues: {}, pending: [] });
+  const localOk = t3 && !Object.keys(local).length;
+  useEffect(() => {
+    setServer({ issues: {}, pending: [] });
+    if (!localOk) return undefined;
+    const typed = Object.fromEntries(tpl.template.inputs.map((i) => [i.key, templateValue(i, values)]));
+    let stop = false;
+    const h = setTimeout(() => ws({ type: "bas_wiresheet/create_from_template", template_id: tpl.template.id, sheet_id: id || "check", name: name || "check", values: typed, dry_run: true })
+      .then((r) => { if (!stop) setServer(r); }).catch((e) => { if (!stop) setErr(e.message); }), 300);
+    return () => { stop = true; clearTimeout(h); };
+  }, [sel, localOk, JSON.stringify(values)]); // eslint-disable-line
+  const issues = { ...server.issues, ...local };
+  const [busy, setBusy] = useState(false);
   const ready = tpl && id && !missing.length && !unknown.length && !Object.keys(issues).length;
   return (
-    <Modal title="New Sheet from Template" onClose={onClose} actions={<button className="btn primary" disabled={!ready} onClick={() => Promise.resolve().then(() => onCreate(t3 ? templateSheets(tpl, id, name.trim(), values) : [templateSheet(tpl, id, name.trim(), values)])).catch((e) => setErr(e.message))} data-testid="tpl-create">Create Sheet</button>}>
+    <Modal title="New Sheet from Template" onClose={onClose} actions={<button className="btn primary" disabled={!ready || busy} onClick={() => { setBusy(true); Promise.resolve().then(() => onCreate(t3
+      ? { template: tpl.template.id, id, name: name.trim(), values: Object.fromEntries(tpl.template.inputs.map((i) => [i.key, templateValue(i, values)])), ids: tpl.sheets.map((s) => `${id}${s.suffix}`) }
+      : { sheets: [templateSheet(tpl, id, name.trim(), values)] })).catch((e) => { setErr(e.message); setBusy(false); }); }} data-testid="tpl-create">Create Sheet</button>}>
       {err && <div className="errtxt">{err}</div>}
       {list && <>
         <label className="field"><span>Template</span><select value={sel || ""} onChange={(e) => { setSel(e.target.value); setValues({}); }} data-testid="tpl-select">
@@ -361,6 +379,7 @@ export function TemplateDialog({ ws, hass, onClose, onCreate, Modal }) {
             {issues[i.key] && <small className="errtxt" data-testid={`tpl-err-${i.key}`}>{issues[i.key]}</small>}
           </label>
         ))}
+        {t3 && server.pending.length > 0 && <div className="warn-txt small" data-testid="tpl-pending">Not checked yet:<ul>{server.pending.map((p) => <li key={p}>{p}</li>)}</ul></div>}
         {tpl && !t3 && tpl.template.inputs.map((i) => (
           <label key={i.key} className="field"><span>{i.label}{i.optional ? " (optional)" : ""}</span>
             <input list="tpl-entities" value={values[i.key] || ""} onChange={(e) => setValues({ ...values, [i.key]: e.target.value.trim() })} placeholder="sensor.…" data-testid={`tpl-in-${i.key}`} />

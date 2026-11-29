@@ -26,7 +26,8 @@
           "general": "General and access",
           "controller": "A controller",
           "locked": "Locked equipment",
-          "nodered": "Node-RED (optional)"
+          "nodered": "Node-RED (optional)",
+          "mcp": "MCP access (optional)"
         }
       },
       "general": {
@@ -35,19 +36,19 @@
           "admins_are_editors": "Administrators can edit",
           "editors": "Other editors (user IDs)",
           "full_access_all_devices": "Full access to every TEMCO controller",
-          "unlock_protected_points": "Unlock protected points",
+          "unlock_protected_points": "Unlock protected points (obsolete)",
           "program_watch": "Nightly program watch",
           "program_watch_time": "Program watch time",
           "alarm_poll_s": "Controller alarm reading interval",
           "mstp_routers": "MS/TP routers",
-          "unrestricted": "No restrictions on the controllers"
+          "unrestricted": "Broad access to the controllers"
         },
         "data_description": {
-          "unlock_protected_points": "Safety points (interlock, freeze, high/low limit, fire, smoke …) and locked equipment become writable. Leave off unless you decided so.",
+          "unlock_protected_points": "Obsolete: safety and Commissioning Pending points stay locked whatever this says.",
           "alarm_poll_s": "0 turns background alarm reading off.",
           "mstp_routers": "One per line: network=router IP, for example 2001=192.0.2.20",
           "program_watch_time": "A change of this time applies after a restart.",
-          "unrestricted": "Turns off every limit of this integration: no typed confirmations, every point and output writable, program edits not checked against write rules. Controller identity checks, read-back verification, backups and restore on failure stay."
+          "unrestricted": "Every TEMCO controller, all program slots and points, no sandbox or physical-output rules. Safety and Commissioning Pending locks and typed confirmations stay."
         }
       },
       "controller": {
@@ -97,6 +98,9 @@
           "username": "Username",
           "password": "Password",
           "verify_ssl": "Verify SSL certificate"
+        },
+        "data_description": {
+          "password": "Never shown. Leave empty to keep the stored password."
         }
       },
       "locked_add": {
@@ -116,6 +120,18 @@
         "title": "Remove locked equipment",
         "data": {
           "remove": "Equipment to remove"
+        }
+      },
+      "mcp": {
+        "title": "MCP access",
+        "description": "Lets Claude and other MCP clients use BAS Wire Sheet through the Model Context Protocol Server integration. Off by default; reading, simulating and compiling only until you enable families. Writes always need an operator's approval.",
+        "data": {
+          "enabled": "Enable MCP access",
+          "families": "Operation families that may write",
+          "agent_users": "MCP agent accounts (not administrators)"
+        },
+        "data_description": {
+          "agent_users": "Writes through MCP are allowed only to these accounts. They cannot change anything from the panel and cannot approve operations."
         }
       }
     },

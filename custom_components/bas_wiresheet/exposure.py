@@ -61,6 +61,8 @@ def linked(repo_sheets: list[dict], get_revision, catalog: dict) -> dict[str, di
     """Exposures used by the revision loaded on each slot (active associations): {key: exposure + rev + target}."""
     out: dict[str, dict] = {}
     for a in slots.associations(repo_sheets):
+        if a["status"] not in slots.ACTIVE or a.get("rev") is None:
+            continue  # only a verified load of a known revision links entities (and accepts adjustments)
         try:
             sheet = get_revision(a["sheet_id"], a["rev"])
         except Exception:  # noqa: BLE001 - a revision past the history limit: nothing to link

@@ -1,4 +1,4 @@
-import { typedOk } from "./confirm.js";
+import { transferText, typedOk } from "./confirm.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fmtAge, fmtTime, FRESH_CLASS } from "./model.js";
 import { Schedules, PidLoops, Ports, Alarms, Monitors, Backups } from "./ExplorerTables.jsx";
@@ -111,12 +111,12 @@ function CodeEditor({ ws, device, view, onDone }) {
   const apply = () => run(async () => {
     const r = await ws({ type: "bas_wiresheet/t3_code_apply", token: check.token, confirm: typed });
     setCheck(null); setTyped("");
-    if (!r.ok) throw new Error(`Update failed: ${r.error}. Previous program ${r.restored ? "restored" : "NOT restored: " + r.restore_error}`);
+    if (!r.ok) throw new Error(transferText(r, view.program));
     setDone("Program updated and verified on the controller."); onDone();
   });
   const restore = () => run(async () => {
     const r = await ws({ type: "bas_wiresheet/t3_code_restore", instance: device.instance, slot: view.program, confirm: typed });
-    if (!r.ok) throw new Error(`Restore failed: ${r.error}`);
+    if (!r.ok) throw new Error(transferText(r, view.program));
     setTyped(""); setCheck(null); setDone("Previous version restored."); onDone();
   });
   return (
@@ -489,7 +489,7 @@ export default function Explorer({ hass, role, onOpenSheet }) {
           {dev ? (
             <>
               <div className="xp-title">{dev.name} <span className="mono muted">· BACnet {dev.instance}</span></div>
-              {canWrite ? (fullAccess ? <span className="badge role editor" title="Every point except safety and Commissioning Pending points" data-testid="t3-full-access">Full Access</span> : <span className="badge role editor" title="Only Test Sandbox points on virtual ports">Sandbox Writes Enabled</span>) : <span className="badge role operator">Read Only</span>}
+              {canWrite ? (fullAccess ? <span className="badge role editor" title="Every point except safety, Commissioning Pending and locked points" data-testid="t3-full-access">Full Access</span> : <span className="badge role editor" title="Only Test Sandbox points on virtual ports">Sandbox Writes Enabled</span>) : <span className="badge role operator">Read Only</span>}
               <span className="muted small">Model: <b>{dev.model || "Not configured"}</b>{dev.model_source ? ` (${dev.model_source})` : ""}</span>
               {dev.direct ? <span className="chip unk" data-testid="t3-direct-badge">Direct by IP {dev.entry.device_address} · not in the BACnet/IP integration · values from the controller tables</span> : <>
               <span className={`chip ${hbAge !== null && hbAge <= dev.stale_after_s * 1000 ? "ok" : hbAge === null ? "unk" : "bad"}`} title={dev.heartbeat.entity_id || ""}>

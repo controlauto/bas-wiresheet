@@ -94,17 +94,15 @@ def device_configs(conf: dict) -> dict[int, DeviceConfig]:
     return out
 
 
-def protection(cfg: DeviceConfig | None, category: str, index: int, text: str, unlocked: bool = False) -> tuple[str, str | None]:
+def protection(cfg: DeviceConfig | None, category: str, index: int, text: str) -> tuple[str, str | None]:
     """('locked'|'sandbox'|'normal', reason). Lock always wins over sandbox.
 
-    unlocked=True (operator setting unlock_protected_points): safety and Commissioning Pending patterns no longer lock;
-    they are reported as 'normal' with the reason kept for display. A device's own `locked` list still applies.
+    Safety points, Commissioning Pending equipment and a device's own `locked` list are locked under every access
+    setting: no option lifts them.
     """
     low = text.lower()
     for reason, rx in [*SAFETY_PATTERNS, *SITE_PATTERNS]:
         if rx.search(low):
-            if unlocked:
-                break
             return "locked", reason
     if cfg and index in cfg.locked.get(category, set()):
         return "locked", "Locked in configuration"
@@ -113,7 +111,7 @@ def protection(cfg: DeviceConfig | None, category: str, index: int, text: str, u
     return "normal", None
 
 
-def make_guard(devices: dict, instance: int, full: bool = False, labels: dict[str, str] | None = None, unlocked: bool = False):
+def make_guard(devices: dict, instance: int, full: bool = False, labels: dict[str, str] | None = None):
     """Write guard for a T3000 program.
 
     Restricted (default): only sandbox points on virtual ports of a configured device.
@@ -125,7 +123,7 @@ def make_guard(devices: dict, instance: int, full: bool = False, labels: dict[st
 
     def full_guard(category: str, index: int) -> tuple[bool, str]:
         name = f"{category}{index}"
-        status, reason = protection(cfg, category, index, f"{name} {labels.get(name, '')}", unlocked)
+        status, reason = protection(cfg, category, index, f"{name} {labels.get(name, '')}")
         if status == "locked":
             return False, reason or "locked"
         return True, "full access"

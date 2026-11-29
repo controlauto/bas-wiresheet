@@ -10,10 +10,11 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import DOMAIN
+from .mcp_tools.policy import FAMILIES
 
 DEFAULTS: dict[str, Any] = {
     "admins_are_editors": True, "editors": [], "full_access_all_devices": False, "unlock_protected_points": False, "unrestricted": False,
-    "program_watch": True, "program_watch_time": "02:30:00", "alarm_poll_s": 60, "mstp_routers": "", "locked_equipment": "", "devices": {},
+    "mcp": {}, "program_watch": True, "program_watch_time": "02:30:00", "alarm_poll_s": 60, "mstp_routers": "", "locked_equipment": "", "devices": {},
 }
 MODELS = ["", "T3-BB", "T3-LB", "T3-TB", "T3-TB-11I", "TSTAT10"]
 ROUTER_RE = re.compile(r"^\s*(\d+)\s*[=:]\s*([0-9.]+(?::\d+)?)\s*$")
@@ -74,6 +75,8 @@ def options_to_conf(options: dict) -> dict:
                   "program_watch": bool(o["program_watch"]), "program_watch_time": o["program_watch_time"], "alarm_poll_s": int(o["alarm_poll_s"]),
                   "mstp_routers": routers, "locked_equipment": locked, "devices": devices},
     }
+    conf["mcp"] = {"enabled": bool((o.get("mcp") or {}).get("enabled")), "families": list((o.get("mcp") or {}).get("families") or []),
+                   "agent_users": list((o.get("mcp") or {}).get("agent_users") or [])}
     nr = o.get("nodered") or {}
     if nr.get("url") and nr.get("ha_server_id"):
         conf["nodered_test"] = {k: v for k, v in nr.items() if v not in (None, "")}
@@ -146,7 +149,7 @@ class BasWireSheetOptionsFlow(config_entries.OptionsFlow):
         return self.async_create_entry(data={**self._opts, **changes})
 
     async def async_step_init(self, user_input=None):
-        return self.async_show_menu(step_id="init", menu_options=["general", "controller", "locked", "nodered"])
+        return self.async_show_menu(step_id="init", menu_options=["general", "controller", "locked", "nodered", "mcp"])
 
     async def async_step_general(self, user_input=None):
         o = self._opts
@@ -240,15 +243,33 @@ class BasWireSheetOptionsFlow(config_entries.OptionsFlow):
             vol.Optional("remove", default=[]): selector.SelectSelector(selector.SelectSelectorConfig(
                 options=[selector.SelectOptionDict(value=str(n), label=i["name"]) for n, i in enumerate(items)], multiple=True))}))
 
+    async def async_step_mcp(self, user_input=None):
+        """MCP access: off by default; each writing family and the agent accounts are chosen here (administrators only)."""
+        m = self._opts.get("mcp") or {}
+        if user_input is not None:
+            return self._save(mcp=user_input)
+        users = [selector.SelectOptionDict(value=u.id, label=u.name or u.id) for u in await self.hass.auth.async_get_users()
+                 if not u.system_generated and u.is_active and not u.is_admin]
+        return self.async_show_form(step_id="mcp", data_schema=vol.Schema({
+            vol.Required("enabled", default=bool(m.get("enabled"))): bool,
+            vol.Optional("families", default=list(m.get("families") or [])): selector.SelectSelector(selector.SelectSelectorConfig(
+                options=list(FAMILIES), multiple=True)),
+            vol.Optional("agent_users", default=list(m.get("agent_users") or [])): selector.SelectSelector(selector.SelectSelectorConfig(
+                options=users, multiple=True)),
+        }))
+
     async def async_step_nodered(self, user_input=None):
         nr = self._opts.get("nodered") or {}
         if user_input is not None:
+            # the stored password is never sent to the form; leaving the field empty keeps it
+            if not user_input.get("password") and nr.get("password") and user_input.get("auth") != "none":
+                user_input = {**user_input, "password": nr["password"]}
             return self._save(nodered=user_input if user_input.get("url") else {})
         return self.async_show_form(step_id="nodered", data_schema=vol.Schema({
             vol.Optional("url", default=nr.get("url", "")): str,
             vol.Optional("ha_server_id", default=nr.get("ha_server_id", "")): str,
             vol.Optional("auth", default=nr.get("auth", "none")): selector.SelectSelector(selector.SelectSelectorConfig(options=["none", "token", "basic"])),
             vol.Optional("username", default=nr.get("username", "")): str,
-            vol.Optional("password", default=nr.get("password", "")): selector.TextSelector(selector.TextSelectorConfig(type="password")),
+            vol.Optional("password"): selector.TextSelector(selector.TextSelectorConfig(type="password")),
             vol.Optional("verify_ssl", default=nr.get("verify_ssl", True)): bool,
         }))
