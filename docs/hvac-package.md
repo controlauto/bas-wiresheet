@@ -15,8 +15,9 @@ covered.
 | Pump DP Control | Speed Command %, Run Command, Run Status, Fail to Prove, DP Sensor Fail | Uses the Fan with Proof block for start proof. For a duplex system the Lead/Lag Pumps block chooses the pump. |
 | Filter DP Alarm | Filter Alarm, DP Sensor Fail | Only while the fan is proven; a fan stop restarts the delay. |
 
-Two basic blocks were added for them: **Trim & Respond** (setpoint reset by requests) and **Toggle** (alternates on
-each rising edge, used to alternate the lead pump).
+Basic blocks added for them: **Trim & Respond** (setpoint reset by requests), **Toggle** (alternates on each rising edge,
+used to alternate the lead pump), and **Heartbeat** / **Activity Monitor** (one program supervises that another one is
+running).
 
 ### Lost signals
 
@@ -34,16 +35,49 @@ wiring before sending. The analog outputs (damper, valves, VFD and fan speeds) m
 | Template | Programs | Code size (bytes of 2000) |
 |---|---|---|
 | VAV Terminal - Hot Water Reheat | 1 | 1845 |
-| AHU - VAV with Economizer | 2: *Fan and Resets*, *Temperatures* | 1702 + 954 |
+| AHU - VAV with Economizer | 2: *Fan and Resets*, *Temperatures* | 1713 + 1394 |
 | Heat Exchanger - Steam to Hot Water | 1 | 1711 |
 | Hot Water Pumps - Duplex VFD | 2: *Pump Sequence*, *Pump DP Control* | 1074 + 1052 |
 
 The AHU and duplex pump sequences do not fit in one 2000-byte program, so their templates create two sheets for the same
-controller, linked by shared variables (AHU: VAR20 freeze trip, VAR21 SAT setpoint, VAR23 fan proven; pumps: VAR1 enable,
-VAR5 run proof). **Load and run both.** If one program is stopped, the variables it writes keep their last value: for the
-AHU, stopping *Temperatures* freezes the freeze-trip flag, so stop the fan program first.
+controller, linked by shared variables (AHU: VAR20 freeze trip, VAR23 fan proven, VAR30 Temperatures heartbeat; pumps:
+VAR1 enable, VAR5 run proof). **Load and run both.** The dialog requires a different slot (1-16) for each program, checks
+that no mapped variable is a work variable, and that the heartbeat variable is used for nothing else. If one program is
+stopped, the variables it writes keep their last value; the AHU fan program supervises *Temperatures* for that reason.
+
+### AHU: supervision of the Temperatures program
+
+*Temperatures* writes a heartbeat (VAR30 by default) that changes every second. *Fan and Resets* watches it with
+Activity Monitor (timeout 10 s). The fan command is: AHU Enable AND no Freeze Trip AND *Temperatures* active.
+
+| Situation | Fan start | Fan speed | VAR28 Temperatures Active | VAR27 Temperatures Program Lost |
+|---|---|---|---|---|
+| Start-up, no heartbeat yet (including old values kept in variables) | off | 0 % | 0 | 0 |
+| After 3 heartbeat changes (about 5 s after the program starts) | allowed | PID | 1 | 0 |
+| No change for 10 s | off | 0 % | 0 | 1 (latched) |
+| Heartbeat back, AHU Enable still on | off | 0 % | 0 | 1 |
+| AHU Enable turned off, then on (heartbeat running) | allowed | PID | 1 | 0 |
+
+- **Re-enabling:** after a loss the fan stays stopped until the heartbeat is running again **and** AHU Enable has been
+  turned off and on (the same convention as Fan with Proof failures). A restart of *Fan and Resets* also clears the latch,
+  and then requires fresh heartbeat changes.
+- VAR27 is separate from Freeze Trip (VAR20). *Fan and Resets* never writes VAR20: a freeze already detected keeps the
+  fan off whether or not the heartbeat is alive, and freeze protection and its manual reset (VAR4) are unchanged in
+  *Temperatures*.
+- **What supervision does not do:** while *Temperatures* is stopped, the outputs it drives (outdoor air damper, heating
+  and cooling valves) hold their last commands; the fan program only stops the fan. Use a damper that closes when the fan
+  stops and a hard-wired freezestat.
+- **Restart behaviour relied on:** values kept in variables are discarded during the first 2 s using a timer, which
+  T3000's interpreter clears on the first scan after a program load or restart. This was checked in the interpreter, not
+  on a physical controller. If a controller did not clear timers on restart, a restart of *Fan and Resets* with a dead
+  *Temperatures* could keep the fan allowed for up to the 10 s timeout.
+- **Not supervised:** the reverse direction. If *Fan and Resets* stops, *Temperatures* keeps reading the last Fan Proven
+  value. The duplex pump template has the same pattern (Run Proof from *Pump Sequence*).
+
+Sheets created from the 0.10.0 template are not changed: create them again from the template.
 
 Sequences to note:
+- AHU: SAT Reset runs in *Temperatures* (its only user); static pressure reset stays in *Fan and Resets*.
 - AHU: freeze protection (mixed air) stops the supply fan, closes the outdoor damper and opens the heating valve until
   reset (VAR4). It is a software protection in the program and does not replace a hard-wired freezestat.
 - Heat exchanger: the steam valve opens only after a pump is proven; the lead pump alternates each time the system stops.

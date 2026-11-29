@@ -264,15 +264,16 @@ def test_exposing_hvac_parameters_within_the_program_size():
 def test_ahu_template_freeze_trip_stops_fan_closes_damper_opens_heating(tmp_path):
     tpl = json.loads((COMP / "templates" / "hvac-ahu-vav-economizer.json").read_text())
     temp = fill(tpl, 1)
-    js, vm = run_both(temp, [(10, {"IN4": 50, "IN5": 72, "IN6": 60, "IN7": 55, "VAR21": 55, "VAR23": 1, "VAR4": 0}),
+    js, vm = run_both(temp, [(10, {"IN4": 50, "IN5": 72, "IN6": 60, "IN7": 55, "VAR3": 0, "VAR23": 1, "VAR4": 0}),
                              (8, {"IN6": 34})], ["VAR20", "OUT3", "OUT4", "OUT5"], tmp_path)
     for rows in (js, vm):
         assert rows[0]["VAR20"] == 0, rows
         assert (rows[1]["VAR20"], rows[1]["OUT3"], rows[1]["OUT4"], rows[1]["OUT5"]) == (1, 0, 100, 0), rows
     fan = fill(tpl, 0)
-    js, vm = run_both(fan, [(3, {"VAR1": 1, "IN1": 1, "VAR20": 0}), (3, {"VAR20": 1})], ["OUT1", "OUT2"], tmp_path)
+    beat = [(1, {"VAR30": k}) for k in range(1, 9)]
+    js, vm = run_both(fan, [(1, {"VAR1": 1, "IN1": 1, "VAR20": 0, "VAR30": 0}), *beat, (1, {"VAR30": 9, "VAR20": 1})], ["OUT1", "OUT2"], tmp_path)
     for rows in (js, vm):
-        assert rows[0]["OUT1"] == 1 and rows[1]["OUT1"] == 0 and rows[1]["OUT2"] == 0, rows
+        assert rows[-2]["OUT1"] == 1 and rows[-1]["OUT1"] == 0 and rows[-1]["OUT2"] == 0, rows
 
 
 def test_heat_exchanger_template_opens_steam_only_after_a_pump_is_proven(tmp_path):
@@ -283,3 +284,91 @@ def test_heat_exchanger_template_opens_steam_only_after_a_pump_is_proven(tmp_pat
         assert rows[0]["OUT1"] == 0 and rows[0]["VAR3"] == 0, rows
         assert rows[1]["VAR3"] == 1 and rows[1]["OUT1"] > 0, rows
         assert rows[2]["OUT1"] == 0, rows
+
+
+# ---------------- AHU: the fan program supervises the Temperatures program ----------------
+AHU = json.loads((COMP / "templates" / "hvac-ahu-vav-economizer.json").read_text())
+PTS = ["OUT1", "OUT2", "VAR27", "VAR28"]  # VAR20 is never written by this program (checked below)
+
+
+def seconds(n, beat_from=None, **values):
+    """One phase per second; with beat_from the heartbeat changes every second (as Temperatures writes it)."""
+    out = []
+    for k in range(n):
+        v = dict(values) if k == 0 else {}
+        if beat_from is not None:
+            v["VAR30"] = beat_from + k
+        out.append((1, v))
+    return out
+
+
+START = {"VAR1": 1, "IN1": 1, "IN2": 0.5, "VAR20": 0, "VAR2": 0}
+
+
+def both(phases, tmp_path):
+    return run_both(fill(AHU, 0), phases, PTS, tmp_path)
+
+
+def at(rows, i):
+    return tuple(rows[i][p] for p in PTS)
+
+
+@pytest.mark.parametrize("retained", [0, 57])
+def test_ahu_fan_does_not_start_without_temperatures_activity(retained, tmp_path):
+    phases = [(1, {**START, "VAR30": retained}), *seconds(29)]
+    for rows in both(phases, tmp_path):
+        assert all(r["OUT1"] == 0 and r["OUT2"] == 0 and r["VAR28"] == 0 for r in rows), rows
+        assert all(r["VAR27"] == 0 for r in rows), "never active: not reported as lost"
+
+
+def test_ahu_fan_runs_with_activity_and_stops_when_it_stops_with_var20_kept_at_zero(tmp_path):
+    phases = [(1, {**START, "VAR30": 0}), *seconds(20, beat_from=1),                  # normal operation
+              *seconds(15),                                                          # Temperatures stops: VAR30 and VAR20 kept
+              *seconds(12, beat_from=200),                                           # it comes back: still latched
+              (2, {"VAR1": 0, "VAR30": 220}), *seconds(10, beat_from=221, VAR1=1)]   # AHU off / on clears it
+    assert not any(b["type"] == "t3_write" and b["params"]["point"] == "VAR20" for b in fill(AHU, 0)["blocks"]), "Freeze Trip belongs to Temperatures"
+    for rows in both(phases, tmp_path):
+        assert at(rows, 3)[:2] == (0, 0), ("not before 3 fresh changes", rows[:4])
+        assert at(rows, 20) == (1, rows[20]["OUT2"], 0, 1) and rows[20]["OUT2"] >= 30, rows[20]
+        assert rows[28]["OUT1"] == 1, ("still inside the timeout", rows[28])
+        assert at(rows, 35) == (0, 0, 1, 0), ("lost: no run, speed 0, diagnostic", rows[35])
+        assert at(rows, 47) == (0, 0, 1, 0), ("activity back: stays stopped until AHU Enable is cycled", rows[47])
+        assert rows[48]["OUT1"] == 0 and rows[48]["VAR27"] == 0, rows[48]
+        assert at(rows, len(rows) - 1)[0] == 1 and rows[-1]["VAR28"] == 1, rows[-1]
+
+
+def test_ahu_freeze_still_acts_with_or_without_activity(tmp_path):
+    phases = [(1, {**START, "VAR30": 0}), *seconds(10, beat_from=1), (1, {"VAR30": 11, "VAR20": 1}), *seconds(3, beat_from=12),
+              *seconds(15),                                       # activity lost while freeze is set
+              *seconds(5, beat_from=300),                         # activity back, freeze still set
+              (2, {"VAR1": 0, "VAR30": 310}), *seconds(10, beat_from=311, VAR1=1),
+              (1, {"VAR30": 330, "VAR20": 0}), *seconds(3, beat_from=331)]   # freeze reset in Temperatures
+    for rows in both(phases, tmp_path):
+        assert rows[10]["OUT1"] == 1 and rows[11]["OUT1"] == 0 and rows[11]["VAR27"] == 0, ("freeze alone, not a lost program", rows[11])
+        assert at(rows, 29) == (0, 0, 1, 0), rows[29]
+        assert rows[-6]["OUT1"] == 0, ("recovered and re-enabled, freeze still blocks", rows[-6])
+        assert rows[-1]["OUT1"] == 1, rows[-1]
+
+
+def test_ahu_values_kept_from_before_a_restart_do_not_enable_the_fan(tmp_path):
+    """Fan and Resets restarts (T3000 clears timers, VARs keep their values) while Temperatures is stopped."""
+    code = compiled(fill(AHU, 0))
+    script = "".join(f"set {p.rstrip('0123456789')} {p.lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ')} {v}\n" for p, v in START.items())
+    script += "".join(f"set VAR 30 {k}\nscan 1 1000\n" for k in range(1, 16))
+    keep = [f"VAR {n}" for n in [*range(20, 31), *range(50, 90)]]
+    script += "".join(f"get {k}\n" for k in keep) + "get OUT 1\n"
+    lines = dict(x.split("=") for x in t.tc.simulate(code, script, str(tmp_path)) if "=" in x)
+    assert float(lines["OUT1"]) == 1                     # it was running
+    restored = "".join(f"set {k} {lines[k.replace(' ', '')]}\n" for k in keep)
+    inputs = "".join(f"set {p.rstrip('0123456789')} {p.lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ')} {v}\n" for p, v in START.items())
+    again = inputs + restored + "set OUT 1 1\n" + "scan 1 1000\nget OUT 1\nget OUT 2\nget VAR 28\n" * 20
+    out = [x for x in t.tc.simulate(code, again, str(tmp_path)) if "=" in x]
+    assert all(float(x.split("=")[1]) == 0 for x in out), out
+
+
+def test_temperatures_program_writes_a_changing_heartbeat(tmp_path):
+    temp = fill(AHU, 1)
+    js, vm = run_both(temp, [(2, {"IN4": 50, "IN5": 72, "IN6": 60, "IN7": 55, "VAR3": 0, "VAR23": 1, "VAR4": 0}), *[(1, {})] * 6], ["VAR30"], tmp_path)
+    for rows in (js, vm):
+        values = [r["VAR30"] for r in rows]
+        assert all(b != a for a, b in zip(values, values[1:])), values

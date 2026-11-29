@@ -47,7 +47,7 @@ export const BLOCK_ICON = {
   add: "+", subtract: "−", multiply: "×", divide: "÷", minimum: "min", maximum: "max", absolute: "|x|",
   limit: "⊓", scale: "⤢", hysteresis: "⌇", select: "⇋", pi: "PI", counter: "Σn", average: "x̄", rate: "Δ/t", ramp: "⟋",
   vav_reheat: "▥", duct_static_reset: "⇅P", sat_reset: "⇅T", hydronic_dp_reset: "⇅dP", pump_dp_control: "⟳P", filter_dp_alarm: "▤!",
-  trim_respond: "⇅", toggle: "⇄", economizer: "≋", heating_valve: "♨", cooling_valve: "❄", oa_reset: "⟍", hx_steam: "⇌", lead_lag_pumps: "⟳⟳", fan_proof: "✣", freeze_protection: "❆",
+  trim_respond: "⇅", toggle: "⇄", heartbeat: "♥", activity_monitor: "♥?", economizer: "≋", heating_valve: "♨", cooling_valve: "❄", oa_reset: "⟍", hx_steam: "⇌", lead_lag_pumps: "⟳⟳", fan_proof: "✣", freeze_protection: "❆",
 };
 /* Blocks that run only on one kind of sheet (shown everywhere, marked elsewhere). */
 const T3_ONLY = ["t3_read", "t3_write", "t3_panel_in", "t3_panel_out", "modbus_read", "modbus_write", "cb_local_read", "cb_local_write"];
