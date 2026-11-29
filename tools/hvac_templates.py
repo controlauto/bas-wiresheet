@@ -76,7 +76,7 @@ class Sheet:
                 "blocks": self.blocks, "wires": self.wires}
 
 
-def template(tid, name, description, sheets, shared=()):
+def template(tid, name, description, sheets, shared=(), exclusive=()):
     inputs = [{"key": "instance", "label": "Controller BACnet instance", "kind": "integer", "default": 1}]
     for s in sheets:
         inputs.append({"key": f"program_{s.offset}", "label": f"Program slot for {s.title} (1-16)" if len(sheets) > 1 else "Program slot (1-16)",
@@ -85,7 +85,7 @@ def template(tid, name, description, sheets, shared=()):
     for key, label, default in [*shared, *[p for s in sheets for p in s.points]]:
         if key not in seen:
             seen.add(key)
-            inputs.append({"key": key, "label": label, "kind": "point", "default": default})
+            inputs.append({"key": key, "label": label, "kind": "point", "default": default, **({"exclusive": True} if key in exclusive else {})})
     data = {"template": {"id": tid, "name": name, "description": description, "mode": "t3000", "inputs": inputs},
             "sheets": [{"suffix": s.suffix, "title": s.title, "note": s.note, "sheet": s.json()} for s in sheets]}
     (OUT / f"{tid}.json").write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -118,18 +118,20 @@ def vav_terminal():
 
 # ---------------- 2. AHU: two programs (one does not fit in 2000 bytes) ----------------
 def ahu():
-    shared = [("ahu_freeze", "Shared: Freeze Trip (variable)", "VAR20"), ("ahu_sat_sp", "Shared: Active SAT Setpoint (variable)", "VAR21"),
-              ("ahu_proven", "Shared: Supply Fan Proven (variable)", "VAR23")]
-    a = Sheet("-fan", "AHU Fan and Resets", 1, "VAR60-89", "Supply fan with proof, duct static control, static and SAT resets, filter alarm.")
+    shared = [("ahu_freeze", "Shared: Freeze Trip (variable)", "VAR20"), ("ahu_proven", "Shared: Supply Fan Proven (variable)", "VAR23"),
+              ("ahu_heartbeat", "Shared: Temperatures Heartbeat (variable used for nothing else)", "VAR30")]
+    a = Sheet("-fan", "AHU Fan and Resets", 1, "VAR50-89", "Supply fan with proof, supervision of the Temperatures program, duct static control and reset, filter alarm.")
     en = a.read("en", "fan_enable", "AHU Enable (variable)", "VAR1", boolean=True)
     st = a.read("status", "fan_status", "Supply Fan Status (input)", "IN1", boolean=True)
     frz = a.read_shared("freeze", "ahu_freeze", "Freeze Trip (from AHU Temperatures)", boolean=True)
     dsp = a.read("static", "duct_static", "Duct Static Pressure (input)", "IN2", "inWC")
     fdp = a.read("filter", "filter_dp", "Filter DP (input)", "IN3", "inWC")
     preq = a.read("preq", "static_requests", "Static Pressure Requests from VAV boxes (variable)", "VAR2")
-    creq = a.read("creq", "cooling_requests", "Cooling Requests from VAV boxes (variable)", "VAR3")
+    beat = a.read_shared("beat", "ahu_heartbeat", "Temperatures Heartbeat")
+    off = a.node("not_en", "not", {"in": en}, "AHU Off")
+    alive = a.node("temps", "activity_monitor", {"signal": beat, "reset": f"{off}.out"}, "Temperatures Program Activity", timeout_s=10)
     ok = a.node("not_frz", "not", {"in": frz}, "No Freeze Trip")
-    cmd = a.node("fan_cmd", "and", {"a": en, "b": f"{ok}.out"}, "Fan Command")
+    cmd = a.node("fan_cmd", "and", {"a": en, "b": f"{ok}.out", "c": f"{alive}.active"}, "Fan Command")
     fp = a.node("fan", "fan_proof", {"command": f"{cmd}.out", "status": st}, "Supply Fan", proof_delay=30)
     proven = a.node("proven", "and", {"a": f"{fp}.run", "b": st}, "Fan Proven")
     rs = a.node("static_reset", "duct_static_reset", {"requests": preq, "fan_on": f"{proven}.out"}, "Static Pressure Reset")
@@ -141,25 +143,27 @@ def ahu():
     spd1 = a.node("spd_ok", "select", {"s": "dsp_ok.ok", "a": f"{pid}.out", "b": fb}, "Speed (sensor ok)")
     zero = a.const("zero", 0)
     spd = a.node("spd", "select", {"s": f"{proven}.out", "a": f"{spd1}.out", "b": zero}, "Fan Speed")
-    sat = a.node("sat_reset", "sat_reset", {"requests": creq, "fan_on": f"{proven}.out"}, "SAT Reset")
     flt = a.node("filter_alarm", "filter_dp_alarm", {"dp": fdp, "fan_on": f"{proven}.out"}, "Filter Alarm")
     a.write("o_fan", "fan_start", "Supply Fan Start (output)", "OUT1", f"{fp}.run", True)
     a.write("o_speed", "fan_speed", "Supply Fan Speed % (output)", "OUT2", f"{spd}.out")
     a.write("o_proven", "ahu_proven", "Shared: Supply Fan Proven (variable)", "VAR23", f"{proven}.out", True)
-    a.write("o_satsp", "ahu_sat_sp", "Shared: Active SAT Setpoint (variable)", "VAR21", f"{sat}.setpoint")
     a.write("o_stsp", "static_sp", "Active Static Setpoint (variable)", "VAR22", f"{rs}.setpoint")
     a.write("o_ffail", "fan_fail", "Supply Fan Fail (variable)", "VAR24", f"{fp}.fail", True)
     a.write("o_filter", "filter_alarm", "Filter Alarm (variable)", "VAR25", f"{flt}.alarm", True)
     a.write("o_fsens", "filter_sensor_fail", "Filter DP Sensor Fail (variable)", "VAR26", f"{flt}.sensor_fail", True)
+    a.write("o_tlost", "temps_lost", "Temperatures Program Lost (variable)", "VAR27", f"{alive}.lost", True)
+    a.write("o_tok", "temps_active", "Temperatures Program Active (variable)", "VAR28", f"{alive}.active", True)
 
-    b = Sheet("-temp", "AHU Temperatures", 2, "VAR90-128", "Freeze protection, economizer, heating and cooling valves on the reset SAT setpoint.")
+    b = Sheet("-temp", "AHU Temperatures", 2, "VAR90-128", "Freeze protection, SAT reset, economizer, heating and cooling valves; writes the activity heartbeat.")
     oat = b.read("oat", "oat", "Outdoor Air Temp (input)", "IN4", "°F")
     rat = b.read("rat", "rat", "Return Air Temp (input)", "IN5", "°F")
     mat = b.read("mat", "mat", "Mixed Air Temp (input)", "IN6", "°F")
     satv = b.read("satt", "sat", "Supply Air Temp (input)", "IN7", "°F")
-    sp = b.read_shared("sat_sp", "ahu_sat_sp", "Active SAT Setpoint (from AHU Fan)", "°F")
     pv = b.read_shared("proven", "ahu_proven", "Supply Fan Proven (from AHU Fan)", boolean=True)
     rst = b.read("freset", "freeze_reset", "Freeze Reset (variable)", "VAR4", boolean=True)
+    creq = b.read("creq", "cooling_requests", "Cooling Requests from VAV boxes (variable)", "VAR3")
+    sat = b.node("sat_reset", "sat_reset", {"requests": creq, "fan_on": pv}, "SAT Reset")
+    sp = f"{sat}.setpoint"
     fz = b.node("freeze", "freeze_protection", {"temp": mat, "reset": rst}, "Freeze Protection", limit=38, delay_s=5)
     eco = b.node("eco", "economizer", {"oat": oat, "rat": rat, "mat": mat, "fan_on": pv, "mat_sp": sp}, "Economizer")
     nf = b.node("not_trip", "not", {"in": f"{fz}.trip"}, "No Freeze")
@@ -170,14 +174,18 @@ def ahu():
     hv = b.node("htg", "heating_valve", {"temp": satv, "setpoint": f"{hsp}.out", "enable": pv, "freeze": f"{fz}.trip"}, "Heating Valve")
     clg_en = b.node("clg_en", "and", {"a": pv, "b": f"{nf}.out"}, "Cooling Enable")
     cv = b.node("clg", "cooling_valve", {"temp": satv, "setpoint": sp, "enable": f"{clg_en}.out", "oat": oat}, "Cooling Valve")
+    hb = b.add("heartbeat", "heartbeat", "Temperatures Heartbeat")
+    b.write("o_beat", "ahu_heartbeat", "Shared: Temperatures Heartbeat (variable)", "VAR30", f"{hb}.out")
     b.write("o_trip", "ahu_freeze", "Shared: Freeze Trip (variable)", "VAR20", f"{fz}.trip", True)
+    b.write("o_satsp", "ahu_sat_sp", "Active SAT Setpoint (variable)", "VAR21", sp)
     b.write("o_damper", "oa_damper", "Outdoor Air Damper % (output)", "OUT3", f"{dmp}.out")
     b.write("o_htg", "heating_out", "Heating Valve % (output)", "OUT4", f"{hv}.valve")
     b.write("o_clg", "cooling_out", "Cooling Valve % (output)", "OUT5", f"{cv}.valve")
     return template("hvac-ahu-vav-economizer", "AHU - VAV with Economizer",
                     "Supply fan with proof, duct static pressure control, static and SAT resets from VAV requests, economizer, heating and cooling valves, freeze "
-                    "protection and filter alarm. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both.",
-                    [a, b], shared)
+                    "protection and filter alarm. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both. "
+                    "The fan runs only while the Temperatures program is active (heartbeat); if it stops, the fan stops until AHU Enable is turned off.",
+                    [a, b], shared, exclusive=("ahu_heartbeat",))
 
 
 # ---------------- 3. Steam to hot water heat exchanger ----------------

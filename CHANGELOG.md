@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.1 (unreleased)
+- AHU - VAV with Economizer: *Fan and Resets* supervises the *Temperatures* program with a heartbeat. The fan runs only
+  while it is active; if it stops, the fan stops (speed 0), VAR27 latches "Temperatures Program Lost" until AHU Enable is
+  turned off and on. Freeze Trip behaviour is unchanged. SAT Reset moved to *Temperatures*. New basic blocks Heartbeat and
+  Activity Monitor. Sheets created from the 0.10.0 template must be created again.
+- New from Template: each program of a two-program template needs its own slot (1-16); mapped variables may not be work
+  variables, and the AHU heartbeat needs a variable of its own. Nothing is saved until every field is valid.
+
 ## 0.10.0
 
 ### HVAC package

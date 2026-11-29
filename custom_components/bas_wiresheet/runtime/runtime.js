@@ -325,6 +325,28 @@
     st.prev = v;
     return { out: val(st.n || 0, "good") };
   };
+  /* Program supervision: a heartbeat in one program, watched by Activity Monitor in another (same as the controller code). */
+  EVAL.heartbeat = function (b, inp, st, now) {
+    if (st.last === undefined || st.last === null) { st.last = now; st.n = st.n || 0; }
+    while (now - st.last >= 1000) { st.last += 1000; st.n = st.n >= 999 ? 1 : (st.n || 0) + 1; }
+    return { out: val(st.n || 0, "good") };
+  };
+  EVAL.activity_monitor = function (b, inp, st, now) {
+    var t = Number((b.params || {}).timeout_s || 10), x = inp.signal;
+    if (st.since === undefined || st.since === null) { st.since = now; st.at = now; st.n = 0; st.lost = false; st.prev = null; }
+    var e = propagate([x], "Activity Monitor");
+    if (!e) {
+      if (st.prev !== null && x.v !== st.prev) { st.n = Math.min(3, (st.n || 0) + 1); st.at = now; }
+      st.prev = x.v;
+    }
+    var age = (now - st.at) / 1000;
+    if (st.n >= 3 && age >= t) st.lost = true;
+    if (age >= t) st.n = 0;
+    if (inp.reset !== undefined && isGood(inp.reset) && inp.reset.v === true) st.lost = false;
+    if (now - st.since < 2000) { st.n = 0; st.lost = false; }
+    if (e) return { active: e, lost: val(!!st.lost, "good") };
+    return { active: val(st.n >= 3 && age < t && !st.lost, "good"), lost: val(!!st.lost, "good") };
+  };
   /* Setpoint reset (trim and respond). Same steps as the controller program: one count per elapsed second. */
   EVAL.trim_respond = function (b, inp, st, now) {
     var p = b.params || {}, n = function (k, d) { var v = p[k]; return v === undefined || v === null || v === "" ? d : Number(v); };

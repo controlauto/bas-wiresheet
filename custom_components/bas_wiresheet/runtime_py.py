@@ -459,6 +459,40 @@ def _trim_respond(b, inp, st, now, ctx):
     return {"out": val(st["sp"], "good")}
 
 
+def _heartbeat(b, inp, st, now, ctx):
+    if st.get("last") is None:
+        st["last"], st["n"] = now, st.get("n") or 0
+    while now - st["last"] >= 1000:
+        st["last"] += 1000
+        st["n"] = 1 if (st.get("n") or 0) >= 999 else (st.get("n") or 0) + 1
+    return {"out": val(st.get("n") or 0, "good")}
+
+
+def _activity_monitor(b, inp, st, now, ctx):
+    t = js_num((b.get("params") or {}).get("timeout_s") or 10)
+    x = inp.get("signal")
+    if st.get("since") is None:
+        st.update({"since": now, "at": now, "n": 0, "lost": False, "prev": None})
+    e = propagate([x], "Activity Monitor")
+    if not e:
+        if st["prev"] is not None and x["v"] != st["prev"]:
+            st["n"], st["at"] = min(3, (st.get("n") or 0) + 1), now
+        st["prev"] = x["v"]
+    age = (now - st["at"]) / 1000
+    if st["n"] >= 3 and age >= t:
+        st["lost"] = True
+    if age >= t:
+        st["n"] = 0
+    r = inp.get("reset")
+    if r is not None and is_good(r) and r["v"] is True:
+        st["lost"] = False
+    if now - st["since"] < 2000:
+        st["n"], st["lost"] = 0, False
+    if e:
+        return {"active": e, "lost": val(bool(st["lost"]), "good")}
+    return {"active": val(st["n"] >= 3 and age < t and not st["lost"], "good"), "lost": val(bool(st["lost"]), "good")}
+
+
 def _toggle(b, inp, st, now, ctx):
     x = inp.get("in")
     e = propagate([x], "Toggle")
@@ -586,6 +620,7 @@ EVAL = {
     "scale": _math("Scale", ["in"], _scale), "hysteresis": _hysteresis, "select": _select, "pi": _pi,
     "xor": _xor, "latch": _latch, "edge": _edge, "counter": _counter, "average": _average, "rate": _rate, "ramp": _ramp,
     "range_check": _range_check, "alarm": _alarm, "trim_respond": _trim_respond, "toggle": _toggle,
+    "heartbeat": _heartbeat, "activity_monitor": _activity_monitor,
 }
 KEEP = {"on_delay": ["since"], "off_delay": ["held", "off_since"], "hysteresis": ["on"], "pi": ["i"], "latch": ["on"],
         "counter": ["n", "prev"], "trim_respond": ["sp", "count"], "toggle": ["on", "prev"], "ramp": ["y"], "alarm": ["since"], "edge": ["prev", "until"]}

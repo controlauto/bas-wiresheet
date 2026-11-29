@@ -5329,6 +5329,61 @@
           "sensor_fail": "sdelay.out"
         }
       }
+    },
+    "heartbeat": {
+      "label": "Heartbeat",
+      "category": "Data Quality",
+      "description": "A number that changes every second while this program (or sheet) runs (1 to 999, then 1 again). Another program watches it with Activity Monitor.",
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "out",
+          "label": "Heartbeat",
+          "type": "number"
+        }
+      ],
+      "params": []
+    },
+    "activity_monitor": {
+      "label": "Activity Monitor",
+      "category": "Data Quality",
+      "description": "Watches a Heartbeat from another program. Active only after 3 changes seen since this program started (values kept from before do not count). No change within the timeout: Lost is latched until Reset and Active drops at once.",
+      "inputs": [
+        {
+          "id": "signal",
+          "label": "Heartbeat",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "reset",
+          "label": "Reset",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "active",
+          "label": "Active",
+          "type": "boolean"
+        },
+        {
+          "id": "lost",
+          "label": "Lost (latched)",
+          "type": "boolean"
+        }
+      ],
+      "params": [
+        {
+          "id": "timeout_s",
+          "label": "Timeout (s)",
+          "kind": "number",
+          "default": 10,
+          "min": 3,
+          "max": 3600
+        }
+      ]
     }
   },
   "t3_models": {

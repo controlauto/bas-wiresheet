@@ -24,7 +24,7 @@ POINT_LIMITS = {"IN": 64, "OUT": 64, "VAR": 128}
 COMPARE_OPS = {">": ">", ">=": ">=", "<": "<", "<=": "<=", "==": "=", "!=": "<>"}
 LOCAL_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,19}$")
 T3000_BLOCKS = {"t3_read", "t3_write", "edge", "counter", "alarm", "cb_local_read", "cb_local_write", "modbus_read", "modbus_write", "constant", "compare", "and", "or", "not", "on_delay", "off_delay", "status_display", "xor", "latch", "range_check",
-                "add", "subtract", "multiply", "divide", "minimum", "maximum", "absolute", "limit", "scale", "hysteresis", "select", "pi", "trim_respond", "toggle"}
+                "add", "subtract", "multiply", "divide", "minimum", "maximum", "absolute", "limit", "scale", "hysteresis", "select", "pi", "trim_respond", "toggle", "heartbeat", "activity_monitor"}
 # Modbus RTU points of any device on the controller's RS-485 port in Modbus Master mode. Control Basic remote point
 # syntax <panel>.<slave id>.<type><register> (T3000 CM5 point type names; compiled and listed back by T3000's own code).
 MODBUS_TYPES = {
@@ -146,6 +146,7 @@ class _Gen:
         self.done: set[str] = set()
         # sheets with HVAC application blocks: a result read by several blocks is worked out once (code size limit)
         self.compact = False
+        self.activity_vars: dict[str, tuple] = {}
         self.holder: dict[str, str] = {}
 
     def err(self, code: str, message: str, block: str | None = None, param: str | None = None) -> None:
@@ -249,7 +250,8 @@ class _Gen:
             return self.memo[key]
         key = (bid, port if self.blocks[bid].get("type") == "range_check" else port)
         if key not in self.memo:
-            value = self.build(self.blocks[bid])
+            value = (self.activity(bid, self.blocks[bid].get("params") or {}, port) if self.blocks[bid].get("type") == "activity_monitor"
+                     else self.build(self.blocks[bid]))
             if self.compact and len(self.readers.get((bid, port), ())) > 1 and (" AND " in value or " OR " in value or len(value) > 22):
                 value = self.share(bid, port, value)
             self.memo[key] = value
@@ -268,6 +270,40 @@ class _Gen:
             return f"( {w} > 0 )"
         self.emit(f"{w} = {value}")
         return w
+
+    def activity(self, bid: str, p: dict, port: str) -> str:
+        """Activity Monitor: one block of lines for both outputs. n counts changes seen, age the seconds without one;
+        a timer that restarts with the program (T3000 clears timers on the first scan after a load or restart) makes
+        values kept in VARs from before not count. n >= 3 is needed because the first comparison can see a stale value."""
+        if (bid, "_lines") not in self.memo:
+            try:
+                timeout = format_number(p.get("timeout_s") or 10)
+            except (TypeError, ValueError) as e:
+                self.err("t3_number", str(e), bid, "timeout_s")
+                return "0"
+            x = self.simple(bid, self.input(bid, "signal"))
+            reset = self.atom(bid, self.input(bid, "reset")) if (bid, "reset") in self.incoming else None
+            prev, n, age, lost = (self.take_work(bid) for _ in range(4))
+            up = self.take_work(bid, timer=True)
+            self.emit(f"IF INTERVAL( 00:00:01 ) THEN {age} = {age} + 1")
+            self.emit(f"IF {x} <> {prev} THEN {n} = {n} + 1")
+            self.emit(f"IF {x} <> {prev} THEN {age} = 0")
+            self.emit(f"{prev} = {x}")
+            self.emit(f"{n} = MIN( {n} , 3 )")
+            self.emit(f"IF ( {n} >= 3 ) AND ( {age} >= {timeout} ) THEN {lost} = 1")
+            self.emit(f"IF {age} >= {timeout} THEN {n} = 0")
+            if reset is not None:
+                self.emit(f"IF {reset} THEN {lost} = 0")
+            self.emit(f"{up} = 1")
+            self.emit(f"IF TIME-ON( {up} ) < 2 THEN {n} = 0")
+            self.emit(f"IF TIME-ON( {up} ) < 2 THEN {lost} = 0")
+            self.memo[(bid, "_lines")] = "done"
+            self.activity_vars[bid] = (n, age, lost, timeout)
+            self.state_map[bid] = {"kind": "var_bool", "var": lost}
+        n, age, lost, timeout = self.activity_vars[bid]
+        if port == "lost":
+            return f"( {lost} > 0 )"
+        return self.group(f"( ( {n} >= 3 ) AND ( {age} < {timeout} ) AND ( {lost} = 0 ) )")
 
     def build(self, b: dict) -> str:
         t, bid, p = b["type"], b["id"], b.get("params") or {}
@@ -421,6 +457,14 @@ class _Gen:
                 self.emit(f"IF {self.input(bid, 'reset')} THEN {wn} = 0")
             self.state_map[bid] = {"kind": "var_num", "var": wn}
             return wn
+        if t == "heartbeat":
+            w = self.take_work(bid)
+            self.state_map[bid] = {"kind": "var_num", "var": w}
+            self.emit(f"IF INTERVAL( 00:00:01 ) THEN {w} = {w} + 1")
+            self.emit(f"IF {w} > 999 THEN {w} = 1")
+            return w
+        if t == "activity_monitor":
+            return self.activity(bid, p, "active")
         if t == "toggle":
             x = self.atom(bid, self.input(bid, "in"))
             wq, wp = self.take_work(bid), self.take_work(bid)

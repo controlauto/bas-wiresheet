@@ -1,4 +1,5 @@
 // History view, trend chart and printable documentation. All read only.
+import { templateIssues, templateSheets } from "./templates.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fmtTime } from "./model.js";
 
@@ -320,23 +321,6 @@ export function SheetRuntime({ ws, sheetId, info, role, latestRev, mode, onChang
 
 /* ---------------- New from Template ---------------- */
 
-// T3000 templates (HVAC package): one or more program sheets with generic points the user maps to the wiring
-export function templateSheets(tpl, id, name, values) {
-  const val = (i) => (values[i.key] === undefined || values[i.key] === "" ? i.default : values[i.key]);
-  return tpl.sheets.map((item) => {
-    let txt = JSON.stringify(item.sheet);
-    tpl.template.inputs.forEach((i) => {
-      txt = i.kind === "integer" ? txt.split(`"{{${i.key}}}"`).join(String(Number(val(i)))) : txt.split(`{{${i.key}}}`).join(String(val(i)).trim().toUpperCase());
-    });
-    const s = JSON.parse(txt);
-    const many = tpl.sheets.length > 1;
-    return { ...s, id: `${id}${item.suffix}`, name: many ? `${name} - ${item.title}` : name,
-      description: `${tpl.template.description} ${item.note || ""} Created from template "${tpl.template.name}".`.replace(/  +/g, " ") };
-  });
-}
-
-export const badTemplateValue = (i, v) => v !== undefined && v !== "" && (i.kind === "integer" ? !/^\d+$/.test(String(v)) : !/^(IN|OUT|VAR)[1-9]\d{0,2}$/i.test(String(v).trim()));
-
 export function templateSheet(tpl, id, name, values) {
   const skip = new Set(tpl.template.inputs.filter((i) => i.optional && !values[i.key]).map((i) => i.key));
   let txt = JSON.stringify(tpl.sheet);
@@ -360,10 +344,10 @@ export function TemplateDialog({ ws, hass, onClose, onCreate, Modal }) {
   const t3 = !!(tpl && tpl.template.mode === "t3000");
   const missing = tpl && !t3 ? tpl.template.inputs.filter((i) => !i.optional && !values[i.key]) : [];
   const unknown = tpl && !t3 ? tpl.template.inputs.filter((i) => values[i.key] && !hass.states[values[i.key]]) : [];
-  const badPoint = t3 ? tpl.template.inputs.filter((i) => badTemplateValue(i, values[i.key])) : [];
-  const ready = tpl && id && !missing.length && !unknown.length && !badPoint.length;
+  const issues = t3 ? templateIssues(tpl, values) : {};
+  const ready = tpl && id && !missing.length && !unknown.length && !Object.keys(issues).length;
   return (
-    <Modal title="New Sheet from Template" onClose={onClose} actions={<button className="btn primary" disabled={!ready} onClick={() => onCreate(t3 ? templateSheets(tpl, id, name.trim(), values) : [templateSheet(tpl, id, name.trim(), values)]).catch((e) => setErr(e.message))} data-testid="tpl-create">Create Sheet</button>}>
+    <Modal title="New Sheet from Template" onClose={onClose} actions={<button className="btn primary" disabled={!ready} onClick={() => Promise.resolve().then(() => onCreate(t3 ? templateSheets(tpl, id, name.trim(), values) : [templateSheet(tpl, id, name.trim(), values)])).catch((e) => setErr(e.message))} data-testid="tpl-create">Create Sheet</button>}>
       {err && <div className="errtxt">{err}</div>}
       {list && <>
         <label className="field"><span>Template</span><select value={sel || ""} onChange={(e) => { setSel(e.target.value); setValues({}); }} data-testid="tpl-select">
@@ -374,7 +358,7 @@ export function TemplateDialog({ ws, hass, onClose, onCreate, Modal }) {
         {t3 && tpl.template.inputs.map((i) => (
           <label key={i.key} className="field"><span>{i.label}</span>
             <input value={values[i.key] ?? i.default} onChange={(e) => setValues({ ...values, [i.key]: e.target.value })} data-testid={`tpl-in-${i.key}`} />
-            {badTemplateValue(i, values[i.key]) && <small className="errtxt">{i.kind === "integer" ? "A number" : "IN, OUT or VAR and its number"}</small>}
+            {issues[i.key] && <small className="errtxt" data-testid={`tpl-err-${i.key}`}>{issues[i.key]}</small>}
           </label>
         ))}
         {tpl && !t3 && tpl.template.inputs.map((i) => (

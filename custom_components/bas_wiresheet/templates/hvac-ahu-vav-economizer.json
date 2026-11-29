@@ -2,7 +2,7 @@
  "template": {
   "id": "hvac-ahu-vav-economizer",
   "name": "AHU - VAV with Economizer",
-  "description": "Supply fan with proof, duct static pressure control, static and SAT resets from VAV requests, economizer, heating and cooling valves, freeze protection and filter alarm. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both.",
+  "description": "Supply fan with proof, duct static pressure control, static and SAT resets from VAV requests, economizer, heating and cooling valves, freeze protection and filter alarm. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both. The fan runs only while the Temperatures program is active (heartbeat); if it stops, the fan stops until AHU Enable is turned off.",
   "mode": "t3000",
   "inputs": [
    {
@@ -30,16 +30,17 @@
     "default": "VAR20"
    },
    {
-    "key": "ahu_sat_sp",
-    "label": "Shared: Active SAT Setpoint (variable)",
-    "kind": "point",
-    "default": "VAR21"
-   },
-   {
     "key": "ahu_proven",
     "label": "Shared: Supply Fan Proven (variable)",
     "kind": "point",
     "default": "VAR23"
+   },
+   {
+    "key": "ahu_heartbeat",
+    "label": "Shared: Temperatures Heartbeat (variable used for nothing else)",
+    "kind": "point",
+    "default": "VAR30",
+    "exclusive": true
    },
    {
     "key": "fan_enable",
@@ -70,12 +71,6 @@
     "label": "Static Pressure Requests from VAV boxes (variable)",
     "kind": "point",
     "default": "VAR2"
-   },
-   {
-    "key": "cooling_requests",
-    "label": "Cooling Requests from VAV boxes (variable)",
-    "kind": "point",
-    "default": "VAR3"
    },
    {
     "key": "fan_start",
@@ -114,6 +109,18 @@
     "default": "VAR26"
    },
    {
+    "key": "temps_lost",
+    "label": "Temperatures Program Lost (variable)",
+    "kind": "point",
+    "default": "VAR27"
+   },
+   {
+    "key": "temps_active",
+    "label": "Temperatures Program Active (variable)",
+    "kind": "point",
+    "default": "VAR28"
+   },
+   {
     "key": "oat",
     "label": "Outdoor Air Temp (input)",
     "kind": "point",
@@ -144,6 +151,18 @@
     "default": "VAR4"
    },
    {
+    "key": "cooling_requests",
+    "label": "Cooling Requests from VAV boxes (variable)",
+    "kind": "point",
+    "default": "VAR3"
+   },
+   {
+    "key": "ahu_sat_sp",
+    "label": "Active SAT Setpoint (variable)",
+    "kind": "point",
+    "default": "VAR21"
+   },
+   {
     "key": "oa_damper",
     "label": "Outdoor Air Damper % (output)",
     "kind": "point",
@@ -167,7 +186,7 @@
   {
    "suffix": "-fan",
    "title": "AHU Fan and Resets",
-   "note": "Supply fan with proof, duct static control, static and SAT resets, filter alarm.",
+   "note": "Supply fan with proof, supervision of the Temperatures program, duct static control and reset, filter alarm.",
    "sheet": {
     "schema": "bas-wiresheet/1",
     "id": "",
@@ -179,7 +198,7 @@
      "device_instance": "{{instance}}",
      "program_slot": "{{program_1}}",
      "work_vars": [
-      "VAR60-89"
+      "VAR50-89"
      ]
     },
     "blocks": [
@@ -268,11 +287,11 @@
       }
      },
      {
-      "id": "creq",
+      "id": "beat",
       "type": "t3_read",
-      "label": "Cooling Requests from VAV boxes (variable)",
+      "label": "Temperatures Heartbeat",
       "params": {
-       "point": "{{cooling_requests}}",
+       "point": "{{ahu_heartbeat}}",
        "value_type": "number",
        "unit": ""
       },
@@ -282,13 +301,35 @@
       }
      },
      {
+      "id": "not_en",
+      "type": "not",
+      "label": "AHU Off",
+      "params": {},
+      "position": {
+       "x": 380,
+       "y": 40
+      }
+     },
+     {
+      "id": "temps",
+      "type": "activity_monitor",
+      "label": "Temperatures Program Activity",
+      "params": {
+       "timeout_s": 10
+      },
+      "position": {
+       "x": 720,
+       "y": 40
+      }
+     },
+     {
       "id": "not_frz",
       "type": "not",
       "label": "No Freeze Trip",
       "params": {},
       "position": {
        "x": 380,
-       "y": 40
+       "y": 212
       }
      },
      {
@@ -297,7 +338,7 @@
       "label": "Fan Command",
       "params": {},
       "position": {
-       "x": 720,
+       "x": 1060,
        "y": 40
       }
      },
@@ -309,7 +350,7 @@
        "proof_delay": 30
       },
       "position": {
-       "x": 1060,
+       "x": 1400,
        "y": 40
       }
      },
@@ -319,7 +360,7 @@
       "label": "Fan Proven",
       "params": {},
       "position": {
-       "x": 1400,
+       "x": 1740,
        "y": 40
       }
      },
@@ -329,7 +370,7 @@
       "label": "Static Pressure Reset",
       "params": {},
       "position": {
-       "x": 1740,
+       "x": 2080,
        "y": 40
       }
      },
@@ -343,7 +384,7 @@
       },
       "position": {
        "x": 380,
-       "y": 212
+       "y": 384
       }
      },
      {
@@ -352,7 +393,7 @@
       "label": "Static PID Enable",
       "params": {},
       "position": {
-       "x": 1740,
+       "x": 2080,
        "y": 234
       }
      },
@@ -368,7 +409,7 @@
        "action": "reverse"
       },
       "position": {
-       "x": 2080,
+       "x": 2420,
        "y": 40
       }
      },
@@ -392,8 +433,8 @@
       "label": "Speed (sensor ok)",
       "params": {},
       "position": {
-       "x": 2420,
-       "y": 40
+       "x": 720,
+       "y": 234
       }
      },
      {
@@ -416,18 +457,8 @@
       "label": "Fan Speed",
       "params": {},
       "position": {
-       "x": 1740,
+       "x": 2080,
        "y": 472
-      }
-     },
-     {
-      "id": "sat_reset",
-      "type": "sat_reset",
-      "label": "SAT Reset",
-      "params": {},
-      "position": {
-       "x": 1740,
-       "y": 688
       }
      },
      {
@@ -436,8 +467,8 @@
       "label": "Filter Alarm",
       "params": {},
       "position": {
-       "x": 1740,
-       "y": 882
+       "x": 2080,
+       "y": 688
       }
      },
      {
@@ -480,19 +511,6 @@
       }
      },
      {
-      "id": "o_satsp",
-      "type": "t3_write",
-      "label": "Shared: Active SAT Setpoint (variable)",
-      "params": {
-       "point": "{{ahu_sat_sp}}",
-       "value_type": "number"
-      },
-      "position": {
-       "x": 2420,
-       "y": 772
-      }
-     },
-     {
       "id": "o_stsp",
       "type": "t3_write",
       "label": "Active Static Setpoint (variable)",
@@ -502,7 +520,7 @@
       },
       "position": {
        "x": 2420,
-       "y": 944
+       "y": 772
       }
      },
      {
@@ -515,7 +533,7 @@
       },
       "position": {
        "x": 2420,
-       "y": 1116
+       "y": 944
       }
      },
      {
@@ -528,7 +546,7 @@
       },
       "position": {
        "x": 2420,
-       "y": 1288
+       "y": 1116
       }
      },
      {
@@ -541,13 +559,72 @@
       },
       "position": {
        "x": 2420,
+       "y": 1288
+      }
+     },
+     {
+      "id": "o_tlost",
+      "type": "t3_write",
+      "label": "Temperatures Program Lost (variable)",
+      "params": {
+       "point": "{{temps_lost}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2420,
        "y": 1460
+      }
+     },
+     {
+      "id": "o_tok",
+      "type": "t3_write",
+      "label": "Temperatures Program Active (variable)",
+      "params": {
+       "point": "{{temps_active}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2420,
+       "y": 1632
       }
      }
     ],
     "wires": [
      {
       "id": "w1",
+      "from": {
+       "block": "en",
+       "port": "value"
+      },
+      "to": {
+       "block": "not_en",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w2",
+      "from": {
+       "block": "beat",
+       "port": "value"
+      },
+      "to": {
+       "block": "temps",
+       "port": "signal"
+      }
+     },
+     {
+      "id": "w3",
+      "from": {
+       "block": "not_en",
+       "port": "out"
+      },
+      "to": {
+       "block": "temps",
+       "port": "reset"
+      }
+     },
+     {
+      "id": "w4",
       "from": {
        "block": "freeze",
        "port": "value"
@@ -558,7 +635,7 @@
       }
      },
      {
-      "id": "w2",
+      "id": "w5",
       "from": {
        "block": "en",
        "port": "value"
@@ -569,7 +646,7 @@
       }
      },
      {
-      "id": "w3",
+      "id": "w6",
       "from": {
        "block": "not_frz",
        "port": "out"
@@ -580,7 +657,18 @@
       }
      },
      {
-      "id": "w4",
+      "id": "w7",
+      "from": {
+       "block": "temps",
+       "port": "active"
+      },
+      "to": {
+       "block": "fan_cmd",
+       "port": "c"
+      }
+     },
+     {
+      "id": "w8",
       "from": {
        "block": "fan_cmd",
        "port": "out"
@@ -591,7 +679,7 @@
       }
      },
      {
-      "id": "w5",
+      "id": "w9",
       "from": {
        "block": "status",
        "port": "value"
@@ -602,7 +690,7 @@
       }
      },
      {
-      "id": "w6",
+      "id": "w10",
       "from": {
        "block": "fan",
        "port": "run"
@@ -613,7 +701,7 @@
       }
      },
      {
-      "id": "w7",
+      "id": "w11",
       "from": {
        "block": "status",
        "port": "value"
@@ -624,7 +712,7 @@
       }
      },
      {
-      "id": "w8",
+      "id": "w12",
       "from": {
        "block": "preq",
        "port": "value"
@@ -635,7 +723,7 @@
       }
      },
      {
-      "id": "w9",
+      "id": "w13",
       "from": {
        "block": "proven",
        "port": "out"
@@ -646,7 +734,7 @@
       }
      },
      {
-      "id": "w10",
+      "id": "w14",
       "from": {
        "block": "static",
        "port": "value"
@@ -657,7 +745,7 @@
       }
      },
      {
-      "id": "w11",
+      "id": "w15",
       "from": {
        "block": "proven",
        "port": "out"
@@ -668,7 +756,7 @@
       }
      },
      {
-      "id": "w12",
+      "id": "w16",
       "from": {
        "block": "dsp_ok",
        "port": "ok"
@@ -679,7 +767,7 @@
       }
      },
      {
-      "id": "w13",
+      "id": "w17",
       "from": {
        "block": "static",
        "port": "value"
@@ -690,7 +778,7 @@
       }
      },
      {
-      "id": "w14",
+      "id": "w18",
       "from": {
        "block": "static_reset",
        "port": "setpoint"
@@ -701,7 +789,7 @@
       }
      },
      {
-      "id": "w15",
+      "id": "w19",
       "from": {
        "block": "pid_en",
        "port": "out"
@@ -712,7 +800,7 @@
       }
      },
      {
-      "id": "w16",
+      "id": "w20",
       "from": {
        "block": "dsp_ok",
        "port": "ok"
@@ -723,7 +811,7 @@
       }
      },
      {
-      "id": "w17",
+      "id": "w21",
       "from": {
        "block": "static_pid",
        "port": "out"
@@ -734,7 +822,7 @@
       }
      },
      {
-      "id": "w18",
+      "id": "w22",
       "from": {
        "block": "fb_speed",
        "port": "value"
@@ -745,7 +833,7 @@
       }
      },
      {
-      "id": "w19",
+      "id": "w23",
       "from": {
        "block": "proven",
        "port": "out"
@@ -756,7 +844,7 @@
       }
      },
      {
-      "id": "w20",
+      "id": "w24",
       "from": {
        "block": "spd_ok",
        "port": "out"
@@ -767,7 +855,7 @@
       }
      },
      {
-      "id": "w21",
+      "id": "w25",
       "from": {
        "block": "zero",
        "port": "value"
@@ -778,29 +866,7 @@
       }
      },
      {
-      "id": "w22",
-      "from": {
-       "block": "creq",
-       "port": "value"
-      },
-      "to": {
-       "block": "sat_reset",
-       "port": "requests"
-      }
-     },
-     {
-      "id": "w23",
-      "from": {
-       "block": "proven",
-       "port": "out"
-      },
-      "to": {
-       "block": "sat_reset",
-       "port": "fan_on"
-      }
-     },
-     {
-      "id": "w24",
+      "id": "w26",
       "from": {
        "block": "filter",
        "port": "value"
@@ -811,7 +877,7 @@
       }
      },
      {
-      "id": "w25",
+      "id": "w27",
       "from": {
        "block": "proven",
        "port": "out"
@@ -822,7 +888,7 @@
       }
      },
      {
-      "id": "w26",
+      "id": "w28",
       "from": {
        "block": "fan",
        "port": "run"
@@ -833,7 +899,7 @@
       }
      },
      {
-      "id": "w27",
+      "id": "w29",
       "from": {
        "block": "spd",
        "port": "out"
@@ -844,7 +910,7 @@
       }
      },
      {
-      "id": "w28",
+      "id": "w30",
       "from": {
        "block": "proven",
        "port": "out"
@@ -855,18 +921,7 @@
       }
      },
      {
-      "id": "w29",
-      "from": {
-       "block": "sat_reset",
-       "port": "setpoint"
-      },
-      "to": {
-       "block": "o_satsp",
-       "port": "in"
-      }
-     },
-     {
-      "id": "w30",
+      "id": "w31",
       "from": {
        "block": "static_reset",
        "port": "setpoint"
@@ -877,7 +932,7 @@
       }
      },
      {
-      "id": "w31",
+      "id": "w32",
       "from": {
        "block": "fan",
        "port": "fail"
@@ -888,7 +943,7 @@
       }
      },
      {
-      "id": "w32",
+      "id": "w33",
       "from": {
        "block": "filter_alarm",
        "port": "alarm"
@@ -899,13 +954,35 @@
       }
      },
      {
-      "id": "w33",
+      "id": "w34",
       "from": {
        "block": "filter_alarm",
        "port": "sensor_fail"
       },
       "to": {
        "block": "o_fsens",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w35",
+      "from": {
+       "block": "temps",
+       "port": "lost"
+      },
+      "to": {
+       "block": "o_tlost",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w36",
+      "from": {
+       "block": "temps",
+       "port": "active"
+      },
+      "to": {
+       "block": "o_tok",
        "port": "in"
       }
      }
@@ -915,7 +992,7 @@
   {
    "suffix": "-temp",
    "title": "AHU Temperatures",
-   "note": "Freeze protection, economizer, heating and cooling valves on the reset SAT setpoint.",
+   "note": "Freeze protection, SAT reset, economizer, heating and cooling valves; writes the activity heartbeat.",
    "sheet": {
     "schema": "bas-wiresheet/1",
     "id": "",
@@ -988,20 +1065,6 @@
       }
      },
      {
-      "id": "sat_sp",
-      "type": "t3_read",
-      "label": "Active SAT Setpoint (from AHU Fan)",
-      "params": {
-       "point": "{{ahu_sat_sp}}",
-       "value_type": "number",
-       "unit": "°F"
-      },
-      "position": {
-       "x": 40,
-       "y": 728
-      }
-     },
-     {
       "id": "proven",
       "type": "t3_read",
       "label": "Supply Fan Proven (from AHU Fan)",
@@ -1012,7 +1075,7 @@
       },
       "position": {
        "x": 40,
-       "y": 900
+       "y": 728
       }
      },
      {
@@ -1026,7 +1089,31 @@
       },
       "position": {
        "x": 40,
+       "y": 900
+      }
+     },
+     {
+      "id": "creq",
+      "type": "t3_read",
+      "label": "Cooling Requests from VAV boxes (variable)",
+      "params": {
+       "point": "{{cooling_requests}}",
+       "value_type": "number",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
        "y": 1072
+      }
+     },
+     {
+      "id": "sat_reset",
+      "type": "sat_reset",
+      "label": "SAT Reset",
+      "params": {},
+      "position": {
+       "x": 380,
+       "y": 40
       }
      },
      {
@@ -1039,7 +1126,7 @@
       },
       "position": {
        "x": 380,
-       "y": 40
+       "y": 234
       }
      },
      {
@@ -1048,8 +1135,8 @@
       "label": "Economizer",
       "params": {},
       "position": {
-       "x": 380,
-       "y": 234
+       "x": 720,
+       "y": 40
       }
      },
      {
@@ -1059,7 +1146,7 @@
       "params": {},
       "position": {
        "x": 720,
-       "y": 40
+       "y": 300
       }
      },
      {
@@ -1106,8 +1193,8 @@
       "label": "Heating Setpoint",
       "params": {},
       "position": {
-       "x": 380,
-       "y": 494
+       "x": 720,
+       "y": 472
       }
      },
      {
@@ -1116,8 +1203,8 @@
       "label": "Heating Valve",
       "params": {},
       "position": {
-       "x": 720,
-       "y": 212
+       "x": 1060,
+       "y": 256
       }
      },
      {
@@ -1127,7 +1214,7 @@
       "params": {},
       "position": {
        "x": 1060,
-       "y": 256
+       "y": 494
       }
      },
      {
@@ -1141,6 +1228,29 @@
       }
      },
      {
+      "id": "heartbeat",
+      "type": "heartbeat",
+      "label": "Temperatures Heartbeat",
+      "params": {},
+      "position": {
+       "x": 40,
+       "y": 1588
+      }
+     },
+     {
+      "id": "o_beat",
+      "type": "t3_write",
+      "label": "Shared: Temperatures Heartbeat (variable)",
+      "params": {
+       "point": "{{ahu_heartbeat}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 1740,
+       "y": 40
+      }
+     },
+     {
       "id": "o_trip",
       "type": "t3_write",
       "label": "Shared: Freeze Trip (variable)",
@@ -1150,7 +1260,20 @@
       },
       "position": {
        "x": 1740,
-       "y": 40
+       "y": 212
+      }
+     },
+     {
+      "id": "o_satsp",
+      "type": "t3_write",
+      "label": "Active SAT Setpoint (variable)",
+      "params": {
+       "point": "{{ahu_sat_sp}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 1740,
+       "y": 384
       }
      },
      {
@@ -1163,7 +1286,7 @@
       },
       "position": {
        "x": 1740,
-       "y": 212
+       "y": 556
       }
      },
      {
@@ -1176,7 +1299,7 @@
       },
       "position": {
        "x": 1740,
-       "y": 384
+       "y": 728
       }
      },
      {
@@ -1189,13 +1312,35 @@
       },
       "position": {
        "x": 1740,
-       "y": 556
+       "y": 900
       }
      }
     ],
     "wires": [
      {
       "id": "w1",
+      "from": {
+       "block": "creq",
+       "port": "value"
+      },
+      "to": {
+       "block": "sat_reset",
+       "port": "requests"
+      }
+     },
+     {
+      "id": "w2",
+      "from": {
+       "block": "proven",
+       "port": "value"
+      },
+      "to": {
+       "block": "sat_reset",
+       "port": "fan_on"
+      }
+     },
+     {
+      "id": "w3",
       "from": {
        "block": "mat",
        "port": "value"
@@ -1206,7 +1351,7 @@
       }
      },
      {
-      "id": "w2",
+      "id": "w4",
       "from": {
        "block": "freset",
        "port": "value"
@@ -1217,7 +1362,7 @@
       }
      },
      {
-      "id": "w3",
+      "id": "w5",
       "from": {
        "block": "oat",
        "port": "value"
@@ -1228,7 +1373,7 @@
       }
      },
      {
-      "id": "w4",
+      "id": "w6",
       "from": {
        "block": "rat",
        "port": "value"
@@ -1239,7 +1384,7 @@
       }
      },
      {
-      "id": "w5",
+      "id": "w7",
       "from": {
        "block": "mat",
        "port": "value"
@@ -1250,7 +1395,7 @@
       }
      },
      {
-      "id": "w6",
+      "id": "w8",
       "from": {
        "block": "proven",
        "port": "value"
@@ -1261,10 +1406,10 @@
       }
      },
      {
-      "id": "w7",
+      "id": "w9",
       "from": {
-       "block": "sat_sp",
-       "port": "value"
+       "block": "sat_reset",
+       "port": "setpoint"
       },
       "to": {
        "block": "eco",
@@ -1272,7 +1417,7 @@
       }
      },
      {
-      "id": "w8",
+      "id": "w10",
       "from": {
        "block": "freeze",
        "port": "trip"
@@ -1283,7 +1428,7 @@
       }
      },
      {
-      "id": "w9",
+      "id": "w11",
       "from": {
        "block": "not_trip",
        "port": "out"
@@ -1294,7 +1439,7 @@
       }
      },
      {
-      "id": "w10",
+      "id": "w12",
       "from": {
        "block": "eco",
        "port": "damper"
@@ -1305,7 +1450,7 @@
       }
      },
      {
-      "id": "w11",
+      "id": "w13",
       "from": {
        "block": "zero",
        "port": "value"
@@ -1316,10 +1461,10 @@
       }
      },
      {
-      "id": "w12",
+      "id": "w14",
       "from": {
-       "block": "sat_sp",
-       "port": "value"
+       "block": "sat_reset",
+       "port": "setpoint"
       },
       "to": {
        "block": "htg_sp",
@@ -1327,7 +1472,7 @@
       }
      },
      {
-      "id": "w13",
+      "id": "w15",
       "from": {
        "block": "htg_offset",
        "port": "value"
@@ -1338,7 +1483,7 @@
       }
      },
      {
-      "id": "w14",
+      "id": "w16",
       "from": {
        "block": "satt",
        "port": "value"
@@ -1349,7 +1494,7 @@
       }
      },
      {
-      "id": "w15",
+      "id": "w17",
       "from": {
        "block": "htg_sp",
        "port": "out"
@@ -1360,7 +1505,7 @@
       }
      },
      {
-      "id": "w16",
+      "id": "w18",
       "from": {
        "block": "proven",
        "port": "value"
@@ -1371,7 +1516,7 @@
       }
      },
      {
-      "id": "w17",
+      "id": "w19",
       "from": {
        "block": "freeze",
        "port": "trip"
@@ -1382,7 +1527,7 @@
       }
      },
      {
-      "id": "w18",
+      "id": "w20",
       "from": {
        "block": "proven",
        "port": "value"
@@ -1393,7 +1538,7 @@
       }
      },
      {
-      "id": "w19",
+      "id": "w21",
       "from": {
        "block": "not_trip",
        "port": "out"
@@ -1404,7 +1549,7 @@
       }
      },
      {
-      "id": "w20",
+      "id": "w22",
       "from": {
        "block": "satt",
        "port": "value"
@@ -1415,10 +1560,10 @@
       }
      },
      {
-      "id": "w21",
+      "id": "w23",
       "from": {
-       "block": "sat_sp",
-       "port": "value"
+       "block": "sat_reset",
+       "port": "setpoint"
       },
       "to": {
        "block": "clg",
@@ -1426,7 +1571,7 @@
       }
      },
      {
-      "id": "w22",
+      "id": "w24",
       "from": {
        "block": "clg_en",
        "port": "out"
@@ -1437,7 +1582,7 @@
       }
      },
      {
-      "id": "w23",
+      "id": "w25",
       "from": {
        "block": "oat",
        "port": "value"
@@ -1448,7 +1593,18 @@
       }
      },
      {
-      "id": "w24",
+      "id": "w26",
+      "from": {
+       "block": "heartbeat",
+       "port": "out"
+      },
+      "to": {
+       "block": "o_beat",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w27",
       "from": {
        "block": "freeze",
        "port": "trip"
@@ -1459,7 +1615,18 @@
       }
      },
      {
-      "id": "w25",
+      "id": "w28",
+      "from": {
+       "block": "sat_reset",
+       "port": "setpoint"
+      },
+      "to": {
+       "block": "o_satsp",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w29",
       "from": {
        "block": "damper",
        "port": "out"
@@ -1470,7 +1637,7 @@
       }
      },
      {
-      "id": "w26",
+      "id": "w30",
       "from": {
        "block": "htg",
        "port": "valve"
@@ -1481,7 +1648,7 @@
       }
      },
      {
-      "id": "w27",
+      "id": "w31",
       "from": {
        "block": "clg",
        "port": "valve"
