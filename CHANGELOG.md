@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.1 (unreleased)
+## 0.10.1
 - AHU - VAV with Economizer: *Fan and Resets* supervises the *Temperatures* program with a heartbeat. The fan runs only
   while it is active; if it stops, the fan stops (speed 0), VAR27 latches "Temperatures Program Lost" until AHU Enable is
   turned off and on. Freeze Trip behaviour is unchanged. SAT Reset moved to *Temperatures*. New basic blocks Heartbeat and
