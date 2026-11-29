@@ -96,7 +96,8 @@ class Lab:
         name = command.replace("/", "_")
         handler = getattr(bws, f"ws_{name}")
         self._id += 1
-        msg = {"id": self._id, "type": f"{DOMAIN}/{command}", **kwargs}
+        mid = self._id
+        msg = {"id": mid, "type": f"{DOMAIN}/{command}", **kwargs}
         schema = getattr(handler, "_ws_schema", False)
         if schema:
             msg = schema(msg)
@@ -106,7 +107,7 @@ class Lab:
             await inner(self.hass, conn, msg)
         else:
             handler(self.hass, conn, msg)
-        return Reply(conn.replies[self._id])
+        return Reply(conn.replies[mid])
 
     def states(self, sheet_id: str) -> dict:
         return {s.entity_id: (s.state, s.attributes.get("revision")) for s in self.hass.states.async_all("sensor")

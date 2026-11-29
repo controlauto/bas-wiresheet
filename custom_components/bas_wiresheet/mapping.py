@@ -171,6 +171,16 @@ def mapping_issues(sheet: dict, others: list[dict], model: str | None = None) ->
         same_set = bool(mine and theirs and mine[0] == theirs[0] and mine[1] != theirs[1])
         if not same_set and not (o.get("slot_loaded") and ot3.get("program_slot") != t3.get("program_slot")):
             continue
+        if same_set:  # a point of this program must not be a scratch variable of the other one
+            try:
+                theirs_work = set(expand_points(ot3.get("work_vars")))
+            except ValueError:
+                theirs_work = set()
+            used = {f"{p[0]}{p[1]}" for b in flat_blocks(sheet)[0] if b.get("type") in ("t3_read", "t3_write")
+                    for p in [parse_point((b.get("params") or {}).get("point"))] if p}
+            for point in sorted(used & theirs_work):
+                issues.append({"severity": "error", "code": "t3_set_work_var",
+                               "message": f"{point} is a work variable of \"{o['name']}\", the other program of this template"})
         for point in sorted(set(writes) & set(writes_of(other))):
             if point in reported:
                 continue
