@@ -168,7 +168,7 @@ export function t3LiveSnapshot(sheet, points, now, RT, ctl = null, stateMap = nu
   const cv = controllerValues(sheet, points, ctl, stateMap, expectLogic, now);
   const clone = JSON.parse(JSON.stringify(sheet));
   clone.blocks.forEach((b) => {
-    if (!["on_delay", "off_delay", "cb_local_read", "pi", "hysteresis", "latch", "edge", "counter", "alarm"].includes(b.type)) return;
+    if (!["on_delay", "off_delay", "cb_local_read", "pi", "hysteresis", "latch", "edge", "counter", "alarm", "trim_respond", "toggle"].includes(b.type)) return;
     if (b.id in cv.values) { b.params = { key: b.id, boolean: typeof cv.values[b.id] === "boolean" }; b.type = "cb_controller_value"; }
     else b.type = "cb_controller_only";
   });

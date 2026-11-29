@@ -1,0 +1,1498 @@
+{
+ "template": {
+  "id": "hvac-ahu-vav-economizer",
+  "name": "AHU - VAV with Economizer",
+  "description": "Supply fan with proof, duct static pressure control, static and SAT resets from VAV requests, economizer, heating and cooling valves, freeze protection and filter alarm. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both.",
+  "mode": "t3000",
+  "inputs": [
+   {
+    "key": "instance",
+    "label": "Controller BACnet instance",
+    "kind": "integer",
+    "default": 1
+   },
+   {
+    "key": "program_1",
+    "label": "Program slot for AHU Fan and Resets (1-16)",
+    "kind": "integer",
+    "default": 1
+   },
+   {
+    "key": "program_2",
+    "label": "Program slot for AHU Temperatures (1-16)",
+    "kind": "integer",
+    "default": 2
+   },
+   {
+    "key": "ahu_freeze",
+    "label": "Shared: Freeze Trip (variable)",
+    "kind": "point",
+    "default": "VAR20"
+   },
+   {
+    "key": "ahu_sat_sp",
+    "label": "Shared: Active SAT Setpoint (variable)",
+    "kind": "point",
+    "default": "VAR21"
+   },
+   {
+    "key": "ahu_proven",
+    "label": "Shared: Supply Fan Proven (variable)",
+    "kind": "point",
+    "default": "VAR23"
+   },
+   {
+    "key": "fan_enable",
+    "label": "AHU Enable (variable)",
+    "kind": "point",
+    "default": "VAR1"
+   },
+   {
+    "key": "fan_status",
+    "label": "Supply Fan Status (input)",
+    "kind": "point",
+    "default": "IN1"
+   },
+   {
+    "key": "duct_static",
+    "label": "Duct Static Pressure (input)",
+    "kind": "point",
+    "default": "IN2"
+   },
+   {
+    "key": "filter_dp",
+    "label": "Filter DP (input)",
+    "kind": "point",
+    "default": "IN3"
+   },
+   {
+    "key": "static_requests",
+    "label": "Static Pressure Requests from VAV boxes (variable)",
+    "kind": "point",
+    "default": "VAR2"
+   },
+   {
+    "key": "cooling_requests",
+    "label": "Cooling Requests from VAV boxes (variable)",
+    "kind": "point",
+    "default": "VAR3"
+   },
+   {
+    "key": "fan_start",
+    "label": "Supply Fan Start (output)",
+    "kind": "point",
+    "default": "OUT1"
+   },
+   {
+    "key": "fan_speed",
+    "label": "Supply Fan Speed % (output)",
+    "kind": "point",
+    "default": "OUT2"
+   },
+   {
+    "key": "static_sp",
+    "label": "Active Static Setpoint (variable)",
+    "kind": "point",
+    "default": "VAR22"
+   },
+   {
+    "key": "fan_fail",
+    "label": "Supply Fan Fail (variable)",
+    "kind": "point",
+    "default": "VAR24"
+   },
+   {
+    "key": "filter_alarm",
+    "label": "Filter Alarm (variable)",
+    "kind": "point",
+    "default": "VAR25"
+   },
+   {
+    "key": "filter_sensor_fail",
+    "label": "Filter DP Sensor Fail (variable)",
+    "kind": "point",
+    "default": "VAR26"
+   },
+   {
+    "key": "oat",
+    "label": "Outdoor Air Temp (input)",
+    "kind": "point",
+    "default": "IN4"
+   },
+   {
+    "key": "rat",
+    "label": "Return Air Temp (input)",
+    "kind": "point",
+    "default": "IN5"
+   },
+   {
+    "key": "mat",
+    "label": "Mixed Air Temp (input)",
+    "kind": "point",
+    "default": "IN6"
+   },
+   {
+    "key": "sat",
+    "label": "Supply Air Temp (input)",
+    "kind": "point",
+    "default": "IN7"
+   },
+   {
+    "key": "freeze_reset",
+    "label": "Freeze Reset (variable)",
+    "kind": "point",
+    "default": "VAR4"
+   },
+   {
+    "key": "oa_damper",
+    "label": "Outdoor Air Damper % (output)",
+    "kind": "point",
+    "default": "OUT3"
+   },
+   {
+    "key": "heating_out",
+    "label": "Heating Valve % (output)",
+    "kind": "point",
+    "default": "OUT4"
+   },
+   {
+    "key": "cooling_out",
+    "label": "Cooling Valve % (output)",
+    "kind": "point",
+    "default": "OUT5"
+   }
+  ]
+ },
+ "sheets": [
+  {
+   "suffix": "-fan",
+   "title": "AHU Fan and Resets",
+   "note": "Supply fan with proof, duct static control, static and SAT resets, filter alarm.",
+   "sheet": {
+    "schema": "bas-wiresheet/1",
+    "id": "",
+    "name": "",
+    "mode": "t3000",
+    "description": "",
+    "equipment": [],
+    "t3000": {
+     "device_instance": "{{instance}}",
+     "program_slot": "{{program_1}}",
+     "work_vars": [
+      "VAR60-89"
+     ]
+    },
+    "blocks": [
+     {
+      "id": "en",
+      "type": "t3_read",
+      "label": "AHU Enable (variable)",
+      "params": {
+       "point": "{{fan_enable}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 40
+      }
+     },
+     {
+      "id": "status",
+      "type": "t3_read",
+      "label": "Supply Fan Status (input)",
+      "params": {
+       "point": "{{fan_status}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 212
+      }
+     },
+     {
+      "id": "freeze",
+      "type": "t3_read",
+      "label": "Freeze Trip (from AHU Temperatures)",
+      "params": {
+       "point": "{{ahu_freeze}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 384
+      }
+     },
+     {
+      "id": "static",
+      "type": "t3_read",
+      "label": "Duct Static Pressure (input)",
+      "params": {
+       "point": "{{duct_static}}",
+       "value_type": "number",
+       "unit": "inWC"
+      },
+      "position": {
+       "x": 40,
+       "y": 556
+      }
+     },
+     {
+      "id": "filter",
+      "type": "t3_read",
+      "label": "Filter DP (input)",
+      "params": {
+       "point": "{{filter_dp}}",
+       "value_type": "number",
+       "unit": "inWC"
+      },
+      "position": {
+       "x": 40,
+       "y": 728
+      }
+     },
+     {
+      "id": "preq",
+      "type": "t3_read",
+      "label": "Static Pressure Requests from VAV boxes (variable)",
+      "params": {
+       "point": "{{static_requests}}",
+       "value_type": "number",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 900
+      }
+     },
+     {
+      "id": "creq",
+      "type": "t3_read",
+      "label": "Cooling Requests from VAV boxes (variable)",
+      "params": {
+       "point": "{{cooling_requests}}",
+       "value_type": "number",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 1072
+      }
+     },
+     {
+      "id": "not_frz",
+      "type": "not",
+      "label": "No Freeze Trip",
+      "params": {},
+      "position": {
+       "x": 380,
+       "y": 40
+      }
+     },
+     {
+      "id": "fan_cmd",
+      "type": "and",
+      "label": "Fan Command",
+      "params": {},
+      "position": {
+       "x": 720,
+       "y": 40
+      }
+     },
+     {
+      "id": "fan",
+      "type": "fan_proof",
+      "label": "Supply Fan",
+      "params": {
+       "proof_delay": 30
+      },
+      "position": {
+       "x": 1060,
+       "y": 40
+      }
+     },
+     {
+      "id": "proven",
+      "type": "and",
+      "label": "Fan Proven",
+      "params": {},
+      "position": {
+       "x": 1400,
+       "y": 40
+      }
+     },
+     {
+      "id": "static_reset",
+      "type": "duct_static_reset",
+      "label": "Static Pressure Reset",
+      "params": {},
+      "position": {
+       "x": 1740,
+       "y": 40
+      }
+     },
+     {
+      "id": "dsp_ok",
+      "type": "range_check",
+      "label": "Static Sensor Valid",
+      "params": {
+       "low": -0.5,
+       "high": 10
+      },
+      "position": {
+       "x": 380,
+       "y": 212
+      }
+     },
+     {
+      "id": "pid_en",
+      "type": "and",
+      "label": "Static PID Enable",
+      "params": {},
+      "position": {
+       "x": 1740,
+       "y": 234
+      }
+     },
+     {
+      "id": "static_pid",
+      "type": "pi",
+      "label": "Static Pressure PID",
+      "params": {
+       "kp": 20,
+       "ki": 2,
+       "out_min": 30,
+       "out_max": 100,
+       "action": "reverse"
+      },
+      "position": {
+       "x": 2080,
+       "y": 40
+      }
+     },
+     {
+      "id": "fb_speed",
+      "type": "constant",
+      "label": "Speed on sensor fail",
+      "params": {
+       "value_type": "number",
+       "value": 40,
+       "unit": "%"
+      },
+      "position": {
+       "x": 40,
+       "y": 1244
+      }
+     },
+     {
+      "id": "spd_ok",
+      "type": "select",
+      "label": "Speed (sensor ok)",
+      "params": {},
+      "position": {
+       "x": 2420,
+       "y": 40
+      }
+     },
+     {
+      "id": "zero",
+      "type": "constant",
+      "label": "0",
+      "params": {
+       "value_type": "number",
+       "value": 0,
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 1416
+      }
+     },
+     {
+      "id": "spd",
+      "type": "select",
+      "label": "Fan Speed",
+      "params": {},
+      "position": {
+       "x": 1740,
+       "y": 472
+      }
+     },
+     {
+      "id": "sat_reset",
+      "type": "sat_reset",
+      "label": "SAT Reset",
+      "params": {},
+      "position": {
+       "x": 1740,
+       "y": 688
+      }
+     },
+     {
+      "id": "filter_alarm",
+      "type": "filter_dp_alarm",
+      "label": "Filter Alarm",
+      "params": {},
+      "position": {
+       "x": 1740,
+       "y": 882
+      }
+     },
+     {
+      "id": "o_fan",
+      "type": "t3_write",
+      "label": "Supply Fan Start (output)",
+      "params": {
+       "point": "{{fan_start}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2420,
+       "y": 256
+      }
+     },
+     {
+      "id": "o_speed",
+      "type": "t3_write",
+      "label": "Supply Fan Speed % (output)",
+      "params": {
+       "point": "{{fan_speed}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 2420,
+       "y": 428
+      }
+     },
+     {
+      "id": "o_proven",
+      "type": "t3_write",
+      "label": "Shared: Supply Fan Proven (variable)",
+      "params": {
+       "point": "{{ahu_proven}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2420,
+       "y": 600
+      }
+     },
+     {
+      "id": "o_satsp",
+      "type": "t3_write",
+      "label": "Shared: Active SAT Setpoint (variable)",
+      "params": {
+       "point": "{{ahu_sat_sp}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 2420,
+       "y": 772
+      }
+     },
+     {
+      "id": "o_stsp",
+      "type": "t3_write",
+      "label": "Active Static Setpoint (variable)",
+      "params": {
+       "point": "{{static_sp}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 2420,
+       "y": 944
+      }
+     },
+     {
+      "id": "o_ffail",
+      "type": "t3_write",
+      "label": "Supply Fan Fail (variable)",
+      "params": {
+       "point": "{{fan_fail}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2420,
+       "y": 1116
+      }
+     },
+     {
+      "id": "o_filter",
+      "type": "t3_write",
+      "label": "Filter Alarm (variable)",
+      "params": {
+       "point": "{{filter_alarm}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2420,
+       "y": 1288
+      }
+     },
+     {
+      "id": "o_fsens",
+      "type": "t3_write",
+      "label": "Filter DP Sensor Fail (variable)",
+      "params": {
+       "point": "{{filter_sensor_fail}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2420,
+       "y": 1460
+      }
+     }
+    ],
+    "wires": [
+     {
+      "id": "w1",
+      "from": {
+       "block": "freeze",
+       "port": "value"
+      },
+      "to": {
+       "block": "not_frz",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w2",
+      "from": {
+       "block": "en",
+       "port": "value"
+      },
+      "to": {
+       "block": "fan_cmd",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w3",
+      "from": {
+       "block": "not_frz",
+       "port": "out"
+      },
+      "to": {
+       "block": "fan_cmd",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w4",
+      "from": {
+       "block": "fan_cmd",
+       "port": "out"
+      },
+      "to": {
+       "block": "fan",
+       "port": "command"
+      }
+     },
+     {
+      "id": "w5",
+      "from": {
+       "block": "status",
+       "port": "value"
+      },
+      "to": {
+       "block": "fan",
+       "port": "status"
+      }
+     },
+     {
+      "id": "w6",
+      "from": {
+       "block": "fan",
+       "port": "run"
+      },
+      "to": {
+       "block": "proven",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w7",
+      "from": {
+       "block": "status",
+       "port": "value"
+      },
+      "to": {
+       "block": "proven",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w8",
+      "from": {
+       "block": "preq",
+       "port": "value"
+      },
+      "to": {
+       "block": "static_reset",
+       "port": "requests"
+      }
+     },
+     {
+      "id": "w9",
+      "from": {
+       "block": "proven",
+       "port": "out"
+      },
+      "to": {
+       "block": "static_reset",
+       "port": "fan_on"
+      }
+     },
+     {
+      "id": "w10",
+      "from": {
+       "block": "static",
+       "port": "value"
+      },
+      "to": {
+       "block": "dsp_ok",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w11",
+      "from": {
+       "block": "proven",
+       "port": "out"
+      },
+      "to": {
+       "block": "pid_en",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w12",
+      "from": {
+       "block": "dsp_ok",
+       "port": "ok"
+      },
+      "to": {
+       "block": "pid_en",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w13",
+      "from": {
+       "block": "static",
+       "port": "value"
+      },
+      "to": {
+       "block": "static_pid",
+       "port": "pv"
+      }
+     },
+     {
+      "id": "w14",
+      "from": {
+       "block": "static_reset",
+       "port": "setpoint"
+      },
+      "to": {
+       "block": "static_pid",
+       "port": "sp"
+      }
+     },
+     {
+      "id": "w15",
+      "from": {
+       "block": "pid_en",
+       "port": "out"
+      },
+      "to": {
+       "block": "static_pid",
+       "port": "en"
+      }
+     },
+     {
+      "id": "w16",
+      "from": {
+       "block": "dsp_ok",
+       "port": "ok"
+      },
+      "to": {
+       "block": "spd_ok",
+       "port": "s"
+      }
+     },
+     {
+      "id": "w17",
+      "from": {
+       "block": "static_pid",
+       "port": "out"
+      },
+      "to": {
+       "block": "spd_ok",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w18",
+      "from": {
+       "block": "fb_speed",
+       "port": "value"
+      },
+      "to": {
+       "block": "spd_ok",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w19",
+      "from": {
+       "block": "proven",
+       "port": "out"
+      },
+      "to": {
+       "block": "spd",
+       "port": "s"
+      }
+     },
+     {
+      "id": "w20",
+      "from": {
+       "block": "spd_ok",
+       "port": "out"
+      },
+      "to": {
+       "block": "spd",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w21",
+      "from": {
+       "block": "zero",
+       "port": "value"
+      },
+      "to": {
+       "block": "spd",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w22",
+      "from": {
+       "block": "creq",
+       "port": "value"
+      },
+      "to": {
+       "block": "sat_reset",
+       "port": "requests"
+      }
+     },
+     {
+      "id": "w23",
+      "from": {
+       "block": "proven",
+       "port": "out"
+      },
+      "to": {
+       "block": "sat_reset",
+       "port": "fan_on"
+      }
+     },
+     {
+      "id": "w24",
+      "from": {
+       "block": "filter",
+       "port": "value"
+      },
+      "to": {
+       "block": "filter_alarm",
+       "port": "dp"
+      }
+     },
+     {
+      "id": "w25",
+      "from": {
+       "block": "proven",
+       "port": "out"
+      },
+      "to": {
+       "block": "filter_alarm",
+       "port": "fan_on"
+      }
+     },
+     {
+      "id": "w26",
+      "from": {
+       "block": "fan",
+       "port": "run"
+      },
+      "to": {
+       "block": "o_fan",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w27",
+      "from": {
+       "block": "spd",
+       "port": "out"
+      },
+      "to": {
+       "block": "o_speed",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w28",
+      "from": {
+       "block": "proven",
+       "port": "out"
+      },
+      "to": {
+       "block": "o_proven",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w29",
+      "from": {
+       "block": "sat_reset",
+       "port": "setpoint"
+      },
+      "to": {
+       "block": "o_satsp",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w30",
+      "from": {
+       "block": "static_reset",
+       "port": "setpoint"
+      },
+      "to": {
+       "block": "o_stsp",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w31",
+      "from": {
+       "block": "fan",
+       "port": "fail"
+      },
+      "to": {
+       "block": "o_ffail",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w32",
+      "from": {
+       "block": "filter_alarm",
+       "port": "alarm"
+      },
+      "to": {
+       "block": "o_filter",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w33",
+      "from": {
+       "block": "filter_alarm",
+       "port": "sensor_fail"
+      },
+      "to": {
+       "block": "o_fsens",
+       "port": "in"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "suffix": "-temp",
+   "title": "AHU Temperatures",
+   "note": "Freeze protection, economizer, heating and cooling valves on the reset SAT setpoint.",
+   "sheet": {
+    "schema": "bas-wiresheet/1",
+    "id": "",
+    "name": "",
+    "mode": "t3000",
+    "description": "",
+    "equipment": [],
+    "t3000": {
+     "device_instance": "{{instance}}",
+     "program_slot": "{{program_2}}",
+     "work_vars": [
+      "VAR90-128"
+     ]
+    },
+    "blocks": [
+     {
+      "id": "oat",
+      "type": "t3_read",
+      "label": "Outdoor Air Temp (input)",
+      "params": {
+       "point": "{{oat}}",
+       "value_type": "number",
+       "unit": "°F"
+      },
+      "position": {
+       "x": 40,
+       "y": 40
+      }
+     },
+     {
+      "id": "rat",
+      "type": "t3_read",
+      "label": "Return Air Temp (input)",
+      "params": {
+       "point": "{{rat}}",
+       "value_type": "number",
+       "unit": "°F"
+      },
+      "position": {
+       "x": 40,
+       "y": 212
+      }
+     },
+     {
+      "id": "mat",
+      "type": "t3_read",
+      "label": "Mixed Air Temp (input)",
+      "params": {
+       "point": "{{mat}}",
+       "value_type": "number",
+       "unit": "°F"
+      },
+      "position": {
+       "x": 40,
+       "y": 384
+      }
+     },
+     {
+      "id": "satt",
+      "type": "t3_read",
+      "label": "Supply Air Temp (input)",
+      "params": {
+       "point": "{{sat}}",
+       "value_type": "number",
+       "unit": "°F"
+      },
+      "position": {
+       "x": 40,
+       "y": 556
+      }
+     },
+     {
+      "id": "sat_sp",
+      "type": "t3_read",
+      "label": "Active SAT Setpoint (from AHU Fan)",
+      "params": {
+       "point": "{{ahu_sat_sp}}",
+       "value_type": "number",
+       "unit": "°F"
+      },
+      "position": {
+       "x": 40,
+       "y": 728
+      }
+     },
+     {
+      "id": "proven",
+      "type": "t3_read",
+      "label": "Supply Fan Proven (from AHU Fan)",
+      "params": {
+       "point": "{{ahu_proven}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 900
+      }
+     },
+     {
+      "id": "freset",
+      "type": "t3_read",
+      "label": "Freeze Reset (variable)",
+      "params": {
+       "point": "{{freeze_reset}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 1072
+      }
+     },
+     {
+      "id": "freeze",
+      "type": "freeze_protection",
+      "label": "Freeze Protection",
+      "params": {
+       "limit": 38,
+       "delay_s": 5
+      },
+      "position": {
+       "x": 380,
+       "y": 40
+      }
+     },
+     {
+      "id": "eco",
+      "type": "economizer",
+      "label": "Economizer",
+      "params": {},
+      "position": {
+       "x": 380,
+       "y": 234
+      }
+     },
+     {
+      "id": "not_trip",
+      "type": "not",
+      "label": "No Freeze",
+      "params": {},
+      "position": {
+       "x": 720,
+       "y": 40
+      }
+     },
+     {
+      "id": "zero",
+      "type": "constant",
+      "label": "0",
+      "params": {
+       "value_type": "number",
+       "value": 0,
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 1244
+      }
+     },
+     {
+      "id": "damper",
+      "type": "select",
+      "label": "OA Damper (closed on freeze)",
+      "params": {},
+      "position": {
+       "x": 1060,
+       "y": 40
+      }
+     },
+     {
+      "id": "htg_offset",
+      "type": "constant",
+      "label": "Heating offset",
+      "params": {
+       "value_type": "number",
+       "value": 2,
+       "unit": "°F"
+      },
+      "position": {
+       "x": 40,
+       "y": 1416
+      }
+     },
+     {
+      "id": "htg_sp",
+      "type": "subtract",
+      "label": "Heating Setpoint",
+      "params": {},
+      "position": {
+       "x": 380,
+       "y": 494
+      }
+     },
+     {
+      "id": "htg",
+      "type": "heating_valve",
+      "label": "Heating Valve",
+      "params": {},
+      "position": {
+       "x": 720,
+       "y": 212
+      }
+     },
+     {
+      "id": "clg_en",
+      "type": "and",
+      "label": "Cooling Enable",
+      "params": {},
+      "position": {
+       "x": 1060,
+       "y": 256
+      }
+     },
+     {
+      "id": "clg",
+      "type": "cooling_valve",
+      "label": "Cooling Valve",
+      "params": {},
+      "position": {
+       "x": 1400,
+       "y": 40
+      }
+     },
+     {
+      "id": "o_trip",
+      "type": "t3_write",
+      "label": "Shared: Freeze Trip (variable)",
+      "params": {
+       "point": "{{ahu_freeze}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 1740,
+       "y": 40
+      }
+     },
+     {
+      "id": "o_damper",
+      "type": "t3_write",
+      "label": "Outdoor Air Damper % (output)",
+      "params": {
+       "point": "{{oa_damper}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 1740,
+       "y": 212
+      }
+     },
+     {
+      "id": "o_htg",
+      "type": "t3_write",
+      "label": "Heating Valve % (output)",
+      "params": {
+       "point": "{{heating_out}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 1740,
+       "y": 384
+      }
+     },
+     {
+      "id": "o_clg",
+      "type": "t3_write",
+      "label": "Cooling Valve % (output)",
+      "params": {
+       "point": "{{cooling_out}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 1740,
+       "y": 556
+      }
+     }
+    ],
+    "wires": [
+     {
+      "id": "w1",
+      "from": {
+       "block": "mat",
+       "port": "value"
+      },
+      "to": {
+       "block": "freeze",
+       "port": "temp"
+      }
+     },
+     {
+      "id": "w2",
+      "from": {
+       "block": "freset",
+       "port": "value"
+      },
+      "to": {
+       "block": "freeze",
+       "port": "reset"
+      }
+     },
+     {
+      "id": "w3",
+      "from": {
+       "block": "oat",
+       "port": "value"
+      },
+      "to": {
+       "block": "eco",
+       "port": "oat"
+      }
+     },
+     {
+      "id": "w4",
+      "from": {
+       "block": "rat",
+       "port": "value"
+      },
+      "to": {
+       "block": "eco",
+       "port": "rat"
+      }
+     },
+     {
+      "id": "w5",
+      "from": {
+       "block": "mat",
+       "port": "value"
+      },
+      "to": {
+       "block": "eco",
+       "port": "mat"
+      }
+     },
+     {
+      "id": "w6",
+      "from": {
+       "block": "proven",
+       "port": "value"
+      },
+      "to": {
+       "block": "eco",
+       "port": "fan_on"
+      }
+     },
+     {
+      "id": "w7",
+      "from": {
+       "block": "sat_sp",
+       "port": "value"
+      },
+      "to": {
+       "block": "eco",
+       "port": "mat_sp"
+      }
+     },
+     {
+      "id": "w8",
+      "from": {
+       "block": "freeze",
+       "port": "trip"
+      },
+      "to": {
+       "block": "not_trip",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w9",
+      "from": {
+       "block": "not_trip",
+       "port": "out"
+      },
+      "to": {
+       "block": "damper",
+       "port": "s"
+      }
+     },
+     {
+      "id": "w10",
+      "from": {
+       "block": "eco",
+       "port": "damper"
+      },
+      "to": {
+       "block": "damper",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w11",
+      "from": {
+       "block": "zero",
+       "port": "value"
+      },
+      "to": {
+       "block": "damper",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w12",
+      "from": {
+       "block": "sat_sp",
+       "port": "value"
+      },
+      "to": {
+       "block": "htg_sp",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w13",
+      "from": {
+       "block": "htg_offset",
+       "port": "value"
+      },
+      "to": {
+       "block": "htg_sp",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w14",
+      "from": {
+       "block": "satt",
+       "port": "value"
+      },
+      "to": {
+       "block": "htg",
+       "port": "temp"
+      }
+     },
+     {
+      "id": "w15",
+      "from": {
+       "block": "htg_sp",
+       "port": "out"
+      },
+      "to": {
+       "block": "htg",
+       "port": "setpoint"
+      }
+     },
+     {
+      "id": "w16",
+      "from": {
+       "block": "proven",
+       "port": "value"
+      },
+      "to": {
+       "block": "htg",
+       "port": "enable"
+      }
+     },
+     {
+      "id": "w17",
+      "from": {
+       "block": "freeze",
+       "port": "trip"
+      },
+      "to": {
+       "block": "htg",
+       "port": "freeze"
+      }
+     },
+     {
+      "id": "w18",
+      "from": {
+       "block": "proven",
+       "port": "value"
+      },
+      "to": {
+       "block": "clg_en",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w19",
+      "from": {
+       "block": "not_trip",
+       "port": "out"
+      },
+      "to": {
+       "block": "clg_en",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w20",
+      "from": {
+       "block": "satt",
+       "port": "value"
+      },
+      "to": {
+       "block": "clg",
+       "port": "temp"
+      }
+     },
+     {
+      "id": "w21",
+      "from": {
+       "block": "sat_sp",
+       "port": "value"
+      },
+      "to": {
+       "block": "clg",
+       "port": "setpoint"
+      }
+     },
+     {
+      "id": "w22",
+      "from": {
+       "block": "clg_en",
+       "port": "out"
+      },
+      "to": {
+       "block": "clg",
+       "port": "enable"
+      }
+     },
+     {
+      "id": "w23",
+      "from": {
+       "block": "oat",
+       "port": "value"
+      },
+      "to": {
+       "block": "clg",
+       "port": "oat"
+      }
+     },
+     {
+      "id": "w24",
+      "from": {
+       "block": "freeze",
+       "port": "trip"
+      },
+      "to": {
+       "block": "o_trip",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w25",
+      "from": {
+       "block": "damper",
+       "port": "out"
+      },
+      "to": {
+       "block": "o_damper",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w26",
+      "from": {
+       "block": "htg",
+       "port": "valve"
+      },
+      "to": {
+       "block": "o_htg",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w27",
+      "from": {
+       "block": "clg",
+       "port": "valve"
+      },
+      "to": {
+       "block": "o_clg",
+       "port": "in"
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -3206,6 +3206,2129 @@
           "trip": "trip.out"
         }
       }
+    },
+    "trim_respond": {
+      "label": "Trim & Respond",
+      "category": "Control",
+      "description": "Setpoint reset by requests: every interval, with no requests the setpoint moves by Trim; otherwise by Respond per request (at most Max response). Held within Min and Max. Disabled: Start value. A negative request count holds the setpoint.",
+      "inputs": [
+        {
+          "id": "requests",
+          "label": "Requests",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "enable",
+          "label": "Enable",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "out",
+          "label": "Setpoint",
+          "type": "number"
+        }
+      ],
+      "params": [
+        {
+          "id": "start",
+          "label": "Start value",
+          "kind": "number",
+          "default": 1
+        },
+        {
+          "id": "min",
+          "label": "Minimum",
+          "kind": "number",
+          "default": 0.5
+        },
+        {
+          "id": "max",
+          "label": "Maximum",
+          "kind": "number",
+          "default": 1.5
+        },
+        {
+          "id": "interval_s",
+          "label": "Interval (s)",
+          "kind": "number",
+          "default": 120
+        },
+        {
+          "id": "trim",
+          "label": "Trim (no requests)",
+          "kind": "number",
+          "default": -0.05
+        },
+        {
+          "id": "respond",
+          "label": "Respond per request",
+          "kind": "number",
+          "default": 0.06
+        },
+        {
+          "id": "max_respond",
+          "label": "Max response",
+          "kind": "number",
+          "default": 0.15
+        }
+      ]
+    },
+    "toggle": {
+      "label": "Toggle",
+      "category": "Logic",
+      "description": "Changes state on each rising edge of the input (for example to alternate the lead pump). Off at first.",
+      "inputs": [
+        {
+          "id": "in",
+          "label": "Flip",
+          "type": "boolean",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "out",
+          "label": "Out",
+          "type": "boolean"
+        }
+      ],
+      "params": []
+    },
+    "vav_reheat": {
+      "label": "VAV Hot Water Reheat",
+      "category": "HVAC",
+      "description": "Zone control with Cooling, Deadband and Heating modes. Cooling raises the airflow setpoint from minimum to cooling maximum. Heating first raises the discharge air temperature setpoint at heating minimum airflow, then raises airflow to heating maximum. The damper controls airflow; the reheat valve (Heating Valve block) controls DAT. Zone sensor out of range: deadband, reheat closed. Airflow sensor out of range: damper at its fallback position. DAT sensor out of range: reheat closed. Disabled: closed.",
+      "inputs": [
+        {
+          "id": "zone_temp",
+          "label": "Zone Temp",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "cool_sp",
+          "label": "Cooling Setpoint",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "heat_sp",
+          "label": "Heating Setpoint",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "airflow",
+          "label": "Airflow (cfm)",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "dat",
+          "label": "Discharge Air Temp",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "enable",
+          "label": "Enable",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "damper",
+          "label": "Damper %",
+          "type": "number"
+        },
+        {
+          "id": "reheat_valve",
+          "label": "Reheat Valve %",
+          "type": "number"
+        },
+        {
+          "id": "airflow_sp",
+          "label": "Active Airflow Setpoint",
+          "type": "number"
+        },
+        {
+          "id": "dat_sp",
+          "label": "Active DAT Setpoint",
+          "type": "number"
+        },
+        {
+          "id": "cooling",
+          "label": "Cooling",
+          "type": "boolean"
+        },
+        {
+          "id": "deadband",
+          "label": "Deadband",
+          "type": "boolean"
+        },
+        {
+          "id": "heating",
+          "label": "Heating",
+          "type": "boolean"
+        },
+        {
+          "id": "pressure_request",
+          "label": "Static Pressure Request",
+          "type": "number"
+        },
+        {
+          "id": "cooling_request",
+          "label": "Cooling Request",
+          "type": "number"
+        }
+      ],
+      "params": [
+        {
+          "id": "min_flow",
+          "label": "Minimum airflow (cfm)",
+          "kind": "number",
+          "default": 200,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "cfm",
+            "min": 0,
+            "max": 5000,
+            "step": 10
+          }
+        },
+        {
+          "id": "cool_max_flow",
+          "label": "Cooling max airflow (cfm)",
+          "kind": "number",
+          "default": 1000,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "cfm",
+            "min": 100,
+            "max": 20000,
+            "step": 10
+          }
+        },
+        {
+          "id": "heat_min_flow",
+          "label": "Heating min airflow (cfm)",
+          "kind": "number",
+          "default": 300,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "cfm",
+            "min": 0,
+            "max": 10000,
+            "step": 10
+          }
+        },
+        {
+          "id": "heat_max_flow",
+          "label": "Heating max airflow (cfm)",
+          "kind": "number",
+          "default": 600,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "cfm",
+            "min": 0,
+            "max": 10000,
+            "step": 10
+          }
+        },
+        {
+          "id": "dat_min",
+          "label": "DAT setpoint at no heat",
+          "kind": "number",
+          "default": 70,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 55,
+            "max": 90,
+            "step": 0.5
+          }
+        },
+        {
+          "id": "dat_max",
+          "label": "DAT setpoint maximum",
+          "kind": "number",
+          "default": 90,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 70,
+            "max": 105,
+            "step": 0.5
+          }
+        },
+        {
+          "id": "zone_kp",
+          "label": "Zone Kp (% per °F)",
+          "kind": "number",
+          "default": 25
+        },
+        {
+          "id": "zone_ki",
+          "label": "Zone Ki (per s)",
+          "kind": "number",
+          "default": 0.2
+        },
+        {
+          "id": "flow_kp",
+          "label": "Airflow Kp",
+          "kind": "number",
+          "default": 0.05
+        },
+        {
+          "id": "flow_ki",
+          "label": "Airflow Ki (per s)",
+          "kind": "number",
+          "default": 0.01
+        },
+        {
+          "id": "valve_kp",
+          "label": "Valve Kp",
+          "kind": "number",
+          "default": 3
+        },
+        {
+          "id": "valve_ki",
+          "label": "Valve Ki (per s)",
+          "kind": "number",
+          "default": 0.05
+        },
+        {
+          "id": "request_damper",
+          "label": "Pressure request above damper %",
+          "kind": "number",
+          "default": 95,
+          "ha": {
+            "mode": "read_only",
+            "unit": "%"
+          }
+        },
+        {
+          "id": "fallback_damper",
+          "label": "Damper % on airflow sensor fail",
+          "kind": "number",
+          "default": 30,
+          "ha": {
+            "mode": "read_only",
+            "unit": "%"
+          }
+        }
+      ],
+      "macro": {
+        "blocks": [
+          {
+            "id": "zero",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": 0,
+              "unit": ""
+            }
+          },
+          {
+            "id": "one",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": 1,
+              "unit": ""
+            }
+          },
+          {
+            "id": "zok",
+            "type": "range_check",
+            "params": {
+              "low": 30,
+              "high": 120
+            }
+          },
+          {
+            "id": "aok",
+            "type": "range_check",
+            "params": {
+              "low": -50,
+              "high": 50000
+            }
+          },
+          {
+            "id": "dok",
+            "type": "range_check",
+            "params": {
+              "low": 30,
+              "high": 160
+            }
+          },
+          {
+            "id": "run",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "cerr",
+            "type": "subtract",
+            "params": {}
+          },
+          {
+            "id": "herr",
+            "type": "subtract",
+            "params": {}
+          },
+          {
+            "id": "ccall",
+            "type": "hysteresis",
+            "params": {
+              "on_above": 0.1,
+              "off_below": -1
+            }
+          },
+          {
+            "id": "hcall",
+            "type": "hysteresis",
+            "params": {
+              "on_above": 0.1,
+              "off_below": -1
+            }
+          },
+          {
+            "id": "cooling",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "ncool",
+            "type": "not",
+            "params": {}
+          },
+          {
+            "id": "heating",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "cpi",
+            "type": "pi",
+            "params": {
+              "kp": "$zone_kp",
+              "ki": "$zone_ki",
+              "out_min": 0,
+              "out_max": 100,
+              "action": "direct"
+            }
+          },
+          {
+            "id": "hpi",
+            "type": "pi",
+            "params": {
+              "kp": "$zone_kp",
+              "ki": "$zone_ki",
+              "out_min": 0,
+              "out_max": 100,
+              "action": "reverse"
+            }
+          },
+          {
+            "id": "nc2",
+            "type": "not",
+            "params": {}
+          },
+          {
+            "id": "nh2",
+            "type": "not",
+            "params": {}
+          },
+          {
+            "id": "dead",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "coolflow",
+            "type": "scale",
+            "params": {
+              "in_low": 0,
+              "in_high": 100,
+              "out_low": "$min_flow",
+              "out_high": "$cool_max_flow",
+              "clamp": "yes"
+            }
+          },
+          {
+            "id": "heatdat",
+            "type": "scale",
+            "params": {
+              "in_low": 0,
+              "in_high": 50,
+              "out_low": "$dat_min",
+              "out_high": "$dat_max",
+              "clamp": "yes"
+            }
+          },
+          {
+            "id": "heatflow",
+            "type": "scale",
+            "params": {
+              "in_low": 50,
+              "in_high": 100,
+              "out_low": "$heat_min_flow",
+              "out_high": "$heat_max_flow",
+              "clamp": "yes"
+            }
+          },
+          {
+            "id": "minflow",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$min_flow",
+              "unit": ""
+            }
+          },
+          {
+            "id": "flow_h",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "flow_c",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "flow_sp",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "datmin",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$dat_min",
+              "unit": ""
+            }
+          },
+          {
+            "id": "dat_sp",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "den",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "dpi",
+            "type": "pi",
+            "params": {
+              "kp": "$flow_kp",
+              "ki": "$flow_ki",
+              "out_min": 0,
+              "out_max": 100,
+              "action": "reverse"
+            }
+          },
+          {
+            "id": "fallback",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$fallback_damper",
+              "unit": ""
+            }
+          },
+          {
+            "id": "damper_v",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "damper",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "hv",
+            "type": "heating_valve",
+            "params": {
+              "kp": "$valve_kp",
+              "ki": "$valve_ki",
+              "min": 0,
+              "max": 100
+            }
+          },
+          {
+            "id": "hv_en",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "reqd",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$request_damper",
+              "unit": ""
+            }
+          },
+          {
+            "id": "dfull",
+            "type": "compare",
+            "params": {
+              "op": ">="
+            }
+          },
+          {
+            "id": "pr",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "preq",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "full_cool",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": 95,
+              "unit": ""
+            }
+          },
+          {
+            "id": "cfull",
+            "type": "compare",
+            "params": {
+              "op": ">="
+            }
+          },
+          {
+            "id": "cr",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "creq",
+            "type": "select",
+            "params": {}
+          }
+        ],
+        "wires": [
+          [
+            "zok.ok",
+            "run.b"
+          ],
+          [
+            "cerr.out",
+            "ccall.in"
+          ],
+          [
+            "herr.out",
+            "hcall.in"
+          ],
+          [
+            "run.out",
+            "cooling.a"
+          ],
+          [
+            "ccall.out",
+            "cooling.b"
+          ],
+          [
+            "cooling.out",
+            "ncool.in"
+          ],
+          [
+            "run.out",
+            "heating.a"
+          ],
+          [
+            "hcall.out",
+            "heating.b"
+          ],
+          [
+            "ncool.out",
+            "heating.c"
+          ],
+          [
+            "cooling.out",
+            "cpi.en"
+          ],
+          [
+            "heating.out",
+            "hpi.en"
+          ],
+          [
+            "cooling.out",
+            "nc2.in"
+          ],
+          [
+            "heating.out",
+            "nh2.in"
+          ],
+          [
+            "nc2.out",
+            "dead.b"
+          ],
+          [
+            "nh2.out",
+            "dead.c"
+          ],
+          [
+            "cpi.out",
+            "coolflow.in"
+          ],
+          [
+            "hpi.out",
+            "heatdat.in"
+          ],
+          [
+            "hpi.out",
+            "heatflow.in"
+          ],
+          [
+            "heating.out",
+            "flow_h.s"
+          ],
+          [
+            "heatflow.out",
+            "flow_h.a"
+          ],
+          [
+            "minflow.value",
+            "flow_h.b"
+          ],
+          [
+            "cooling.out",
+            "flow_c.s"
+          ],
+          [
+            "coolflow.out",
+            "flow_c.a"
+          ],
+          [
+            "flow_h.out",
+            "flow_c.b"
+          ],
+          [
+            "flow_c.out",
+            "flow_sp.a"
+          ],
+          [
+            "zero.value",
+            "flow_sp.b"
+          ],
+          [
+            "heating.out",
+            "dat_sp.s"
+          ],
+          [
+            "heatdat.out",
+            "dat_sp.a"
+          ],
+          [
+            "datmin.value",
+            "dat_sp.b"
+          ],
+          [
+            "aok.ok",
+            "den.b"
+          ],
+          [
+            "flow_sp.out",
+            "dpi.sp"
+          ],
+          [
+            "den.out",
+            "dpi.en"
+          ],
+          [
+            "aok.ok",
+            "damper_v.s"
+          ],
+          [
+            "dpi.out",
+            "damper_v.a"
+          ],
+          [
+            "fallback.value",
+            "damper_v.b"
+          ],
+          [
+            "damper_v.out",
+            "damper.a"
+          ],
+          [
+            "zero.value",
+            "damper.b"
+          ],
+          [
+            "dat_sp.out",
+            "hv.setpoint"
+          ],
+          [
+            "heating.out",
+            "hv_en.a"
+          ],
+          [
+            "dok.ok",
+            "hv_en.b"
+          ],
+          [
+            "hv_en.out",
+            "hv.enable"
+          ],
+          [
+            "damper.out",
+            "dfull.a"
+          ],
+          [
+            "reqd.value",
+            "dfull.b"
+          ],
+          [
+            "dfull.out",
+            "pr.b"
+          ],
+          [
+            "pr.out",
+            "preq.s"
+          ],
+          [
+            "one.value",
+            "preq.a"
+          ],
+          [
+            "zero.value",
+            "preq.b"
+          ],
+          [
+            "cpi.out",
+            "cfull.a"
+          ],
+          [
+            "full_cool.value",
+            "cfull.b"
+          ],
+          [
+            "cooling.out",
+            "cr.a"
+          ],
+          [
+            "cfull.out",
+            "cr.b"
+          ],
+          [
+            "cr.out",
+            "creq.s"
+          ],
+          [
+            "one.value",
+            "creq.a"
+          ],
+          [
+            "zero.value",
+            "creq.b"
+          ]
+        ],
+        "inputs": {
+          "zone_temp": [
+            "zok.in",
+            "cerr.a",
+            "herr.b",
+            "cpi.pv",
+            "hpi.pv"
+          ],
+          "airflow": [
+            "aok.in",
+            "dpi.pv"
+          ],
+          "dat": [
+            "dok.in",
+            "hv.temp"
+          ],
+          "enable": [
+            "run.a",
+            "dead.a",
+            "flow_sp.s",
+            "den.a",
+            "damper.s",
+            "pr.a"
+          ],
+          "cool_sp": [
+            "cerr.b",
+            "cpi.sp"
+          ],
+          "heat_sp": [
+            "herr.a",
+            "hpi.sp"
+          ]
+        },
+        "defaults": {
+          "enable": true
+        },
+        "outputs": {
+          "damper": "damper.out",
+          "reheat_valve": "hv.valve",
+          "airflow_sp": "flow_sp.out",
+          "dat_sp": "dat_sp.out",
+          "cooling": "cooling.out",
+          "deadband": "dead.out",
+          "heating": "heating.out",
+          "pressure_request": "preq.out",
+          "cooling_request": "creq.out"
+        }
+      }
+    },
+    "duct_static_reset": {
+      "label": "Duct Static Pressure Reset",
+      "category": "HVAC",
+      "description": "Duct static pressure setpoint (in. w.c.) reset by VAV box requests. Every interval: with no effective requests (requests minus the ignored ones) the setpoint moves by Trim; otherwise by Respond per request, at most Max response. Disabled: Start value. A negative request value (lost signal) holds the setpoint.",
+      "inputs": [
+        {
+          "id": "requests",
+          "label": "Requests",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "fan_on",
+          "label": "Fan Proven",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "setpoint",
+          "label": "Active Setpoint",
+          "type": "number"
+        },
+        {
+          "id": "requests",
+          "label": "Effective Requests",
+          "type": "number"
+        }
+      ],
+      "params": [
+        {
+          "id": "start",
+          "label": "Start value",
+          "kind": "number",
+          "default": 1.0,
+          "ha": {
+            "mode": "read_only",
+            "unit": "inWC"
+          }
+        },
+        {
+          "id": "min",
+          "label": "Minimum",
+          "kind": "number",
+          "default": 0.5,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "inWC",
+            "min": 0.1,
+            "max": 4.0,
+            "step": 0.05
+          }
+        },
+        {
+          "id": "max",
+          "label": "Maximum",
+          "kind": "number",
+          "default": 1.5,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "inWC",
+            "min": 0.1,
+            "max": 4.0,
+            "step": 0.05
+          }
+        },
+        {
+          "id": "interval_s",
+          "label": "Adjust interval (s)",
+          "kind": "number",
+          "default": 120,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
+        },
+        {
+          "id": "trim",
+          "label": "Trim step (no requests)",
+          "kind": "number",
+          "default": -0.05,
+          "ha": {
+            "mode": "read_only",
+            "unit": "inWC"
+          }
+        },
+        {
+          "id": "respond",
+          "label": "Respond step per request",
+          "kind": "number",
+          "default": 0.06,
+          "ha": {
+            "mode": "read_only",
+            "unit": "inWC"
+          }
+        },
+        {
+          "id": "max_respond",
+          "label": "Max response per interval",
+          "kind": "number",
+          "default": 0.15,
+          "ha": {
+            "mode": "read_only",
+            "unit": "inWC"
+          }
+        },
+        {
+          "id": "ignore",
+          "label": "Ignored requests",
+          "kind": "number",
+          "default": 2,
+          "ha": {
+            "mode": "read_only",
+            "unit": ""
+          }
+        }
+      ],
+      "macro": {
+        "blocks": [
+          {
+            "id": "zero",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": 0,
+              "unit": ""
+            }
+          },
+          {
+            "id": "ig",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$ignore",
+              "unit": ""
+            }
+          },
+          {
+            "id": "net",
+            "type": "subtract",
+            "params": {}
+          },
+          {
+            "id": "eff",
+            "type": "maximum",
+            "params": {}
+          },
+          {
+            "id": "lost",
+            "type": "compare",
+            "params": {
+              "op": "<"
+            }
+          },
+          {
+            "id": "minus",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": -1,
+              "unit": ""
+            }
+          },
+          {
+            "id": "act",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "tr",
+            "type": "trim_respond",
+            "params": {
+              "start": "$start",
+              "min": "$min",
+              "max": "$max",
+              "interval_s": "$interval_s",
+              "trim": "$trim",
+              "respond": "$respond",
+              "max_respond": "$max_respond"
+            }
+          }
+        ],
+        "wires": [
+          [
+            "ig.value",
+            "net.b"
+          ],
+          [
+            "net.out",
+            "eff.a"
+          ],
+          [
+            "zero.value",
+            "eff.b"
+          ],
+          [
+            "zero.value",
+            "lost.b"
+          ],
+          [
+            "lost.out",
+            "act.s"
+          ],
+          [
+            "minus.value",
+            "act.a"
+          ],
+          [
+            "eff.out",
+            "act.b"
+          ],
+          [
+            "act.out",
+            "tr.requests"
+          ]
+        ],
+        "inputs": {
+          "requests": [
+            "net.a",
+            "lost.a"
+          ],
+          "fan_on": [
+            "tr.enable"
+          ]
+        },
+        "defaults": {
+          "fan_on": true
+        },
+        "outputs": {
+          "setpoint": "tr.out",
+          "requests": "eff.out"
+        },
+        "ha_relations": [
+          [
+            "min",
+            "<",
+            "max"
+          ]
+        ]
+      }
+    },
+    "sat_reset": {
+      "label": "Supply Air Temp Reset",
+      "category": "HVAC",
+      "description": "AHU supply air temperature setpoint (°F) reset by zone cooling requests (more demand lowers it). Every interval: with no effective requests (requests minus the ignored ones) the setpoint moves by Trim; otherwise by Respond per request, at most Max response. Disabled: Start value. A negative request value (lost signal) holds the setpoint.",
+      "inputs": [
+        {
+          "id": "requests",
+          "label": "Requests",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "fan_on",
+          "label": "Fan Proven",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "setpoint",
+          "label": "Active Setpoint",
+          "type": "number"
+        },
+        {
+          "id": "requests",
+          "label": "Effective Requests",
+          "type": "number"
+        }
+      ],
+      "params": [
+        {
+          "id": "start",
+          "label": "Start value",
+          "kind": "number",
+          "default": 60,
+          "ha": {
+            "mode": "read_only",
+            "unit": "°F"
+          }
+        },
+        {
+          "id": "min",
+          "label": "Minimum",
+          "kind": "number",
+          "default": 55,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 50,
+            "max": 75,
+            "step": 0.5
+          }
+        },
+        {
+          "id": "max",
+          "label": "Maximum",
+          "kind": "number",
+          "default": 65,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "°F",
+            "min": 50,
+            "max": 75,
+            "step": 0.5
+          }
+        },
+        {
+          "id": "interval_s",
+          "label": "Adjust interval (s)",
+          "kind": "number",
+          "default": 120,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
+        },
+        {
+          "id": "trim",
+          "label": "Trim step (no requests)",
+          "kind": "number",
+          "default": 0.5,
+          "ha": {
+            "mode": "read_only",
+            "unit": "°F"
+          }
+        },
+        {
+          "id": "respond",
+          "label": "Respond step per request",
+          "kind": "number",
+          "default": -0.5,
+          "ha": {
+            "mode": "read_only",
+            "unit": "°F"
+          }
+        },
+        {
+          "id": "max_respond",
+          "label": "Max response per interval",
+          "kind": "number",
+          "default": 1.5,
+          "ha": {
+            "mode": "read_only",
+            "unit": "°F"
+          }
+        },
+        {
+          "id": "ignore",
+          "label": "Ignored requests",
+          "kind": "number",
+          "default": 2,
+          "ha": {
+            "mode": "read_only",
+            "unit": ""
+          }
+        }
+      ],
+      "macro": {
+        "blocks": [
+          {
+            "id": "zero",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": 0,
+              "unit": ""
+            }
+          },
+          {
+            "id": "ig",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$ignore",
+              "unit": ""
+            }
+          },
+          {
+            "id": "net",
+            "type": "subtract",
+            "params": {}
+          },
+          {
+            "id": "eff",
+            "type": "maximum",
+            "params": {}
+          },
+          {
+            "id": "lost",
+            "type": "compare",
+            "params": {
+              "op": "<"
+            }
+          },
+          {
+            "id": "minus",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": -1,
+              "unit": ""
+            }
+          },
+          {
+            "id": "act",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "tr",
+            "type": "trim_respond",
+            "params": {
+              "start": "$start",
+              "min": "$min",
+              "max": "$max",
+              "interval_s": "$interval_s",
+              "trim": "$trim",
+              "respond": "$respond",
+              "max_respond": "$max_respond"
+            }
+          }
+        ],
+        "wires": [
+          [
+            "ig.value",
+            "net.b"
+          ],
+          [
+            "net.out",
+            "eff.a"
+          ],
+          [
+            "zero.value",
+            "eff.b"
+          ],
+          [
+            "zero.value",
+            "lost.b"
+          ],
+          [
+            "lost.out",
+            "act.s"
+          ],
+          [
+            "minus.value",
+            "act.a"
+          ],
+          [
+            "eff.out",
+            "act.b"
+          ],
+          [
+            "act.out",
+            "tr.requests"
+          ]
+        ],
+        "inputs": {
+          "requests": [
+            "net.a",
+            "lost.a"
+          ],
+          "fan_on": [
+            "tr.enable"
+          ]
+        },
+        "defaults": {
+          "fan_on": true
+        },
+        "outputs": {
+          "setpoint": "tr.out",
+          "requests": "eff.out"
+        },
+        "ha_relations": [
+          [
+            "min",
+            "<",
+            "max"
+          ]
+        ]
+      }
+    },
+    "hydronic_dp_reset": {
+      "label": "Hydronic DP Reset",
+      "category": "HVAC",
+      "description": "Loop differential pressure setpoint (psi) reset by terminal valve requests (connect it to Pump DP Control). Every interval: with no effective requests (requests minus the ignored ones) the setpoint moves by Trim; otherwise by Respond per request, at most Max response. Disabled: Start value. A negative request value (lost signal) holds the setpoint.",
+      "inputs": [
+        {
+          "id": "requests",
+          "label": "Requests",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "pump_on",
+          "label": "Pump Proven",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "setpoint",
+          "label": "Active Setpoint",
+          "type": "number"
+        },
+        {
+          "id": "requests",
+          "label": "Effective Requests",
+          "type": "number"
+        }
+      ],
+      "params": [
+        {
+          "id": "start",
+          "label": "Start value",
+          "kind": "number",
+          "default": 12,
+          "ha": {
+            "mode": "read_only",
+            "unit": "psi"
+          }
+        },
+        {
+          "id": "min",
+          "label": "Minimum",
+          "kind": "number",
+          "default": 5,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "psi",
+            "min": 1,
+            "max": 60,
+            "step": 0.5
+          }
+        },
+        {
+          "id": "max",
+          "label": "Maximum",
+          "kind": "number",
+          "default": 20,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "psi",
+            "min": 1,
+            "max": 60,
+            "step": 0.5
+          }
+        },
+        {
+          "id": "interval_s",
+          "label": "Adjust interval (s)",
+          "kind": "number",
+          "default": 300,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
+        },
+        {
+          "id": "trim",
+          "label": "Trim step (no requests)",
+          "kind": "number",
+          "default": -0.5,
+          "ha": {
+            "mode": "read_only",
+            "unit": "psi"
+          }
+        },
+        {
+          "id": "respond",
+          "label": "Respond step per request",
+          "kind": "number",
+          "default": 0.75,
+          "ha": {
+            "mode": "read_only",
+            "unit": "psi"
+          }
+        },
+        {
+          "id": "max_respond",
+          "label": "Max response per interval",
+          "kind": "number",
+          "default": 1.5,
+          "ha": {
+            "mode": "read_only",
+            "unit": "psi"
+          }
+        },
+        {
+          "id": "ignore",
+          "label": "Ignored requests",
+          "kind": "number",
+          "default": 1,
+          "ha": {
+            "mode": "read_only",
+            "unit": ""
+          }
+        }
+      ],
+      "macro": {
+        "blocks": [
+          {
+            "id": "zero",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": 0,
+              "unit": ""
+            }
+          },
+          {
+            "id": "ig",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$ignore",
+              "unit": ""
+            }
+          },
+          {
+            "id": "net",
+            "type": "subtract",
+            "params": {}
+          },
+          {
+            "id": "eff",
+            "type": "maximum",
+            "params": {}
+          },
+          {
+            "id": "lost",
+            "type": "compare",
+            "params": {
+              "op": "<"
+            }
+          },
+          {
+            "id": "minus",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": -1,
+              "unit": ""
+            }
+          },
+          {
+            "id": "act",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "tr",
+            "type": "trim_respond",
+            "params": {
+              "start": "$start",
+              "min": "$min",
+              "max": "$max",
+              "interval_s": "$interval_s",
+              "trim": "$trim",
+              "respond": "$respond",
+              "max_respond": "$max_respond"
+            }
+          }
+        ],
+        "wires": [
+          [
+            "ig.value",
+            "net.b"
+          ],
+          [
+            "net.out",
+            "eff.a"
+          ],
+          [
+            "zero.value",
+            "eff.b"
+          ],
+          [
+            "zero.value",
+            "lost.b"
+          ],
+          [
+            "lost.out",
+            "act.s"
+          ],
+          [
+            "minus.value",
+            "act.a"
+          ],
+          [
+            "eff.out",
+            "act.b"
+          ],
+          [
+            "act.out",
+            "tr.requests"
+          ]
+        ],
+        "inputs": {
+          "requests": [
+            "net.a",
+            "lost.a"
+          ],
+          "pump_on": [
+            "tr.enable"
+          ]
+        },
+        "defaults": {
+          "pump_on": true
+        },
+        "outputs": {
+          "setpoint": "tr.out",
+          "requests": "eff.out"
+        },
+        "ha_relations": [
+          [
+            "min",
+            "<",
+            "max"
+          ]
+        ]
+      }
+    },
+    "pump_dp_control": {
+      "label": "Pump DP Control",
+      "category": "HVAC",
+      "description": "VFD speed to hold the active differential pressure setpoint. Speed is at minimum until the pump is proven; no proof within the delay latches Fail to Prove (stops) until disabled. DP sensor out of range: fallback speed. Disabled: 0 %.",
+      "inputs": [
+        {
+          "id": "dp",
+          "label": "Loop DP",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "dp_sp",
+          "label": "Active DP Setpoint",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "enable",
+          "label": "Enable",
+          "type": "boolean",
+          "required": true
+        },
+        {
+          "id": "proof",
+          "label": "Run Proof",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "speed",
+          "label": "Speed Command %",
+          "type": "number"
+        },
+        {
+          "id": "run_command",
+          "label": "Run Command",
+          "type": "boolean"
+        },
+        {
+          "id": "run_status",
+          "label": "Run Status",
+          "type": "boolean"
+        },
+        {
+          "id": "fail",
+          "label": "Fail to Prove",
+          "type": "boolean"
+        },
+        {
+          "id": "sensor_fail",
+          "label": "DP Sensor Fail",
+          "type": "boolean"
+        }
+      ],
+      "params": [
+        {
+          "id": "kp",
+          "label": "Kp",
+          "kind": "number",
+          "default": 4,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "",
+            "min": 0,
+            "max": 50,
+            "step": 0.1
+          }
+        },
+        {
+          "id": "ki",
+          "label": "Ki (per s)",
+          "kind": "number",
+          "default": 0.2,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "1/s",
+            "min": 0,
+            "max": 5,
+            "step": 0.01
+          }
+        },
+        {
+          "id": "min_speed",
+          "label": "Minimum speed %",
+          "kind": "number",
+          "default": 30,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "%",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "max_speed",
+          "label": "Maximum speed %",
+          "kind": "number",
+          "default": 100,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "%",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "fallback_speed",
+          "label": "Speed % on DP sensor fail",
+          "kind": "number",
+          "default": 50,
+          "ha": {
+            "mode": "read_only",
+            "unit": "%"
+          }
+        },
+        {
+          "id": "proof_delay",
+          "label": "Proof delay (s)",
+          "kind": "number",
+          "default": 45,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
+        },
+        {
+          "id": "dp_low",
+          "label": "DP valid from",
+          "kind": "number",
+          "default": -2,
+          "ha": {
+            "mode": "read_only",
+            "unit": "psi"
+          }
+        },
+        {
+          "id": "dp_high",
+          "label": "DP valid to",
+          "kind": "number",
+          "default": 100,
+          "ha": {
+            "mode": "read_only",
+            "unit": "psi"
+          }
+        }
+      ],
+      "macro": {
+        "blocks": [
+          {
+            "id": "zero",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": 0,
+              "unit": ""
+            }
+          },
+          {
+            "id": "fp",
+            "type": "fan_proof",
+            "params": {
+              "proof_delay": "$proof_delay"
+            }
+          },
+          {
+            "id": "proven",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "dok",
+            "type": "range_check",
+            "params": {
+              "low": "$dp_low",
+              "high": "$dp_high"
+            }
+          },
+          {
+            "id": "mn",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$min_speed",
+              "unit": ""
+            }
+          },
+          {
+            "id": "pen",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "pid",
+            "type": "pi",
+            "params": {
+              "kp": "$kp",
+              "ki": "$ki",
+              "out_min": "$min_speed",
+              "out_max": "$max_speed",
+              "action": "reverse"
+            }
+          },
+          {
+            "id": "fb",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$fallback_speed",
+              "unit": ""
+            }
+          },
+          {
+            "id": "s_ok",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "s_run",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "speed",
+            "type": "select",
+            "params": {}
+          },
+          {
+            "id": "sfail",
+            "type": "and",
+            "params": {}
+          }
+        ],
+        "wires": [
+          [
+            "fp.run",
+            "proven.a"
+          ],
+          [
+            "proven.out",
+            "pen.a"
+          ],
+          [
+            "dok.ok",
+            "pen.b"
+          ],
+          [
+            "pen.out",
+            "pid.en"
+          ],
+          [
+            "dok.ok",
+            "s_ok.s"
+          ],
+          [
+            "pid.out",
+            "s_ok.a"
+          ],
+          [
+            "fb.value",
+            "s_ok.b"
+          ],
+          [
+            "proven.out",
+            "s_run.s"
+          ],
+          [
+            "s_ok.out",
+            "s_run.a"
+          ],
+          [
+            "mn.value",
+            "s_run.b"
+          ],
+          [
+            "fp.run",
+            "speed.s"
+          ],
+          [
+            "s_run.out",
+            "speed.a"
+          ],
+          [
+            "zero.value",
+            "speed.b"
+          ],
+          [
+            "fp.run",
+            "sfail.a"
+          ],
+          [
+            "dok.out",
+            "sfail.b"
+          ]
+        ],
+        "inputs": {
+          "enable": [
+            "fp.command"
+          ],
+          "proof": [
+            "fp.status",
+            "proven.b"
+          ],
+          "dp": [
+            "dok.in",
+            "pid.pv"
+          ],
+          "dp_sp": [
+            "pid.sp"
+          ]
+        },
+        "defaults": {
+          "proof": true
+        },
+        "outputs": {
+          "speed": "speed.out",
+          "run_command": "fp.run",
+          "run_status": "proven.out",
+          "fail": "fp.fail",
+          "sensor_fail": "sfail.out"
+        },
+        "ha_relations": [
+          [
+            "min_speed",
+            "<",
+            "max_speed"
+          ]
+        ]
+      }
+    },
+    "filter_dp_alarm": {
+      "label": "Filter DP Alarm",
+      "category": "HVAC",
+      "description": "Alarm when the filter differential pressure stays above the limit for the delay while the supply fan is proven. Fan stopped: no alarm and the timer restarts. DP reading out of range while the fan runs: Sensor Fail (and no filter alarm).",
+      "inputs": [
+        {
+          "id": "dp",
+          "label": "Filter DP (in. w.c.)",
+          "type": "number",
+          "required": true
+        },
+        {
+          "id": "fan_on",
+          "label": "Fan Proven",
+          "type": "boolean",
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "alarm",
+          "label": "Filter Alarm",
+          "type": "boolean"
+        },
+        {
+          "id": "sensor_fail",
+          "label": "DP Sensor Fail",
+          "type": "boolean"
+        }
+      ],
+      "params": [
+        {
+          "id": "limit",
+          "label": "Alarm above (in. w.c.)",
+          "kind": "number",
+          "default": 1.0,
+          "ha": {
+            "mode": "adjustable",
+            "unit": "inWC",
+            "min": 0.1,
+            "max": 5,
+            "step": 0.05
+          }
+        },
+        {
+          "id": "delay_s",
+          "label": "Alarm delay (s)",
+          "kind": "number",
+          "default": 300,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
+        },
+        {
+          "id": "dp_low",
+          "label": "DP valid from",
+          "kind": "number",
+          "default": -0.1,
+          "ha": {
+            "mode": "read_only",
+            "unit": "inWC"
+          }
+        },
+        {
+          "id": "dp_high",
+          "label": "DP valid to",
+          "kind": "number",
+          "default": 6,
+          "ha": {
+            "mode": "read_only",
+            "unit": "inWC"
+          }
+        },
+        {
+          "id": "sensor_delay_s",
+          "label": "Sensor fail delay (s)",
+          "kind": "number",
+          "default": 30,
+          "ha": {
+            "mode": "read_only",
+            "unit": "s"
+          }
+        }
+      ],
+      "macro": {
+        "blocks": [
+          {
+            "id": "dok",
+            "type": "range_check",
+            "params": {
+              "low": "$dp_low",
+              "high": "$dp_high"
+            }
+          },
+          {
+            "id": "lim",
+            "type": "constant",
+            "params": {
+              "value_type": "number",
+              "value": "$limit",
+              "unit": ""
+            }
+          },
+          {
+            "id": "high",
+            "type": "compare",
+            "params": {
+              "op": ">"
+            }
+          },
+          {
+            "id": "cond",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "delay",
+            "type": "on_delay",
+            "params": {
+              "delay_s": "$delay_s"
+            }
+          },
+          {
+            "id": "scond",
+            "type": "and",
+            "params": {}
+          },
+          {
+            "id": "sdelay",
+            "type": "on_delay",
+            "params": {
+              "delay_s": "$sensor_delay_s"
+            }
+          }
+        ],
+        "wires": [
+          [
+            "lim.value",
+            "high.b"
+          ],
+          [
+            "dok.ok",
+            "cond.b"
+          ],
+          [
+            "high.out",
+            "cond.c"
+          ],
+          [
+            "cond.out",
+            "delay.in"
+          ],
+          [
+            "dok.out",
+            "scond.b"
+          ],
+          [
+            "scond.out",
+            "sdelay.in"
+          ]
+        ],
+        "inputs": {
+          "dp": [
+            "dok.in",
+            "high.a"
+          ],
+          "fan_on": [
+            "cond.a",
+            "scond.a"
+          ]
+        },
+        "defaults": {},
+        "outputs": {
+          "alarm": "delay.out",
+          "sensor_fail": "sdelay.out"
+        }
+      }
     }
   },
   "t3_models": {

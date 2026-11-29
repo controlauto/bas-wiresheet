@@ -24,7 +24,7 @@ POINT_LIMITS = {"IN": 64, "OUT": 64, "VAR": 128}
 COMPARE_OPS = {">": ">", ">=": ">=", "<": "<", "<=": "<=", "==": "=", "!=": "<>"}
 LOCAL_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,19}$")
 T3000_BLOCKS = {"t3_read", "t3_write", "edge", "counter", "alarm", "cb_local_read", "cb_local_write", "modbus_read", "modbus_write", "constant", "compare", "and", "or", "not", "on_delay", "off_delay", "status_display", "xor", "latch", "range_check",
-                "add", "subtract", "multiply", "divide", "minimum", "maximum", "absolute", "limit", "scale", "hysteresis", "select", "pi"}
+                "add", "subtract", "multiply", "divide", "minimum", "maximum", "absolute", "limit", "scale", "hysteresis", "select", "pi", "trim_respond", "toggle"}
 # Modbus RTU points of any device on the controller's RS-485 port in Modbus Master mode. Control Basic remote point
 # syntax <panel>.<slave id>.<type><register> (T3000 CM5 point type names; compiled and listed back by T3000's own code).
 MODBUS_TYPES = {
@@ -144,6 +144,8 @@ class _Gen:
         for w in sheet.get("wires", []):
             self.readers.setdefault((w["from"]["block"], w["from"]["port"]), set()).add(w["to"]["block"])
         self.done: set[str] = set()
+        # sheets with HVAC application blocks: a result read by several blocks is worked out once (code size limit)
+        self.compact = False
         self.holder: dict[str, str] = {}
 
     def err(self, code: str, message: str, block: str | None = None, param: str | None = None) -> None:
@@ -247,8 +249,25 @@ class _Gen:
             return self.memo[key]
         key = (bid, port if self.blocks[bid].get("type") == "range_check" else port)
         if key not in self.memo:
-            self.memo[key] = self.build(self.blocks[bid])
+            value = self.build(self.blocks[bid])
+            if self.compact and len(self.readers.get((bid, port), ())) > 1 and (" AND " in value or " OR " in value or len(value) > 22):
+                value = self.share(bid, port, value)
+            self.memo[key] = value
         return self.memo[key]
+
+    def is_flag(self, w: str) -> bool:
+        if w not in self.work_used and w not in self.work_locals_used:
+            return False
+        values = [m.group(1) for line in self.lines for m in re.finditer(rf"(?<![A-Z0-9_.]){w} = (.*?)(?= ELSE |$)", line)]
+        return bool(values) and all(v in ("0", "1") for v in values)
+
+    def share(self, bid: str, port: str, value: str) -> str:
+        w = self.take_work(bid)
+        if self._is_bool(bid, port):
+            self.emit(f"IF {value} THEN {w} = 1 ELSE {w} = 0")
+            return f"( {w} > 0 )"
+        self.emit(f"{w} = {value}")
+        return w
 
     def build(self, b: dict) -> str:
         t, bid, p = b["type"], b["id"], b.get("params") or {}
@@ -402,6 +421,38 @@ class _Gen:
                 self.emit(f"IF {self.input(bid, 'reset')} THEN {wn} = 0")
             self.state_map[bid] = {"kind": "var_num", "var": wn}
             return wn
+        if t == "toggle":
+            x = self.atom(bid, self.input(bid, "in"))
+            wq, wp = self.take_work(bid), self.take_work(bid)
+            self.emit(f"IF ( {wp} = 1 ) AND {x} THEN {wq} = 1 - {wq}")
+            self.emit(f"IF {x} THEN {wp} = 2 ELSE {wp} = 1")
+            self.state_map[bid] = {"kind": "var_bool", "var": wq}
+            return f"( {wq} > 0 )"
+        if t == "trim_respond":
+            defs = {"start": 1, "min": 0.5, "max": 1.5, "interval_s": 120, "trim": -0.05, "respond": 0.06, "max_respond": 0.15}
+            p2 = {**defs, **{k: v for k, v in p.items() if v not in (None, "")}}
+            v = {k: self.number(bid, p2, k) for k in defs}
+            req = self.simple(bid, self.input(bid, "requests"))
+            enable = self.input(bid, "enable") if (bid, "enable") in self.incoming else None
+            if None in v.values():
+                return "0"
+            mx = v["max_respond"] if v["max_respond"].startswith("VAR") else format_number(abs(float(v["max_respond"])))
+            neg = f"( 0 - {mx} )" if mx.startswith("VAR") else format_number(-float(mx))
+            sp, count, step = self.take_work(bid), self.take_work(bid), self.take_work(bid)
+            self.state_map[bid] = {"kind": "var_num", "var": sp}
+            self.emit(f"IF {sp} < {v['min']} THEN {sp} = {v['start']}")      # first scan (VAR = 0) or out of range
+            self.emit(f"IF {sp} > {v['max']} THEN {sp} = {v['start']}")
+            self.emit(f"IF INTERVAL( 00:00:01 ) THEN {count} = {count} + 1")
+            if enable is not None:
+                off = self.atom(bid, enable)
+                self.emit(f"IF NOT {off} THEN {sp} = {v['start']}")
+                self.emit(f"IF NOT {off} THEN {count} = 0")
+            self.emit(f"{step} = {v['trim']}")
+            self.emit(f"IF {req} > 0 THEN {step} = MAX( {neg} , MIN( {mx} , {req} * {v['respond']} ) )")
+            self.emit(f"IF {req} < 0 THEN {step} = 0")
+            self.emit(f"IF {count} >= {v['interval_s']} THEN {sp} = MAX( {v['min']} , MIN( {v['max']} , {sp} + {step} ) )")
+            self.emit(f"IF {count} >= {v['interval_s']} THEN {count} = 0")
+            return sp
         built = self.build_math(t, bid, p)
         if built is not None:
             return built
@@ -450,7 +501,13 @@ class _Gen:
                 in_span, out_span = f"( {vals[1]} - {vals[0]} )", f"( {vals[3]} - {vals[2]} )"
                 lo_c, hi_c = f"MIN( {vals[2]} , {vals[3]} )", f"MAX( {vals[2]} , {vals[3]} )"
             w = self.take_work(bid)
-            self.emit(f"{w} = {x} - {vals[0]}")
+            if self.compact and all(not v.startswith("VAR") for v in vals) and float(out_span) >= 0 and float(in_span) > 0:
+                # one line: multiply and divide bind before + in Control Basic, so no grouping is lost
+                base = x if vals[0] == "0" else f"( {x} - {vals[0]} )"
+                expr = f"{base} * {out_span} / {in_span}" + ("" if vals[2] == "0" else f" + {vals[2]}")
+                self.emit(f"{w} = MAX( {lo_c} , MIN( {hi_c} , {expr} ) )" if p.get("clamp", "yes") != "no" else f"{w} = {expr}")
+                return w
+            self.emit(f"{w} = {x}" if self.compact and vals[0] == "0" else f"{w} = {x} - {vals[0]}")
             self.emit(f"{w} = {w} * {out_span}")
             self.emit(f"{w} = {w} / {in_span}")
             self.emit(f"{w} = {w} + {vals[2]}")
@@ -498,6 +555,8 @@ class _Gen:
                         self.err("t3_write_denied", f"{name} is not writable: {reason}", bid)
                         return "0"
                 return self.build_inplace_select(blk, name)
+        if t == "select" and self.compact and self.input(bid, "s") in ("1", "0"):
+            return self.input(bid, "a" if self.input(bid, "s") == "1" else "b")
         if t == "select":
             s, a, b = self.input(bid, "s"), self.simple(bid, self.input(bid, "a")), self.simple(bid, self.input(bid, "b"))
             w = self.take_work(bid)
@@ -817,7 +876,12 @@ class _Gen:
             if source == name:
                 return  # already assigned in place
             self.done.add(b["id"])
-            if (b.get("params") or {}).get("value_type") == "boolean":
+            flag = re.fullmatch(r"\( ([A-Z]+\d+) > 0 \)", source) if self.compact else None
+            if flag and not self.is_flag(flag.group(1)):
+                flag = None  # only a work variable that every line sets to 0 or 1 can be copied as the value
+            if (b.get("params") or {}).get("value_type") == "boolean" and flag:
+                self.assign(name, f"{name} = {flag.group(1)}")
+            elif (b.get("params") or {}).get("value_type") == "boolean":
                 self.assign(name, f"IF {source} THEN {name} = 1 ELSE {name} = 0")
             else:
                 self.assign(name, f"{name} = {source}")
@@ -838,6 +902,44 @@ def _rem_text(text: str) -> str:
     body = re.sub(r"^REM\b\s*", "", str(text).strip(), flags=re.I)
     body = "".join(ch for ch in body.upper() if 32 <= ord(ch) < 127)[:200]
     return f"REM {body}".rstrip()
+
+
+def _write_through(lines: list[str], work: set[str], state_map: dict) -> tuple[list[str], set[str]]:
+    """A work variable whose only use outside its own assignment lines is one final copy to a point is replaced by that
+    point (no copy line, one variable less). Not for timers or state shown in Live Monitoring, and only when the first
+    line that mentions it assigns it without reading it."""
+    lines = list(lines)
+    kept = {str(v) for m in state_map.values() for v in m.values()}
+    word = lambda n: re.compile(rf"(?<![A-Z0-9_.]){re.escape(n)}(?![A-Z0-9_])")  # noqa: E731
+    copy_num = re.compile(r"^((?:VAR|OUT)\d+) = ([A-Z]+\d+)$")
+    copy_bool = re.compile(r"^IF \( ([A-Z]+\d+) > 0 \) THEN ((?:VAR|OUT)\d+) = 1 ELSE \2 = 0$")
+    i = 0
+    while i < len(lines):
+        m, b = copy_num.match(lines[i]), copy_bool.match(lines[i])
+        if not (m or b):
+            i += 1
+            continue
+        point, w = (m.group(1), m.group(2)) if m else (b.group(2), b.group(1))
+        rw, rp = word(w), word(point)
+        uses = [j for j, line in enumerate(lines) if rw.search(line)]
+        defs = uses[:-1]
+        ok = (w in work and w not in kept and uses[-1] == i and defs and not any(f"TIME-ON( {w} )" in lines[j] or f"TIME-OFF( {w} )" in lines[j] for j in uses)
+              and not any(rp.search(line) for j, line in enumerate(lines) if j != i))
+        if ok:
+            first = lines[defs[0]]
+            plain = re.match(rf"^{w} = (.*)$", first)
+            both = re.match(rf"^IF (.*) THEN {w} = (\S+) ELSE {w} = (\S+)$", first)
+            ok = bool((plain and not rw.search(plain.group(1))) or (both and not any(rw.search(g) for g in both.groups())))
+        if ok and b:  # a boolean must be exactly 0 / 1 in the point: every assignment of w sets 0 or 1
+            ok = all(re.search(rf"{w} = [01](?: ELSE {w} = [01])?$", lines[j]) for j in defs)
+        if not ok:
+            i += 1
+            continue
+        for j in defs:
+            lines[j] = rw.sub(point, lines[j])
+        del lines[i]
+    used = {w for w in work if any(word(w).search(line) for line in lines)}
+    return lines, used
 
 
 def _skip_runs(lines: list[str], min_run: int = 3) -> list[str]:
@@ -877,6 +979,7 @@ def generate(sheet: dict, guard: Guard, rems: bool = True) -> dict[str, Any]:
     sheet, origin, pin_issues = panels.expand(sheet)  # controller faceplates -> T3000 Read / Write blocks
     pin_issues = macro_issues + pin_issues
     gen = _Gen(sheet, guard)
+    gen.compact = bool(morigin)
     gen.rems = sorted(((sheet.get("t3000") or {}).get("rems") or []) if rems else [], key=lambda r: tuple(r.get("seq") or (0, 0)))
     gen.issues.extend(pin_issues)
     if (sheet.get("t3000") or {}).get("imported"):
@@ -888,6 +991,9 @@ def generate(sheet: dict, guard: Guard, rems: bool = True) -> dict[str, Any]:
     errors = [i for i in gen.issues if i["severity"] == "error"]
     source = ""
     if not errors:
+        if gen.compact:
+            gen.lines, used = _write_through(gen.lines, set(gen.work_used) | set(gen.work_locals_used), gen.state_map)
+            gen.work_used = [w for w in gen.work_used if w in used]
         lines = _skip_runs(gen.lines) if gen.inplace else gen.lines
         numbered = [f"{(n + 1) * 10} {re.sub(r'GOTO @(\d+)', lambda m: f'GOTO {(int(m.group(1)) + 1) * 10}', line)}" for n, line in enumerate(lines)]
         numbered.append(f"{(len(lines) + 1) * 10} END")
