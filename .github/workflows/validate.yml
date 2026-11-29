@@ -27,7 +27,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: cd frontend && npm install && npm run build
-      - run: git diff --exit-code custom_components/bas_wiresheet/frontend/bas-wiresheet-panel.js || echo "::warning::Committed panel bundle differs from a fresh build"
+      - run: cd frontend && npm ci && npm run build
+      # the committed panel must be what the pinned dependencies build
+      - run: git diff --exit-code custom_components/bas_wiresheet/frontend/bas-wiresheet-panel.js
       - run: node --test tests/*.test.js tests/*.test.mjs
-      - run: pip install pytest && pytest -q tests/test_runtime_parity.py tests/test_hvac_package.py
+      - run: pip install pytest "homeassistant==2026.2.3"
+      - run: pytest -q -p no:cacheprovider tests

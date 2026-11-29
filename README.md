@@ -138,7 +138,7 @@ bas_wiresheet:
   editors: []
   t3000:
     full_access_all_devices: false  # true: every TEMCO controller, all programs and points (see Access and safety)
-    unlock_protected_points: false  # true: safety-pattern points and locked equipment may be changed too
+    unlock_protected_points: false  # obsolete: unlocks nothing (see Access and safety)
     program_watch: true
     program_watch_time: "02:30:00"
     alarm_poll_s: 60                # controller alarm table poll interval, 0 = off
@@ -161,18 +161,32 @@ bas_wiresheet:
 
 ## Access and safety
 
-**No restrictions** (option *No restrictions on the controllers*, YAML `t3000: unrestricted: true`) turns off every limit
-of this integration on TEMCO controllers, current and future: no typed confirmations, every point and output writable,
-program edits not checked against write rules. Controller identity checks, read-back verification, automatic backups
-and restore on failure stay, as does the refusal to edit a program whose own T3000 listing changes its logic.
+Typed confirmations for destructive actions are checked by the server under every setting. Safety points (interlock,
+freeze, frost, safety, lockout, high/low limit, low water, emergency stop, fire, smoke), `locked_equipment` (for example
+Commissioning Pending) and a device's `locked:` list stay locked under every setting. Points are judged by their labels
+in Home Assistant and on the controller itself, and a program that writes a locked point is not stopped, removed or
+replaced by one that no longer writes it.
 
+| Setting | What it widens | What it never skips |
+|---|---|---|
+| restricted (default) | Program read where enabled; writes only to listed program slots; point writes only to sandbox points on virtual ports | - |
+| `access: full` / `full_access_all_devices` | All program slots and points of the device(s), physical outputs included; point configuration, schedules, PID, ports, alarms, restore | Locks, confirmations |
+| `unrestricted` ("Broad access") | As full access on every TEMCO controller, also without `allow_point_writes`; program edits whose T3000 listing changes logic are warned, not refused | Locks, confirmations, slot identity checks, read-back, backups, restore on failure |
+| `unlock_protected_points` | **Nothing since 0.11.0** (accepted so that existing configurations load; a warning is logged) | - |
 
-- **Restricted** (default): program read where enabled, writes only to listed program slots, point writes only to
-  sandbox points on virtual ports.
-- **Full** (`access: full` or `full_access_all_devices`): all program slots and every point, physical outputs included.
-- Safety points (interlock, freeze, lockout, high/low limit, emergency stop, fire, smoke) and `locked_equipment` stay
-  locked unless `unlock_protected_points: true`. A device's `locked:` list always applies.
-- Points that a Home Assistant automation also writes are overwritten by it at its next cycle.
+The panel shows a banner while broad access is on. Points that a Home Assistant automation also writes are overwritten by
+it at its next cycle. These rules govern BAS Wire Sheet; they do not restrict Home Assistant services or other BACnet
+clients.
+
+**Program transfers** (send, load, code update, restore) are recorded in stages: what was written and verified by reading
+back, then whether the program started. A start failure keeps the previous program in the backups. When a result cannot be
+verified the slot is shown as *not verified*: read the controller and use Reconcile. Restores report `ok`, `partial`,
+`failed` or `uncertain` per item. Node-RED deployments are "deployed" only when the whole tab reads back as sent.
+
+## MCP (Claude and other clients)
+
+Optional, off by default: [docs/mcp.md](docs/mcp.md) (setup, approval of writes, examples) and
+[docs/mcp-parity.md](docs/mcp-parity.md).
 
 ## MS/TP
 
@@ -181,7 +195,7 @@ List the router per network under `mstp_routers`, or give the device `address: r
 
 ## Building from source
 
-- Panel: `cd frontend && npm install && npm run build` (writes `custom_components/bas_wiresheet/frontend/bas-wiresheet-panel.js`).
+- Panel: `cd frontend && npm ci && npm run build` (pinned versions; the committed bundle must match a fresh build) (writes `custom_components/bas_wiresheet/frontend/bas-wiresheet-panel.js`).
 - Compiler: `bin/t3000c` and `bin/t3000vm` are built from TEMCO's T3000 source (MIT) for Linux x86-64 (musl, static).
 
 ## Tests

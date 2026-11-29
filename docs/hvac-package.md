@@ -44,7 +44,20 @@ controller, linked by shared variables (AHU: VAR20 freeze trip, VAR23 fan proven
 VAR31 *Fan and Resets* heartbeat; pumps: VAR1 enable, VAR5 run proof, VAR11 *Pump Sequence* heartbeat). **Load and run
 both.** The dialog requires a different slot (1-16) for each program, checks that no mapped variable is a work variable,
 and that each heartbeat variable is used for nothing else. If one program is stopped, the variables it writes keep their
-last value; each program supervises the other for that reason.
+last value. Who supervises whom:
+
+| Template | Supervising program | Supervised program |
+|---|---|---|
+| AHU | *Fan and Resets* | *Temperatures* |
+| AHU | *Temperatures* | *Fan and Resets* |
+| Duplex pumps | *Pump DP Control* | *Pump Sequence* |
+
+In the duplex pump template **only *Pump DP Control* supervises**: *Pump Sequence* does not watch *Pump DP Control*. If
+*Pump DP Control* stops, the pumps keep running under *Pump Sequence* and the VFD speed holds its last value. Adding
+that reverse supervision is a change of sequence that needs its own decision and tests.
+
+When a T3000 sheet of a template set is compiled or sent, no point may be written by both programs of the set, and a
+program may not use the other one's work variables.
 
 ### AHU: supervision of the Temperatures program
 
@@ -91,7 +104,8 @@ Sequence Program Lost" latches until Pumping Enable is turned off and on. The sp
 commands keep their last value: hot water keeps circulating, without DP control, lead/lag or proof supervision. Check
 that the default speed suits the pumps and the system before use.
 
-Sheets created from the 0.10.0 or 0.10.1 templates are not changed: create them again from the template.
+Sheets created from the 0.10.0, 0.10.1 or 0.10.2 templates are not changed (0.11.0 adds the set information and the
+analog-output marks: create sheets again to have those checks); sheets created before 0.10.2 also lack the supervision: create them again from the template.
 
 Sequences to note:
 - AHU: SAT Reset runs in *Temperatures* (its only user); static pressure reset stays in *Fan and Resets*.

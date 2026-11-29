@@ -167,6 +167,33 @@ async def t_compare_revisions(ctx: Ctx, args: dict):
     return out
 
 
+async def t_trace(ctx: Ctx, args: dict):
+    """What feeds a block and what it feeds, following wires (the panel's Trace Signal)."""
+    sheet = await ctx.sheet(args)
+    blocks = {b["id"]: b for b in sheet.get("blocks", [])}
+    if args["block"] not in blocks:
+        raise CommandError("not_found", "No block with that id")
+
+    def walk(near: str, far: str):
+        seen, queue, edges = {args["block"]}, [args["block"]], []
+        while queue:
+            here = queue.pop(0)
+            for w in sheet.get("wires", []):
+                if w[near]["block"] != here:
+                    continue
+                edges.append(f"{w['from']['block']}.{w['from']['port']} -> {w['to']['block']}.{w['to']['port']}")
+                other = w[far]["block"]
+                if other not in seen:
+                    seen.add(other)
+                    queue.append(other)
+        return [{"id": i, "type": blocks[i]["type"], "label": blocks[i].get("label"), "point": (blocks[i].get("params") or {}).get("point")
+                 or (blocks[i].get("params") or {}).get("entity_id")} for i in seen if i != args["block"] and i in blocks], edges
+
+    up, up_edges = walk("to", "from")
+    down, down_edges = walk("from", "to")
+    return {"block": args["block"], "upstream": up, "downstream": down, "wires": sorted(set(up_edges + down_edges))}
+
+
 async def t_scenarios(ctx: Ctx, args: dict):
     from . import simulate
     found = await ctx.hass.async_add_executor_job(simulate.scenarios)
@@ -692,6 +719,7 @@ TOOLS: list[Tool] = [
     _t("validate_sheet", BASE, "Validate a sheet (inline or by sheet_id/revision).", {**SHEET, O("revision"): I}, ("validate",), t_validate),
     _t("compile_t3000", BASE, "Compile a T3000 sheet to Control Basic: size, listing, points read and written. Nothing is sent.", {**SHEET, O("revision"): I}, ("t3_compile",), t_compile),
     _t("compare_revisions", BASE, "Differences between two revisions, or a revision and the draft.", {R("sheet_id"): S, R("from_revision"): I, O("to_revision"): I, O("ignore_positions"): BOOL}, ("get",), t_compare_revisions),
+    _t("trace_signal", BASE, "Follow a block's signal upstream and downstream.", {R("block"): S, **SHEET, O("revision"): I}, ("get",), t_trace),
     _t("list_scenarios", BASE, "Bundled simulation scenarios.", {}, (), t_scenarios),
     _t("simulation_start", BASE, "Simulate a sheet, optionally with a scenario. Never touches equipment.", {**SHEET, O("scenario"): S, O("seconds"): F, O("sample_every"): I}, (), t_sim_start),
     _t("simulation_advance", BASE, "Run a simulation further, injecting inputs: {point, value} or {entity_id, sample | unavailable}.",

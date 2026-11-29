@@ -1,7 +1,42 @@
 # Changelog
 
+## 0.11.0
+
+### Behaviour changes - read before upgrading
+- **Safety points and Commissioning Pending equipment are locked under every access setting.** `unlock_protected_points`
+  no longer unlocks anything, and `unrestricted` no longer overrides locks or a device's `locked:` list. Programs that
+  write such points can no longer be sent, edited, stopped or removed from the panel.
+- **Typed confirmations are always required** (also with `unrestricted`), now also for stopping a program, deleting an
+  alarm, deleting a sheet and rolling back Node-RED; the server checks them.
+- New from Template refuses mappings it accepted before (double writes, wrong point categories or ranges, analog commands
+  on digital ports when the model is known).
+
+### Fixes
+- Send / Load / code update: a start failure after a verified load keeps the previous program, records the load and shows
+  the last verified state; unverifiable results are *uncertain* and reconcilable; a journal written before the transfer
+  survives a record failure or restart. Permissions, locks, destination and draft are checked again when applying.
+- Backup restore: every persistent field is read back (routine records, flags, times and days); results are ok, partial,
+  failed or uncertain; items are validated before writing; slot access and locks apply, also when emptying a slot.
+- Node-RED: the whole tab is compared, not only node ids; a recoverable record is stored before writing; rollback detects
+  outside changes and is verified.
+- Templates: one writer per point across the programs of a set; heartbeat in a reserved VAR; both sheets of a template are
+  saved in one server operation; edited and imported sheets are checked when compiled or sent.
+- Monitoring runtime: Delete removes sensors and saved state (orphans from earlier versions are removed at start-up); a
+  recreated sheet starts clean; a revision change is published; Commissioning Pending sheets raise no fault notifications.
+- Program Watch and slot records distinguish current, unknown, not watched and changed outside.
+- The options form no longer sends the stored Node-RED password back.
+- Duplex pump documentation: only *Pump DP Control* supervises *Pump Sequence*. The 0.10.2 entry below wrongly said that
+  both pump programs supervise each other.
+
+### New
+- Optional MCP support (off by default) through Home Assistant's Model Context Protocol Server integration: tools over
+  the same backend as the panel, operator approval for every write, outcomes verified / partial / failed / state_unknown.
+  See `docs/mcp.md`.
+- Panel: MCP Approvals view; History shows who approved.
+
 ## 0.10.2
-- Two-program templates now supervise in both directions (heartbeat + Activity Monitor). AHU: if *Fan and Resets* stops,
+- Heartbeat supervision in both directions in the AHU template, and of *Pump Sequence* by *Pump DP Control* in the duplex
+  pump template. AHU: if *Fan and Resets* stops,
   *Temperatures* closes the outdoor damper and disables heating and cooling (freeze protection still acts) until it
   returns. Duplex pumps: if *Pump Sequence* stops, the VFD holds 50 % and VAR12 latches until Pumping Enable is turned off
   and on. New shared variables: VAR31 (AHU), VAR11 (pumps); VAR29 and VAR12 are diagnostics. Sheets created from earlier

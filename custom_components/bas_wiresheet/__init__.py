@@ -2983,7 +2983,9 @@ async def _transfer(hass, connection, msg, cfg, send, *, instance, slot, sheet_i
     if o["transfer"] != "restored":
         await _panel_changed(hass, instance, slot, logic if o["verified"] else None)
     return {**result, **o, "ok": o["transfer"] == "verified", "revision": rev, "superseded": superseded, "draft_updated": draft_updated,
-            "record_error": record_error, "start_error": start_error, "needs_reconcile": o["status"] == "uncertain"}
+            "record_error": record_error, "start_error": start_error, "needs_reconcile": o["status"] == "uncertain",
+            # where the previous program is kept (Programs > Restore; restore_previous_program)
+            "previous_backup": {"target": target, "id": backup_id, "saved_at": now} if backup_id and o["keep_backup"] else None}
 
 
 def _transfer_text(o: dict, rev, slot: int, result: dict, start_error: str | None) -> str:

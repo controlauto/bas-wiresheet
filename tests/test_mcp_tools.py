@@ -95,6 +95,8 @@ async def scenario(lab, monkeypatch):
     await call("validate_sheet", sheet=h.t3_sheet())
     await call("compile_t3000", sheet=h.t3_sheet())
     await call("list_scenarios")
+    traced = await call("trace_signal", block="out", sheet=h.t3_sheet())
+    assert [b["point"] for b in traced["upstream"]] == ["IN1"]
 
     # ---- sheets ----
     values = {i["key"]: str(i["default"]) for i in h.templates()["hvac-vav-reheat"]["template"]["inputs"]} | {"instance": str(I), "damper": "OUT13", "reheat_valve": "OUT14"}

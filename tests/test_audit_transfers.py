@@ -52,6 +52,7 @@ def test_start_failure_after_a_verified_load_keeps_backup_record_and_last_state(
         assert d["status"] == r["status"] and d["verified"] and d["start"] == "failed" and d["rev"] == 2
         backups = lab.repo.program_backups(TGT)
         assert backups and bytes.fromhex(backups[-1]["code_hex"]) == previous     # the previous program is still there
+        assert r["previous_backup"]["id"] == backups[-1]["id"]
         assert not lab.repo.pending_transfers()
         assert any("did not start" in a["detail"] for a in lab.repo.audit())
         state = lab.repo.slot_states()[TGT]
