@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1
+
+- Inputs report `sensor_status` (`ok`, `open`, `short`) from the low nibble of the controller's status byte. Before, the
+  whole byte, which also holds the signal type, was shown as `decommissioned`, so working inputs appeared decommissioned.
+- Program Watch no longer reads controllers whose BACnet entry is disabled; their stored copies show `not_watched`.
+
 ## 0.11.0
 
 ### Behaviour changes - read before upgrading
