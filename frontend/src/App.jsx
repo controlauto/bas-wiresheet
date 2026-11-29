@@ -46,7 +46,8 @@ export const BLOCK_ICON = {
   t3_read: "⇥", t3_write: "⇤", t3_panel_in: "▥⇥", t3_panel_out: "⇤▥", modbus_read: "MB⇥", modbus_write: "MB⇤", cb_unmapped: "?", cb_local_read: "L⇥", cb_local_write: "L⇤",
   add: "+", subtract: "−", multiply: "×", divide: "÷", minimum: "min", maximum: "max", absolute: "|x|",
   limit: "⊓", scale: "⤢", hysteresis: "⌇", select: "⇋", pi: "PI", counter: "Σn", average: "x̄", rate: "Δ/t", ramp: "⟋",
-  economizer: "≋", heating_valve: "♨", cooling_valve: "❄", oa_reset: "⟍", hx_steam: "⇌", lead_lag_pumps: "⟳⟳", fan_proof: "✣", freeze_protection: "❆",
+  vav_reheat: "▥", duct_static_reset: "⇅P", sat_reset: "⇅T", hydronic_dp_reset: "⇅dP", pump_dp_control: "⟳P", filter_dp_alarm: "▤!",
+  trim_respond: "⇅", toggle: "⇄", economizer: "≋", heating_valve: "♨", cooling_valve: "❄", oa_reset: "⟍", hx_steam: "⇌", lead_lag_pumps: "⟳⟳", fan_proof: "✣", freeze_protection: "❆",
 };
 /* Blocks that run only on one kind of sheet (shown everywhere, marked elsewhere). */
 const T3_ONLY = ["t3_read", "t3_write", "t3_panel_in", "t3_panel_out", "modbus_read", "modbus_write", "cb_local_read", "cb_local_write"];
@@ -461,8 +462,11 @@ function useSimulation(sheet, active) {
     const start = scenario ? Date.parse(scenario.start) : Date.now();
     if (scenario) Object.entries(scenario.entities || {}).forEach(([id, o]) => src.configure(id, o));
     else rt.entityIds().forEach((id) => src.configure(id, { write_mode: "every_sample" }));
+    const initial = (scenario && scenario.points) || {};
     RT.expandPanels(sheet).sheet.blocks.forEach((b) => { if (b.type === "t3_read" && b.params.point) rt.setPoint(b.params.point, 0); if (b.type === "modbus_read") rt.setPoint(RT.modbusKey(b.params), 0); });
-    sim.current = { rt, src, start, clock: start, scenario, ei: 0, events: scenario ? [...scenario.events].sort((a, b) => a.t - b.t) : [], playing: false, speed: 1, snapshot: rt.tick(start), log: [] };
+    Object.entries(initial).forEach(([p, v]) => rt.setPoint(p, v));
+    const points = { ...initial };
+    sim.current = { rt, src, start, clock: start, scenario, points, ei: 0, events: scenario ? [...scenario.events].sort((a, b) => a.t - b.t) : [], playing: false, speed: 1, snapshot: rt.tick(start), log: [] };
     setTick((x) => x + 1);
   }, [sheet]);
   useEffect(() => { if (active) build(sim.current && sim.current.scenario); }, [active, sheetKey]); // eslint-disable-line
@@ -473,6 +477,7 @@ function useSimulation(sheet, active) {
       while (s.ei < s.events.length && s.start + s.events[s.ei].t * 1000 <= s.clock) {
         const ev = s.events[s.ei++];
         s.src.apply(ev, s.start + ev.t * 1000);
+        if (ev.point !== undefined) s.points[ev.point] = ev.value;
       }
       s.snapshot = s.rt.tick(s.clock);
     }
@@ -493,6 +498,7 @@ function useSimulation(sheet, active) {
     point: (name, value) => {
       const s = sim.current; if (!s || !s.rt) return;
       s.rt.setPoint(name, value);
+      s.points[name] = value;
       s.snapshot = s.rt.tick(s.clock);
       setTick((x) => x + 1);
     },
@@ -521,7 +527,7 @@ function SimPanel({ sim, sheet }) {
         <label>Scenario
           <select value={s.scenario ? s.scenario.name : ""} onChange={(e) => sim.load(e.target.value)} data-testid="scenario-select">
             <option value="">Manual Inputs</option>
-            {Object.keys(SCENARIOS).map((k) => <option key={k} value={k}>{k}</option>)}
+            {Object.keys(SCENARIOS).filter((k) => !!SCENARIOS[k].t3000 === (sheet.mode === "t3000")).map((k) => <option key={k} value={k}>{k}</option>)}
           </select>
         </label>
         <button className="btn" onClick={() => sim.play(!s.playing)}>{s.playing ? "Pause" : "Run"}</button>
@@ -535,7 +541,7 @@ function SimPanel({ sim, sheet }) {
       {s.scenario && <div className="muted small">{s.scenario.description}</div>}
       {sheet.mode === "t3000" && <table className="simtab" data-testid="sim-t3-points"><thead><tr><th>Controller Point</th><th>Simulated Value</th></tr></thead>
         <tbody>{[...new Set([...RT.expandPanels(sheet).sheet.blocks.filter((b) => b.type === "t3_read" && b.params.point).map((b) => b.params.point.toUpperCase()), ...sheet.blocks.filter((b) => b.type === "modbus_read").map((b) => RT.modbusKey(b.params))])].map((pt) => (
-          <tr key={pt}><td className="mono">{pt}</td><td><input type="number" step="any" className="mono" defaultValue={0} onChange={(ev) => { if (ev.target.value !== "") sim.point(pt, Number(ev.target.value)); }} data-testid={`sim-point-${pt}`} /></td></tr>
+          <tr key={pt}><td className="mono">{pt}</td><td><input type="number" step="any" className="mono" key={`${pt}:${(s.points || {})[pt] ?? 0}`} defaultValue={(s.points || {})[pt] ?? 0} onChange={(ev) => { if (ev.target.value !== "") sim.point(pt, Number(ev.target.value)); }} data-testid={`sim-point-${pt}`} /></td></tr>
         ))}</tbody></table>}
       <table className="simtab">
         <thead><tr><th>Entity</th><th>Write Mode</th><th>Omit last_reported</th><th>Current</th><th>Manual State</th><th></th></tr></thead>
@@ -1281,9 +1287,13 @@ function Editor({ hass, boot, initialSheet }) {
           </div>
         )}
         {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
-        {dialog && dialog.kind === "template" && <TemplateDialog ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (sh) => {
-          const r = await ws({ type: "bas_wiresheet/save_draft", sheet: sh, create: true });
-          await refreshList(); await loadSheet(sh.id); setDialog(null); notify(r && r.valid === false ? `Created ${sh.id} with validation issues` : `Created ${sh.id}`);
+        {dialog && dialog.kind === "template" && <TemplateDialog ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (list) => {
+          const taken = list.filter((sh) => sheets.some((x) => x.id === sh.id));
+          if (taken.length) throw new Error(`A sheet with id ${taken[0].id} already exists: choose another name`);
+          let invalid = false;
+          for (const sh of list) { const r = await ws({ type: "bas_wiresheet/save_draft", sheet: sh, create: true }); invalid = invalid || (r && r.valid === false); }
+          await refreshList(); await loadSheet(list[0].id); setDialog(null);
+          notify(`Created ${list.map((s) => s.id).join(" and ")}${invalid ? " with validation issues" : ""}`, invalid ? "warn" : "ok");
         }} />}
         {dialog && dialog.kind === "new" && <NewDialog onClose={() => setDialog(null)} onCreate={async (id, name, t3) => { if (await newSheet(id, name, t3)) setDialog(null); }} />}
         {dialog && dialog.kind === "commit" && <CommitDialog onClose={() => setDialog(null)} onCommit={async (n) => { try { await commit(n); setDialog(null); } catch (e) { notify(e.message, "bad"); } }} />}

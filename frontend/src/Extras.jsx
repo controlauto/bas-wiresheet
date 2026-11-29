@@ -320,6 +320,23 @@ export function SheetRuntime({ ws, sheetId, info, role, latestRev, mode, onChang
 
 /* ---------------- New from Template ---------------- */
 
+// T3000 templates (HVAC package): one or more program sheets with generic points the user maps to the wiring
+export function templateSheets(tpl, id, name, values) {
+  const val = (i) => (values[i.key] === undefined || values[i.key] === "" ? i.default : values[i.key]);
+  return tpl.sheets.map((item) => {
+    let txt = JSON.stringify(item.sheet);
+    tpl.template.inputs.forEach((i) => {
+      txt = i.kind === "integer" ? txt.split(`"{{${i.key}}}"`).join(String(Number(val(i)))) : txt.split(`{{${i.key}}}`).join(String(val(i)).trim().toUpperCase());
+    });
+    const s = JSON.parse(txt);
+    const many = tpl.sheets.length > 1;
+    return { ...s, id: `${id}${item.suffix}`, name: many ? `${name} - ${item.title}` : name,
+      description: `${tpl.template.description} ${item.note || ""} Created from template "${tpl.template.name}".`.replace(/  +/g, " ") };
+  });
+}
+
+export const badTemplateValue = (i, v) => v !== undefined && v !== "" && (i.kind === "integer" ? !/^\d+$/.test(String(v)) : !/^(IN|OUT|VAR)[1-9]\d{0,2}$/i.test(String(v).trim()));
+
 export function templateSheet(tpl, id, name, values) {
   const skip = new Set(tpl.template.inputs.filter((i) => i.optional && !values[i.key]).map((i) => i.key));
   let txt = JSON.stringify(tpl.sheet);
@@ -340,11 +357,13 @@ export function TemplateDialog({ ws, hass, onClose, onCreate, Modal }) {
   useEffect(() => { ws({ type: "bas_wiresheet/templates" }).then((r) => { setList(r.templates); if (r.templates.length) setSel(r.templates[0].template.id); }).catch((e) => setErr(e.message)); }, []); // eslint-disable-line
   const tpl = list && list.find((t) => t.template.id === sel);
   const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
-  const missing = tpl ? tpl.template.inputs.filter((i) => !i.optional && !values[i.key]) : [];
-  const unknown = tpl ? tpl.template.inputs.filter((i) => values[i.key] && !hass.states[values[i.key]]) : [];
-  const ready = tpl && id && !missing.length && !unknown.length;
+  const t3 = !!(tpl && tpl.template.mode === "t3000");
+  const missing = tpl && !t3 ? tpl.template.inputs.filter((i) => !i.optional && !values[i.key]) : [];
+  const unknown = tpl && !t3 ? tpl.template.inputs.filter((i) => values[i.key] && !hass.states[values[i.key]]) : [];
+  const badPoint = t3 ? tpl.template.inputs.filter((i) => badTemplateValue(i, values[i.key])) : [];
+  const ready = tpl && id && !missing.length && !unknown.length && !badPoint.length;
   return (
-    <Modal title="New Sheet from Template" onClose={onClose} actions={<button className="btn primary" disabled={!ready} onClick={() => onCreate(templateSheet(tpl, id, name.trim(), values)).catch((e) => setErr(e.message))} data-testid="tpl-create">Create Sheet</button>}>
+    <Modal title="New Sheet from Template" onClose={onClose} actions={<button className="btn primary" disabled={!ready} onClick={() => onCreate(t3 ? templateSheets(tpl, id, name.trim(), values) : [templateSheet(tpl, id, name.trim(), values)]).catch((e) => setErr(e.message))} data-testid="tpl-create">Create Sheet</button>}>
       {err && <div className="errtxt">{err}</div>}
       {list && <>
         <label className="field"><span>Template</span><select value={sel || ""} onChange={(e) => { setSel(e.target.value); setValues({}); }} data-testid="tpl-select">
@@ -352,13 +371,20 @@ export function TemplateDialog({ ws, hass, onClose, onCreate, Modal }) {
         {tpl && <p className="muted small">{tpl.template.description}</p>}
         <label className="field"><span>Sheet name</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder="HX-1 Monitoring" data-testid="tpl-name" /><small className="mono">{id || "—"}</small></label>
         <datalist id="tpl-entities">{Object.keys(hass.states).sort().map((k) => <option key={k} value={k}>{hass.states[k].attributes.friendly_name}</option>)}</datalist>
-        {tpl && tpl.template.inputs.map((i) => (
+        {t3 && tpl.template.inputs.map((i) => (
+          <label key={i.key} className="field"><span>{i.label}</span>
+            <input value={values[i.key] ?? i.default} onChange={(e) => setValues({ ...values, [i.key]: e.target.value })} data-testid={`tpl-in-${i.key}`} />
+            {badTemplateValue(i, values[i.key]) && <small className="errtxt">{i.kind === "integer" ? "A number" : "IN, OUT or VAR and its number"}</small>}
+          </label>
+        ))}
+        {tpl && !t3 && tpl.template.inputs.map((i) => (
           <label key={i.key} className="field"><span>{i.label}{i.optional ? " (optional)" : ""}</span>
             <input list="tpl-entities" value={values[i.key] || ""} onChange={(e) => setValues({ ...values, [i.key]: e.target.value.trim() })} placeholder="sensor.…" data-testid={`tpl-in-${i.key}`} />
             {values[i.key] && !hass.states[values[i.key]] && <small className="errtxt">Not a Home Assistant entity</small>}
           </label>
         ))}
-        <p className="muted small">The sheet is created as a draft: check stale times and limits, then Save Revision. Monitoring only; nothing is written to equipment.</p>
+        <p className="muted small">{t3 ? `Creates ${tpl.sheets.length > 1 ? `${tpl.sheets.length} draft sheets (one per controller program)` : "a draft sheet"} for a TEMCO controller. Map every point to the real wiring and check the settings; nothing is written until you Send to Controller.`
+          : "The sheet is created as a draft: check stale times and limits, then Save Revision. Monitoring only; nothing is written to equipment."}</p>
       </>}
     </Modal>
   );

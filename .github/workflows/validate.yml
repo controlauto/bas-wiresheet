@@ -30,4 +30,4 @@ jobs:
       - run: cd frontend && npm install && npm run build
       - run: git diff --exit-code custom_components/bas_wiresheet/frontend/bas-wiresheet-panel.js || echo "::warning::Committed panel bundle differs from a fresh build"
       - run: node --test tests/*.test.js tests/*.test.mjs
-      - run: pip install pytest && pytest -q tests/test_runtime_parity.py
+      - run: pip install pytest && pytest -q tests/test_runtime_parity.py tests/test_hvac_package.py

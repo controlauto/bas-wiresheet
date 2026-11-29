@@ -428,6 +428,50 @@ def _edge(b, inp, st, now, ctx):
     return {"out": val(on, "good")}
 
 
+def _trim_respond(b, inp, st, now, ctx):
+    p = b.get("params") or {}
+
+    def n(k, d):
+        v = p.get(k)
+        return d if v is None or v == "" else js_num(v)
+    lo, hi, start, every = n("min", 0.5), n("max", 1.5), n("start", 1), n("interval_s", 120)
+    if st.get("sp") is None or st["sp"] < lo or st["sp"] > hi:
+        st["sp"] = start
+    if "enable" in inp:
+        en = inp["enable"]
+        if not is_good(en):
+            st["last"] = None
+            return {"out": bad("invalid", f"Trim & Respond: Enable {(en and en.get('reason')) or 'not valid'}")}
+        if en["v"] is False:
+            st["sp"], st["count"], st["last"] = start, 0, None
+            return {"out": val(start, "good")}
+    dt = 0 if st.get("last") is None else (now - st["last"]) / 1000
+    st["last"] = now
+    e = propagate([inp.get("requests")], "Trim & Respond")
+    if e:
+        return {"out": e}
+    st["count"] = (st.get("count") or 0) + dt
+    if st["count"] >= every:
+        st["count"] = 0
+        r, mx = _n(inp["requests"]["v"]), abs(n("max_respond", 0.15))
+        step = 0 if r < 0 else max(-mx, min(mx, r * n("respond", 0.06))) if r > 0 else n("trim", -0.05)
+        st["sp"] = max(lo, min(hi, st["sp"] + step))
+    return {"out": val(st["sp"], "good")}
+
+
+def _toggle(b, inp, st, now, ctx):
+    x = inp.get("in")
+    e = propagate([x], "Toggle")
+    if e:
+        st["prev"] = None
+        return {"out": e}
+    v = x["v"] is True
+    if st.get("prev") is False and v:
+        st["on"] = not st.get("on")
+    st["prev"] = v
+    return {"out": val(bool(st.get("on")), "good")}
+
+
 def _counter(b, inp, st, now, ctx):
     x = inp.get("in")
     if "reset" in inp:
@@ -541,10 +585,10 @@ EVAL = {
     "limit": _math("Limit", ["in"], lambda v, p: max(js_num(p.get("low")), min(js_num(p.get("high")), _n(v[0])))),
     "scale": _math("Scale", ["in"], _scale), "hysteresis": _hysteresis, "select": _select, "pi": _pi,
     "xor": _xor, "latch": _latch, "edge": _edge, "counter": _counter, "average": _average, "rate": _rate, "ramp": _ramp,
-    "range_check": _range_check, "alarm": _alarm,
+    "range_check": _range_check, "alarm": _alarm, "trim_respond": _trim_respond, "toggle": _toggle,
 }
 KEEP = {"on_delay": ["since"], "off_delay": ["held", "off_since"], "hysteresis": ["on"], "pi": ["i"], "latch": ["on"],
-        "counter": ["n", "prev"], "ramp": ["y"], "alarm": ["since"], "edge": ["prev", "until"]}
+        "counter": ["n", "prev"], "trim_respond": ["sp", "count"], "toggle": ["on", "prev"], "ramp": ["y"], "alarm": ["since"], "edge": ["prev", "until"]}
 
 
 def topo_order(sheet: dict) -> list[str]:

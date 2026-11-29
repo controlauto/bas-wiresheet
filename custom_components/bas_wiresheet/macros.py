@@ -163,6 +163,14 @@ def expand(sheet: dict, blocks: dict | None = None, expose: bool = False) -> tup
             continue
         out_wires.append({**copy.deepcopy(w), "from": frm})
     flat["blocks"], flat["wires"] = out_blocks, out_wires
+    if has_macros(flat, blocks):  # an HVAC block built with another one (VAV Reheat uses Heating Valve)
+        flat, origin2, outputs2, issues2 = expand(flat, blocks, expose=False)
+        present = {b["id"] for b in flat["blocks"]}
+        merged = {k: origin.get(v, v) for k, v in origin2.items()}
+        merged.update({k: v for k, v in origin.items() if k in present})
+        outputs = {mid: {port: (outputs2.get(ref[0], {}).get(ref[1], ref)) for port, ref in ports.items()} for mid, ports in outputs.items()}
+        issues += [{**i, "block": origin.get(i.get("block"), i.get("block"))} for i in issues2]
+        origin = merged
     return flat, origin, outputs, issues
 
 

@@ -1931,7 +1931,8 @@ async def ws_t3_expose_status(hass, connection, msg):
     inst = (sheet.get("t3000") or {}).get("device_instance")
     if items and inst is not None:
         try:
-            values = await _read_vars(hass, int(inst), [x["var"] for x in items if x["var"]], background=True)
+            # the operator opened the dialog: this read waits its turn (a background read would show blank values when busy)
+            values = await _read_vars(hass, int(inst), [x["var"] for x in items if x["var"]])
         except (*T3_ERRORS, ValueError) as e:
             err = str(e)
     from homeassistant.helpers import entity_registry as er

@@ -55,6 +55,11 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
   failed alarm), Fan with Proof and Freeze Protection. Each is a small circuit of basic blocks defined once in
   `blocks.json`, so it runs the same in the browser, Node-RED, Home Assistant and compiled on a T3000 controller; every
   output is checked in T3000's interpreter and with engineering scenarios (`tests/hvac.test.js`).
+- **HVAC package** (0.10.0): VAV Hot Water Reheat, Duct Static Pressure Reset, Supply Air Temp Reset, Hydronic DP Reset,
+  Pump DP Control and Filter DP Alarm blocks, plus four T3000 templates: VAV Terminal - Hot Water Reheat, AHU - VAV with
+  Economizer, Heat Exchanger - Steam to Hot Water and Hot Water Pumps - Duplex VFD. Everything compiles to TEMCO Control
+  Basic (the AHU and duplex pump templates use two programs). Try the simulation: New from Template, **Demo: VAV Reheat +
+  AHU**, Simulation, scenario `vav-ahu-static-reset`. Details and limits: [docs/hvac-package.md](docs/hvac-package.md).
 - **Make Editable**: a sheet generated from a controller program becomes an editable copy that can be sent back. Work
   variables are picked automatically (VARs no program on the controller uses); intermediate values live in program-local
   variables. The copy is compiled back the way the program was written (IF … THEN point = value, in program order,

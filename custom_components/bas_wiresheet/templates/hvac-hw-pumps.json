@@ -1,0 +1,946 @@
+{
+ "template": {
+  "id": "hvac-hw-pumps",
+  "name": "Hot Water Pumps - Duplex VFD",
+  "description": "Lead/lag pumps alternated on each stop, transfer on start failure, VFD speed holding the loop DP setpoint reset by terminal valve requests. Requested pump, run proof, active DP and each pump failure are published in variables. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both.",
+  "mode": "t3000",
+  "inputs": [
+   {
+    "key": "instance",
+    "label": "Controller BACnet instance",
+    "kind": "integer",
+    "default": 1
+   },
+   {
+    "key": "program_1",
+    "label": "Program slot for Pump Sequence (1-16)",
+    "kind": "integer",
+    "default": 1
+   },
+   {
+    "key": "program_2",
+    "label": "Program slot for Pump DP Control (1-16)",
+    "kind": "integer",
+    "default": 2
+   },
+   {
+    "key": "p_enable",
+    "label": "Pumping Enable (variable)",
+    "kind": "point",
+    "default": "VAR1"
+   },
+   {
+    "key": "p_proven",
+    "label": "Shared: Run Proof (variable)",
+    "kind": "point",
+    "default": "VAR5"
+   },
+   {
+    "key": "pump1_status",
+    "label": "Pump 1 Status (input)",
+    "kind": "point",
+    "default": "IN1"
+   },
+   {
+    "key": "pump2_status",
+    "label": "Pump 2 Status (input)",
+    "kind": "point",
+    "default": "IN2"
+   },
+   {
+    "key": "pump1",
+    "label": "Pump 1 Start (output)",
+    "kind": "point",
+    "default": "OUT1"
+   },
+   {
+    "key": "pump2",
+    "label": "Pump 2 Start (output)",
+    "kind": "point",
+    "default": "OUT2"
+   },
+   {
+    "key": "requested_pump",
+    "label": "Requested Pump 0/1/2 (variable)",
+    "kind": "point",
+    "default": "VAR4"
+   },
+   {
+    "key": "pump2_is_lead",
+    "label": "Pump 2 is Lead (variable)",
+    "kind": "point",
+    "default": "VAR10"
+   },
+   {
+    "key": "pump1_fail",
+    "label": "Pump 1 Fail (variable)",
+    "kind": "point",
+    "default": "VAR6"
+   },
+   {
+    "key": "pump2_fail",
+    "label": "Pump 2 Fail (variable)",
+    "kind": "point",
+    "default": "VAR7"
+   },
+   {
+    "key": "loop_dp",
+    "label": "Loop Differential Pressure (input)",
+    "kind": "point",
+    "default": "IN3"
+   },
+   {
+    "key": "valve_requests",
+    "label": "Terminal Valve Requests (variable)",
+    "kind": "point",
+    "default": "VAR2"
+   },
+   {
+    "key": "vfd_speed",
+    "label": "VFD Speed % (output)",
+    "kind": "point",
+    "default": "OUT3"
+   },
+   {
+    "key": "dp_sp",
+    "label": "Active DP Setpoint (variable)",
+    "kind": "point",
+    "default": "VAR3"
+   },
+   {
+    "key": "vfd_fail",
+    "label": "Fail to Prove (variable)",
+    "kind": "point",
+    "default": "VAR8"
+   },
+   {
+    "key": "dp_sensor_fail",
+    "label": "DP Sensor Fail (variable)",
+    "kind": "point",
+    "default": "VAR9"
+   }
+  ]
+ },
+ "sheets": [
+  {
+   "suffix": "-seq",
+   "title": "Pump Sequence",
+   "note": "Lead/lag with alternation on each stop and transfer on start failure.",
+   "sheet": {
+    "schema": "bas-wiresheet/1",
+    "id": "",
+    "name": "",
+    "mode": "t3000",
+    "description": "",
+    "equipment": [],
+    "t3000": {
+     "device_instance": "{{instance}}",
+     "program_slot": "{{program_1}}",
+     "work_vars": [
+      "VAR60-89"
+     ]
+    },
+    "blocks": [
+     {
+      "id": "en",
+      "type": "t3_read",
+      "label": "Pumping Enable",
+      "params": {
+       "point": "{{p_enable}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 40
+      }
+     },
+     {
+      "id": "pr1",
+      "type": "t3_read",
+      "label": "Pump 1 Status (input)",
+      "params": {
+       "point": "{{pump1_status}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 212
+      }
+     },
+     {
+      "id": "pr2",
+      "type": "t3_read",
+      "label": "Pump 2 Status (input)",
+      "params": {
+       "point": "{{pump2_status}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 384
+      }
+     },
+     {
+      "id": "stopped",
+      "type": "not",
+      "label": "System Stopped",
+      "params": {},
+      "position": {
+       "x": 380,
+       "y": 40
+      }
+     },
+     {
+      "id": "alternate",
+      "type": "toggle",
+      "label": "Alternate Lead",
+      "params": {},
+      "position": {
+       "x": 720,
+       "y": 40
+      }
+     },
+     {
+      "id": "pumps",
+      "type": "lead_lag_pumps",
+      "label": "Lead/Lag Pumps",
+      "params": {
+       "proof_delay": 15
+      },
+      "position": {
+       "x": 1060,
+       "y": 40
+      }
+     },
+     {
+      "id": "p1_on",
+      "type": "and",
+      "label": "Pump 1 Proven",
+      "params": {},
+      "position": {
+       "x": 1400,
+       "y": 40
+      }
+     },
+     {
+      "id": "p2_on",
+      "type": "and",
+      "label": "Pump 2 Proven",
+      "params": {},
+      "position": {
+       "x": 1400,
+       "y": 278
+      }
+     },
+     {
+      "id": "pump_proven",
+      "type": "or",
+      "label": "A Pump Proven",
+      "params": {},
+      "position": {
+       "x": 1740,
+       "y": 40
+      }
+     },
+     {
+      "id": "one",
+      "type": "constant",
+      "label": "Pump 1",
+      "params": {
+       "value_type": "number",
+       "value": 1,
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 556
+      }
+     },
+     {
+      "id": "two",
+      "type": "constant",
+      "label": "Pump 2",
+      "params": {
+       "value_type": "number",
+       "value": 2,
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 728
+      }
+     },
+     {
+      "id": "zero",
+      "type": "constant",
+      "label": "None",
+      "params": {
+       "value_type": "number",
+       "value": 0,
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 900
+      }
+     },
+     {
+      "id": "req1",
+      "type": "select",
+      "label": "Requested (1)",
+      "params": {},
+      "position": {
+       "x": 1400,
+       "y": 516
+      }
+     },
+     {
+      "id": "requested",
+      "type": "select",
+      "label": "Requested Pump",
+      "params": {},
+      "position": {
+       "x": 1740,
+       "y": 278
+      }
+     },
+     {
+      "id": "o_p1",
+      "type": "t3_write",
+      "label": "Pump 1 Start (output)",
+      "params": {
+       "point": "{{pump1}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2080,
+       "y": 40
+      }
+     },
+     {
+      "id": "o_p2",
+      "type": "t3_write",
+      "label": "Pump 2 Start (output)",
+      "params": {
+       "point": "{{pump2}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2080,
+       "y": 212
+      }
+     },
+     {
+      "id": "o_proven",
+      "type": "t3_write",
+      "label": "Shared: Run Proof (variable)",
+      "params": {
+       "point": "{{p_proven}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2080,
+       "y": 384
+      }
+     },
+     {
+      "id": "o_req",
+      "type": "t3_write",
+      "label": "Requested Pump 0/1/2 (variable)",
+      "params": {
+       "point": "{{requested_pump}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 2080,
+       "y": 556
+      }
+     },
+     {
+      "id": "o_lead",
+      "type": "t3_write",
+      "label": "Pump 2 is Lead (variable)",
+      "params": {
+       "point": "{{pump2_is_lead}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2080,
+       "y": 728
+      }
+     },
+     {
+      "id": "o_f1",
+      "type": "t3_write",
+      "label": "Pump 1 Fail (variable)",
+      "params": {
+       "point": "{{pump1_fail}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2080,
+       "y": 900
+      }
+     },
+     {
+      "id": "o_f2",
+      "type": "t3_write",
+      "label": "Pump 2 Fail (variable)",
+      "params": {
+       "point": "{{pump2_fail}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2080,
+       "y": 1072
+      }
+     }
+    ],
+    "wires": [
+     {
+      "id": "w1",
+      "from": {
+       "block": "en",
+       "port": "value"
+      },
+      "to": {
+       "block": "stopped",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w2",
+      "from": {
+       "block": "stopped",
+       "port": "out"
+      },
+      "to": {
+       "block": "alternate",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w3",
+      "from": {
+       "block": "en",
+       "port": "value"
+      },
+      "to": {
+       "block": "pumps",
+       "port": "enable"
+      }
+     },
+     {
+      "id": "w4",
+      "from": {
+       "block": "pr1",
+       "port": "value"
+      },
+      "to": {
+       "block": "pumps",
+       "port": "proof1"
+      }
+     },
+     {
+      "id": "w5",
+      "from": {
+       "block": "pr2",
+       "port": "value"
+      },
+      "to": {
+       "block": "pumps",
+       "port": "proof2"
+      }
+     },
+     {
+      "id": "w6",
+      "from": {
+       "block": "alternate",
+       "port": "out"
+      },
+      "to": {
+       "block": "pumps",
+       "port": "pump2_lead"
+      }
+     },
+     {
+      "id": "w7",
+      "from": {
+       "block": "pumps",
+       "port": "pump1"
+      },
+      "to": {
+       "block": "p1_on",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w8",
+      "from": {
+       "block": "pr1",
+       "port": "value"
+      },
+      "to": {
+       "block": "p1_on",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w9",
+      "from": {
+       "block": "pumps",
+       "port": "pump2"
+      },
+      "to": {
+       "block": "p2_on",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w10",
+      "from": {
+       "block": "pr2",
+       "port": "value"
+      },
+      "to": {
+       "block": "p2_on",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w11",
+      "from": {
+       "block": "p1_on",
+       "port": "out"
+      },
+      "to": {
+       "block": "pump_proven",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w12",
+      "from": {
+       "block": "p2_on",
+       "port": "out"
+      },
+      "to": {
+       "block": "pump_proven",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w13",
+      "from": {
+       "block": "pumps",
+       "port": "pump1"
+      },
+      "to": {
+       "block": "req1",
+       "port": "s"
+      }
+     },
+     {
+      "id": "w14",
+      "from": {
+       "block": "one",
+       "port": "value"
+      },
+      "to": {
+       "block": "req1",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w15",
+      "from": {
+       "block": "zero",
+       "port": "value"
+      },
+      "to": {
+       "block": "req1",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w16",
+      "from": {
+       "block": "pumps",
+       "port": "pump2"
+      },
+      "to": {
+       "block": "requested",
+       "port": "s"
+      }
+     },
+     {
+      "id": "w17",
+      "from": {
+       "block": "two",
+       "port": "value"
+      },
+      "to": {
+       "block": "requested",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w18",
+      "from": {
+       "block": "req1",
+       "port": "out"
+      },
+      "to": {
+       "block": "requested",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w19",
+      "from": {
+       "block": "pumps",
+       "port": "pump1"
+      },
+      "to": {
+       "block": "o_p1",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w20",
+      "from": {
+       "block": "pumps",
+       "port": "pump2"
+      },
+      "to": {
+       "block": "o_p2",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w21",
+      "from": {
+       "block": "pump_proven",
+       "port": "out"
+      },
+      "to": {
+       "block": "o_proven",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w22",
+      "from": {
+       "block": "requested",
+       "port": "out"
+      },
+      "to": {
+       "block": "o_req",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w23",
+      "from": {
+       "block": "alternate",
+       "port": "out"
+      },
+      "to": {
+       "block": "o_lead",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w24",
+      "from": {
+       "block": "pumps",
+       "port": "pump1_fail"
+      },
+      "to": {
+       "block": "o_f1",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w25",
+      "from": {
+       "block": "pumps",
+       "port": "pump2_fail"
+      },
+      "to": {
+       "block": "o_f2",
+       "port": "in"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "suffix": "-dp",
+   "title": "Pump DP Control",
+   "note": "VFD speed on the loop DP setpoint, reset by terminal valve requests.",
+   "sheet": {
+    "schema": "bas-wiresheet/1",
+    "id": "",
+    "name": "",
+    "mode": "t3000",
+    "description": "",
+    "equipment": [],
+    "t3000": {
+     "device_instance": "{{instance}}",
+     "program_slot": "{{program_2}}",
+     "work_vars": [
+      "VAR90-128"
+     ]
+    },
+    "blocks": [
+     {
+      "id": "en",
+      "type": "t3_read",
+      "label": "Pumping Enable",
+      "params": {
+       "point": "{{p_enable}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 40
+      }
+     },
+     {
+      "id": "proven",
+      "type": "t3_read",
+      "label": "Run Proof (from Pump Sequence)",
+      "params": {
+       "point": "{{p_proven}}",
+       "value_type": "boolean",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 212
+      }
+     },
+     {
+      "id": "dp",
+      "type": "t3_read",
+      "label": "Loop Differential Pressure (input)",
+      "params": {
+       "point": "{{loop_dp}}",
+       "value_type": "number",
+       "unit": "psi"
+      },
+      "position": {
+       "x": 40,
+       "y": 384
+      }
+     },
+     {
+      "id": "req",
+      "type": "t3_read",
+      "label": "Terminal Valve Requests (variable)",
+      "params": {
+       "point": "{{valve_requests}}",
+       "value_type": "number",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 556
+      }
+     },
+     {
+      "id": "dp_reset",
+      "type": "hydronic_dp_reset",
+      "label": "DP Reset",
+      "params": {},
+      "position": {
+       "x": 380,
+       "y": 40
+      }
+     },
+     {
+      "id": "vfd",
+      "type": "pump_dp_control",
+      "label": "Pump DP Control",
+      "params": {
+       "proof_delay": 45
+      },
+      "position": {
+       "x": 720,
+       "y": 40
+      }
+     },
+     {
+      "id": "o_speed",
+      "type": "t3_write",
+      "label": "VFD Speed % (output)",
+      "params": {
+       "point": "{{vfd_speed}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 1060,
+       "y": 40
+      }
+     },
+     {
+      "id": "o_dpsp",
+      "type": "t3_write",
+      "label": "Active DP Setpoint (variable)",
+      "params": {
+       "point": "{{dp_sp}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 1060,
+       "y": 212
+      }
+     },
+     {
+      "id": "o_vfail",
+      "type": "t3_write",
+      "label": "Fail to Prove (variable)",
+      "params": {
+       "point": "{{vfd_fail}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 1060,
+       "y": 384
+      }
+     },
+     {
+      "id": "o_dpfail",
+      "type": "t3_write",
+      "label": "DP Sensor Fail (variable)",
+      "params": {
+       "point": "{{dp_sensor_fail}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 1060,
+       "y": 556
+      }
+     }
+    ],
+    "wires": [
+     {
+      "id": "w1",
+      "from": {
+       "block": "req",
+       "port": "value"
+      },
+      "to": {
+       "block": "dp_reset",
+       "port": "requests"
+      }
+     },
+     {
+      "id": "w2",
+      "from": {
+       "block": "proven",
+       "port": "value"
+      },
+      "to": {
+       "block": "dp_reset",
+       "port": "pump_on"
+      }
+     },
+     {
+      "id": "w3",
+      "from": {
+       "block": "dp",
+       "port": "value"
+      },
+      "to": {
+       "block": "vfd",
+       "port": "dp"
+      }
+     },
+     {
+      "id": "w4",
+      "from": {
+       "block": "dp_reset",
+       "port": "setpoint"
+      },
+      "to": {
+       "block": "vfd",
+       "port": "dp_sp"
+      }
+     },
+     {
+      "id": "w5",
+      "from": {
+       "block": "en",
+       "port": "value"
+      },
+      "to": {
+       "block": "vfd",
+       "port": "enable"
+      }
+     },
+     {
+      "id": "w6",
+      "from": {
+       "block": "proven",
+       "port": "value"
+      },
+      "to": {
+       "block": "vfd",
+       "port": "proof"
+      }
+     },
+     {
+      "id": "w7",
+      "from": {
+       "block": "vfd",
+       "port": "speed"
+      },
+      "to": {
+       "block": "o_speed",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w8",
+      "from": {
+       "block": "dp_reset",
+       "port": "setpoint"
+      },
+      "to": {
+       "block": "o_dpsp",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w9",
+      "from": {
+       "block": "vfd",
+       "port": "fail"
+      },
+      "to": {
+       "block": "o_vfail",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w10",
+      "from": {
+       "block": "vfd",
+       "port": "sensor_fail"
+      },
+      "to": {
+       "block": "o_dpfail",
+       "port": "in"
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

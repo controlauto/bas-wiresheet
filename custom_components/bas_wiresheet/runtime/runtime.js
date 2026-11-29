@@ -325,6 +325,36 @@
     st.prev = v;
     return { out: val(st.n || 0, "good") };
   };
+  /* Setpoint reset (trim and respond). Same steps as the controller program: one count per elapsed second. */
+  EVAL.trim_respond = function (b, inp, st, now) {
+    var p = b.params || {}, n = function (k, d) { var v = p[k]; return v === undefined || v === null || v === "" ? d : Number(v); };
+    var lo = n("min", 0.5), hi = n("max", 1.5), start = n("start", 1), every = n("interval_s", 120);
+    if (st.sp === undefined || st.sp === null || st.sp < lo || st.sp > hi) { st.sp = start; }
+    if (inp.enable !== undefined) {
+      if (!isGood(inp.enable)) { st.last = null; return { out: bad("invalid", "Trim & Respond: Enable " + (inp.enable.reason || "not valid")) }; }
+      if (inp.enable.v === false) { st.sp = start; st.count = 0; st.last = null; return { out: val(start, "good") }; }
+    }
+    var dt = st.last === null || st.last === undefined ? 0 : (now - st.last) / 1000;
+    st.last = now;
+    var e = propagate([inp.requests], "Trim & Respond");
+    if (e) return { out: e };   // the setpoint is held while the requests are not valid
+    st.count = (st.count || 0) + dt;
+    if (st.count >= every) {
+      st.count = 0;
+      var r = Number(inp.requests.v), mx = Math.abs(n("max_respond", 0.15));
+      var step = r < 0 ? 0 : r > 0 ? Math.max(-mx, Math.min(mx, r * n("respond", 0.06))) : n("trim", -0.05);
+      st.sp = Math.max(lo, Math.min(hi, st.sp + step));
+    }
+    return { out: val(st.sp, "good") };
+  };
+  EVAL.toggle = function (b, inp, st) {
+    var x = inp["in"], e = propagate([x], "Toggle");
+    if (e) { st.prev = null; return { out: e }; }
+    var v = x.v === true;
+    if (st.prev === false && v) st.on = !st.on;
+    st.prev = v;
+    return { out: val(!!st.on, "good") };
+  };
   function windowed(st, x, now, windowMs) {
     st.buf = st.buf || [];
     st.buf.push([now, x.v]);
@@ -624,6 +654,23 @@
       var c2 = JSON.parse(JSON.stringify(w)); c2.from = frm; outWires.push(c2);
     });
     flat.blocks = outBlocks; flat.wires = outWires;
+    if (hasMacros(flat, blocks)) { // an HVAC block built with another one (same rules as macros.py)
+      var inner = expandMacros(flat, blocks);
+      flat = inner.sheet;
+      var present = {}, merged = {};
+      flat.blocks.forEach(function (b) { present[b.id] = true; });
+      var top = function (k) { return Object.prototype.hasOwnProperty.call(origin, k) ? origin[k] : k; };
+      Object.keys(inner.origin).forEach(function (k) { merged[k] = top(inner.origin[k]); });
+      Object.keys(origin).forEach(function (k) { if (present[k]) merged[k] = origin[k]; });
+      Object.keys(outputs).forEach(function (mid) {
+        Object.keys(outputs[mid]).forEach(function (port) {
+          var ref = outputs[mid][port];
+          if (inner.outputs[ref[0]] && inner.outputs[ref[0]][ref[1]]) outputs[mid][port] = inner.outputs[ref[0]][ref[1]];
+        });
+      });
+      inner.issues.forEach(function (i) { issues.push(Object.assign({}, i, { block: top(i.block) })); });
+      origin = merged;
+    }
     return { sheet: flat, origin: origin, outputs: outputs, issues: issues };
   }
 
@@ -780,6 +827,7 @@
       return true;
     }
     function apply(ev, t) {
+      if (ev.point !== undefined) { rt.setPoint(ev.point, ev.value); return true; }  // controller point (T3000 sheets)
       if (ev.timestamps) { ent(ev.entity_id).ts_missing = ev.timestamps === "missing"; return true; }
       if (ev.unavailable) return write(ev.entity_id, "unavailable", t);
       if (ev.sample !== undefined) return write(ev.entity_id, String(ev.sample), t);
@@ -807,6 +855,7 @@
     var start = parseTs(scenario.start) || 0;
     var src = createSourceEmulator(rt);
     Object.keys(scenario.entities || {}).forEach(function (id) { src.configure(id, scenario.entities[id]); });
+    Object.keys(scenario.points || {}).forEach(function (p) { rt.setPoint(p, scenario.points[p]); });
     var evs = (scenario.events || []).slice().sort(function (a, b) { return a.t - b.t; });
     var ei = 0, timeline = [];
     var step = (scenario.step_s || 1) * 1000, end = start + scenario.duration_s * 1000;
