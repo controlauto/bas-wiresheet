@@ -48,3 +48,9 @@ test("no two programs of a template write the same point", () => {
     assert.equal(new Set(writes).size, writes.length, n);
   }
 });
+
+test("every heartbeat of a template needs a variable of its own", () => {
+  const ahu = load("hvac-ahu-vav-economizer"), pumps = load("hvac-hw-pumps");
+  assert.match(templateIssues(ahu, { ahu_fan_heartbeat: "VAR30" }).ahu_fan_heartbeat, /used twice/);
+  assert.match(templateIssues(pumps, { p_heartbeat: "VAR5" }).p_heartbeat, /used twice/);
+});

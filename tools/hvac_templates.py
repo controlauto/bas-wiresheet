@@ -119,7 +119,8 @@ def vav_terminal():
 # ---------------- 2. AHU: two programs (one does not fit in 2000 bytes) ----------------
 def ahu():
     shared = [("ahu_freeze", "Shared: Freeze Trip (variable)", "VAR20"), ("ahu_proven", "Shared: Supply Fan Proven (variable)", "VAR23"),
-              ("ahu_heartbeat", "Shared: Temperatures Heartbeat (variable used for nothing else)", "VAR30")]
+              ("ahu_heartbeat", "Shared: Temperatures Heartbeat (variable used for nothing else)", "VAR30"),
+              ("ahu_fan_heartbeat", "Shared: Fan and Resets Heartbeat (variable used for nothing else)", "VAR31")]
     a = Sheet("-fan", "AHU Fan and Resets", 1, "VAR50-89", "Supply fan with proof, supervision of the Temperatures program, duct static control and reset, filter alarm.")
     en = a.read("en", "fan_enable", "AHU Enable (variable)", "VAR1", boolean=True)
     st = a.read("status", "fan_status", "Supply Fan Status (input)", "IN1", boolean=True)
@@ -153,13 +154,22 @@ def ahu():
     a.write("o_fsens", "filter_sensor_fail", "Filter DP Sensor Fail (variable)", "VAR26", f"{flt}.sensor_fail", True)
     a.write("o_tlost", "temps_lost", "Temperatures Program Lost (variable)", "VAR27", f"{alive}.lost", True)
     a.write("o_tok", "temps_active", "Temperatures Program Active (variable)", "VAR28", f"{alive}.active", True)
+    fhb = a.add("heartbeat", "heartbeat", "Fan and Resets Heartbeat")
+    a.write("o_fbeat", "ahu_fan_heartbeat", "Shared: Fan and Resets Heartbeat (variable)", "VAR31", f"{fhb}.out")
 
-    b = Sheet("-temp", "AHU Temperatures", 2, "VAR90-128", "Freeze protection, SAT reset, economizer, heating and cooling valves; writes the activity heartbeat.")
+    b = Sheet("-temp", "AHU Temperatures", 2, "VAR90-128", "Freeze protection, SAT reset, economizer, heating and cooling valves; writes its heartbeat and supervises Fan and Resets.")
     oat = b.read("oat", "oat", "Outdoor Air Temp (input)", "IN4", "°F")
     rat = b.read("rat", "rat", "Return Air Temp (input)", "IN5", "°F")
     mat = b.read("mat", "mat", "Mixed Air Temp (input)", "IN6", "°F")
     satv = b.read("satt", "sat", "Supply Air Temp (input)", "IN7", "°F")
-    pv = b.read_shared("proven", "ahu_proven", "Supply Fan Proven (from AHU Fan)", boolean=True)
+    pvv = b.read_shared("proven_var", "ahu_proven", "Supply Fan Proven (from AHU Fan)", boolean=True)
+    # the fan program is supervised too: without it the proven flag is an old value, so it does not count (no latch:
+    # the outputs go to their safe position and come back on their own)
+    fbeat = b.read_shared("beat", "ahu_fan_heartbeat", "Fan and Resets Heartbeat")
+    always = b.const("always", True, "Recover by itself")
+    fana = b.node("fan_prog", "activity_monitor", {"signal": fbeat, "reset": always}, "Fan and Resets Program Activity", timeout_s=10)
+    running = b.node("proven", "and", {"a": pvv, "b": f"{fana}.active"}, "Fan Proven and Supervised")
+    pv = f"{running}.out"
     rst = b.read("freset", "freeze_reset", "Freeze Reset (variable)", "VAR4", boolean=True)
     creq = b.read("creq", "cooling_requests", "Cooling Requests from VAV boxes (variable)", "VAR3")
     sat = b.node("sat_reset", "sat_reset", {"requests": creq, "fan_on": pv}, "SAT Reset")
@@ -177,6 +187,7 @@ def ahu():
     hb = b.add("heartbeat", "heartbeat", "Temperatures Heartbeat")
     b.write("o_beat", "ahu_heartbeat", "Shared: Temperatures Heartbeat (variable)", "VAR30", f"{hb}.out")
     b.write("o_trip", "ahu_freeze", "Shared: Freeze Trip (variable)", "VAR20", f"{fz}.trip", True)
+    b.write("o_fanprog", "fan_program_active", "Fan and Resets Program Active (variable)", "VAR29", f"{fana}.active", True)
     b.write("o_satsp", "ahu_sat_sp", "Active SAT Setpoint (variable)", "VAR21", sp)
     b.write("o_damper", "oa_damper", "Outdoor Air Damper % (output)", "OUT3", f"{dmp}.out")
     b.write("o_htg", "heating_out", "Heating Valve % (output)", "OUT4", f"{hv}.valve")
@@ -184,8 +195,9 @@ def ahu():
     return template("hvac-ahu-vav-economizer", "AHU - VAV with Economizer",
                     "Supply fan with proof, duct static pressure control, static and SAT resets from VAV requests, economizer, heating and cooling valves, freeze "
                     "protection and filter alarm. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both. "
-                    "The fan runs only while the Temperatures program is active (heartbeat); if it stops, the fan stops until AHU Enable is turned off.",
-                    [a, b], shared, exclusive=("ahu_heartbeat",))
+                    "The fan runs only while the Temperatures program is active (heartbeat); if it stops, the fan stops until AHU Enable is turned off. "
+                    "If Fan and Resets stops, Temperatures closes the outdoor damper and disables the valves (freeze protection still opens heating).",
+                    [a, b], shared, exclusive=("ahu_heartbeat", "ahu_fan_heartbeat"))
 
 
 # ---------------- 3. Steam to hot water heat exchanger ----------------
@@ -228,7 +240,8 @@ def heat_exchanger():
 
 # ---------------- 4. Duplex VFD hot water pumps: two programs (one does not fit in 2000 bytes) ----------------
 def pumps():
-    shared = [("p_enable", "Pumping Enable (variable)", "VAR1"), ("p_proven", "Shared: Run Proof (variable)", "VAR5")]
+    shared = [("p_enable", "Pumping Enable (variable)", "VAR1"), ("p_proven", "Shared: Run Proof (variable)", "VAR5"),
+              ("p_heartbeat", "Shared: Pump Sequence Heartbeat (variable used for nothing else)", "VAR11")]
     a = Sheet("-seq", "Pump Sequence", 1, "VAR60-89", "Lead/lag with alternation on each stop and transfer on start failure.")
     en = a.read_shared("en", "p_enable", "Pumping Enable", boolean=True)
     p1 = a.read("pr1", "pump1_status", "Pump 1 Status (input)", "IN1", boolean=True)
@@ -244,22 +257,36 @@ def pumps():
     a.write("o_lead", "pump2_is_lead", "Pump 2 is Lead (variable)", "VAR10", lead2, True)
     a.write("o_f1", "pump1_fail", "Pump 1 Fail (variable)", "VAR6", f"{ll}.pump1_fail", True)
     a.write("o_f2", "pump2_fail", "Pump 2 Fail (variable)", "VAR7", f"{ll}.pump2_fail", True)
+    hb = a.add("heartbeat", "heartbeat", "Pump Sequence Heartbeat")
+    a.write("o_beat", "p_heartbeat", "Shared: Pump Sequence Heartbeat (variable)", "VAR11", f"{hb}.out")
 
     b = Sheet("-dp", "Pump DP Control", 2, "VAR90-128", "VFD speed on the loop DP setpoint, reset by terminal valve requests.")
     en2 = b.read_shared("en", "p_enable", "Pumping Enable", boolean=True)
-    pv = b.read_shared("proven", "p_proven", "Run Proof (from Pump Sequence)", boolean=True)
+    pvv = b.read_shared("proven_var", "p_proven", "Run Proof (from Pump Sequence)", boolean=True)
+    beat = b.read_shared("beat", "p_heartbeat", "Pump Sequence Heartbeat")
+    off = b.node("not_en", "not", {"in": en2}, "Pumping Off")
+    seq = b.node("seq", "activity_monitor", {"signal": beat, "reset": f"{off}.out"}, "Pump Sequence Program Activity", timeout_s=10)
+    proven = b.node("proven", "and", {"a": pvv, "b": f"{seq}.active"}, "Run Proof, Supervised")
+    run_en = b.node("vfd_en", "and", {"a": en2, "b": f"{seq}.active"}, "VFD Enable")
+    pv = f"{proven}.out"
     dp = b.read("dp", "loop_dp", "Loop Differential Pressure (input)", "IN3", "psi")
     req = b.read("req", "valve_requests", "Terminal Valve Requests (variable)", "VAR2")
     rs = b.node("dp_reset", "hydronic_dp_reset", {"requests": req, "pump_on": pv}, "DP Reset")
-    vfd = b.node("vfd", "pump_dp_control", {"dp": dp, "dp_sp": f"{rs}.setpoint", "enable": en2, "proof": pv}, "Pump DP Control", proof_delay=45)
-    b.write("o_speed", "vfd_speed", "VFD Speed % (output)", "OUT3", f"{vfd}.speed")
+    vfd = b.node("vfd", "pump_dp_control", {"dp": dp, "dp_sp": f"{rs}.setpoint", "enable": f"{run_en}.out", "proof": pv}, "Pump DP Control", proof_delay=45)
+    # sequence program lost: keep water moving at a fixed speed (the pump commands hold), until Pumping Enable is cycled
+    held = b.node("held", "and", {"a": f"{seq}.lost", "b": en2}, "Hold Speed")
+    fixed = b.const("hold_speed", 50, "Speed if Pump Sequence is lost", "%")
+    spd = b.node("speed", "select", {"s": f"{held}.out", "a": fixed, "b": f"{vfd}.speed"}, "VFD Speed")
+    b.write("o_speed", "vfd_speed", "VFD Speed % (output)", "OUT3", f"{spd}.out")
+    b.write("o_seqlost", "sequence_lost", "Pump Sequence Program Lost (variable)", "VAR12", f"{seq}.lost", True)
     b.write("o_dpsp", "dp_sp", "Active DP Setpoint (variable)", "VAR3", f"{rs}.setpoint")
     b.write("o_vfail", "vfd_fail", "Fail to Prove (variable)", "VAR8", f"{vfd}.fail", True)
     b.write("o_dpfail", "dp_sensor_fail", "DP Sensor Fail (variable)", "VAR9", f"{vfd}.sensor_fail", True)
     return template("hvac-hw-pumps", "Hot Water Pumps - Duplex VFD",
                     "Lead/lag pumps alternated on each stop, transfer on start failure, VFD speed holding the loop DP setpoint reset by terminal valve requests. "
                     "Requested pump, run proof, active DP and each pump failure are published in variables. T3000: two programs on one controller "
-                    "(one program cannot hold it), linked by shared variables. Load both.", [a, b], shared)
+                    "(one program cannot hold it), linked by shared variables. Load both. If Pump Sequence stops, the VFD holds a fixed speed until Pumping "
+                    "Enable is turned off.", [a, b], shared, exclusive=("p_heartbeat",))
 
 
 # ---------------- simulation demo: a VAV box request moves the AHU static setpoint and the fan ----------------
