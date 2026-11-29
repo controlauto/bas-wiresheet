@@ -37,7 +37,7 @@ from .const import (
     CONF_EDITORS, CONF_NODERED_TEST, DOMAIN, PANEL_ICON, PANEL_TITLE, PANEL_URL_PATH,
     PREVIEW_TTL_S, STATIC_URL, TARGET_PRODUCTION, TARGET_TEST, VERSION,
 )
-from . import t3000, t3000_alarms, t3000_bacnet, t3000_basic, t3000_import, t3000_points, t3000_policy, t3000_settings, t3000_snapshot, t3000_tables, t3000_toolchain
+from . import t3000, t3000_alarms, t3000_bacnet, t3000_basic, t3000_import, t3000_points, t3000_policy, t3000_settings, t3000_sim, t3000_snapshot, t3000_tables, t3000_toolchain
 from .controller_tools import AlarmWatch, SnapshotStore
 from .t3000_policy import make_guard
 from . import exposure, mapping, program_watch, protection, slots
@@ -80,7 +80,21 @@ T3_DEVICE_SCHEMA = vol.Schema({
     # under every setting.
     vol.Optional("access", default="restricted"): vol.In(["restricted", "full"]),
 })
+# Virtual controller inside Home Assistant (t3000_sim): answers like a real panel, programs run in T3000's interpreter.
+T3_SIM_SCHEMA = vol.Schema({
+    vol.Optional("name"): cv.string,
+    vol.Optional("model", default="T3-BB"): vol.In(list(t3000.MODEL_PROFILES)),
+    vol.Optional("bind", default="127.0.0.1"): vol.Match(r"^\d{1,3}(\.\d{1,3}){3}$"),
+    vol.Optional("port", default=t3000_sim.DEFAULT_PORT): vol.All(vol.Coerce(int), vol.Range(min=1024, max=65535)),
+    vol.Optional("scan_ms", default=1000): vol.All(vol.Coerce(int), vol.Range(min=100, max=10000)),
+    vol.Optional("access", default="full"): vol.In(["restricted", "full"]),
+    vol.Optional("locked", default=[]): vol.All(cv.ensure_list, [vol.All(cv.string, vol.Upper, T3_RANGE)]),
+    vol.Optional("sandbox", default=[]): vol.All(cv.ensure_list, [vol.All(cv.string, vol.Upper, T3_RANGE)]),
+    # simulated sensors that follow a Home Assistant entity: input number -> entity id
+    vol.Optional("inputs", default={}): {vol.All(vol.Coerce(int), vol.Range(min=1, max=64)): cv.entity_id},
+})
 T3000_SCHEMA = vol.Schema({vol.Optional("devices", default={}): {vol.Coerce(int): T3_DEVICE_SCHEMA},
+                           vol.Optional("simulators", default={}): {vol.All(vol.Coerce(int), vol.Range(min=1, max=4194302)): T3_SIM_SCHEMA},
                            # Applies "full" access to every BACnet controller in Home Assistant, including ones added later.
                            vol.Optional("full_access_all_devices", default=False): cv.boolean,
                            # BACnet network number -> router IP[:port], for TEMCO controllers on MS/TP (address "network:mac").
@@ -161,7 +175,10 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
 def _apply_conf(hass: HomeAssistant, conf: dict) -> None:
     """Access and controller settings take effect at once (they are read on every command)."""
     data = hass.data[DOMAIN]
+    conf = _with_simulators(conf)
     data["conf"] = conf
+    if "simulators" in data:
+        hass.async_create_task(data["simulators"].apply(conf.get("t3000", {}).get("simulators", {})))
     t3000_policy.set_site_patterns(conf.get("t3000", {}).get("locked_equipment", []))
     if conf.get("t3000", {}).get("unlock_protected_points"):
         _LOGGER.warning("BAS Wire Sheet: unlock_protected_points no longer unlocks safety or Commissioning Pending points; remove it")
@@ -174,6 +191,53 @@ def _apply_conf(hass: HomeAssistant, conf: dict) -> None:
         watch.interval_s = conf.get("t3000", {}).get("alarm_poll_s", 60)
         watch.start()
     data.pop("t3_settings", None)
+
+
+def _with_simulators(conf: dict) -> dict:
+    """Virtual controllers appear under t3000: devices, reached at their own address."""
+    t3 = conf.get("t3000") or {}
+    if not t3.get("simulators"):
+        return conf
+    return {**conf, "t3000": t3000_sim.merge_devices(t3)}
+
+
+SIM_SET_INPUT_SCHEMA = vol.Schema({
+    vol.Required("instance"): vol.Coerce(int),
+    vol.Required("input"): vol.All(vol.Coerce(int), vol.Range(min=1, max=64)),
+    vol.Optional("value"): vol.Coerce(float),
+    vol.Optional("status"): vol.In(list(t3000_sim.SENSOR_STATES)),
+})
+SIM_INSTANCE_SCHEMA = vol.Schema({vol.Required("instance"): vol.Coerce(int)})
+
+
+def _register_sim_services(hass: HomeAssistant) -> None:
+    """Admin services for the virtual controllers: the simulated field (sensors) and the panel's power switch."""
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.service import async_register_admin_service
+
+    def _sim(call):
+        try:
+            return hass.data[DOMAIN]["simulators"].get(call.data["instance"])
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def set_input(call) -> None:
+        try:
+            _sim(call).set_sensor(call.data["input"], call.data.get("value"), call.data.get("status"))
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def power_cycle(call) -> None:
+        await _sim(call).power_cycle()
+
+    async def factory_reset(call) -> None:
+        await _sim(call).factory_reset()
+
+    if hass.services.has_service(DOMAIN, "simulator_set_input"):
+        return
+    async_register_admin_service(hass, DOMAIN, "simulator_set_input", set_input, SIM_SET_INPUT_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "simulator_power_cycle", power_cycle, SIM_INSTANCE_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, "simulator_factory_reset", factory_reset, SIM_INSTANCE_SCHEMA)
 
 
 def _register_mcp(hass: HomeAssistant) -> None:
@@ -201,11 +265,21 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         _LOGGER.warning("BAS Wire Sheet: unlock_protected_points no longer unlocks safety or Commissioning Pending points; remove it")
     for p in await repo.recover_transfers():
         _LOGGER.warning("BAS Wire Sheet: a transfer to %s was interrupted; read the controller and reconcile", p.get("target"))
+    conf = _with_simulators(conf)
     data: dict[str, Any] = {
         "repo": repo, "conf": conf, "previews": {}, "live": {},
         "nodered": {TARGET_TEST: NodeRedClient(async_get_clientsession(hass), {**conf[CONF_NODERED_TEST]})} if CONF_NODERED_TEST in conf else {},
     }
     hass.data[DOMAIN] = data
+    sims = t3000_sim.SimulatorManager(hass)
+    data["simulators"] = sims
+    await sims.apply(conf.get("t3000", {}).get("simulators", {}))
+    _register_sim_services(hass)
+
+    async def _sims_stop(_event=None) -> None:
+        await sims.stop()
+
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _sims_stop)
     data["templates"] = await hass.async_add_executor_job(_load_templates)
     _register_mcp(hass)
     t3000_policy.set_site_patterns(conf.get("t3000", {}).get("locked_equipment", []))
@@ -317,7 +391,7 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         require_admin=False,
         config={"version": VERSION},
     )
-    for handler in (ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview,
+    for handler in (ws_sim_status, ws_sim_control, ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview,
                     ws_t3_send_preview, ws_t3_expose_status, ws_t3_expose_assign, ws_t3_expose_init, ws_t3_expose_set,
                     ws_t3_reconcile_apply, ws_list, ws_get, ws_validate, ws_save_draft, ws_import, ws_commit, ws_restore,
                     ws_deploy_preview, ws_deploy, ws_rollback, ws_target_status, ws_subscribe_live, ws_push_result,
@@ -429,6 +503,48 @@ def ws_config_info(hass, connection, msg):
                     "full_access_all_devices": t3.get("full_access_all_devices"), "unlock_protected_points": t3.get("unlock_protected_points"),
                     "program_watch_time": t3.get("program_watch_time"), "editors": len(plain.get("editors", [])),
                     "nodered": bool(plain.get(CONF_NODERED_TEST))}})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/sim_status", vol.Optional("instance"): vol.Coerce(int)})
+@callback
+def ws_sim_status(hass, connection, msg):
+    """Virtual controllers: simulated sensors, outputs, variables and programs (read only)."""
+    sims = hass.data[DOMAIN].get("simulators")
+    items = [s.status() for i, s in sorted((sims.sims if sims else {}).items()) if msg.get("instance") in (None, i)]
+    connection.send_result(msg["id"], {"simulators": items})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/sim_control", vol.Required("instance"): vol.Coerce(int),
+                                  vol.Required("action"): vol.In(["set_input", "power_cycle", "factory_reset"]),
+                                  vol.Optional("input"): vol.All(vol.Coerce(int), vol.Range(min=1, max=64)),
+                                  vol.Optional("value"): vol.Coerce(float), vol.Optional("status"): vol.In(list(t3000_sim.SENSOR_STATES)),
+                                  vol.Optional("confirm"): str})
+@websocket_api.async_response
+async def ws_sim_control(hass, connection, msg):
+    """Simulated field changes on a virtual controller (admins). Factory reset erases its programs: type RESET."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Only administrators change a virtual controller")
+        return
+    try:
+        sim = hass.data[DOMAIN]["simulators"].get(msg["instance"])
+        if msg["action"] == "set_input":
+            if "input" not in msg:
+                raise ValueError("input is required")
+            result = sim.set_sensor(msg["input"], msg.get("value"), msg.get("status"))
+        elif msg["action"] == "power_cycle":
+            await sim.power_cycle()
+            result = {"ok": True}
+        else:
+            if msg.get("confirm") != "RESET":
+                raise ValueError("Type RESET to erase the virtual controller's programs and points")
+            await sim.factory_reset()
+            result = {"ok": True}
+    except (ValueError, KeyError) as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    await _repo(hass).add_audit({"action": f"sim_{msg['action']}", "instance": msg["instance"], "by": connection.user.name,
+                           **{k: msg[k] for k in ("input", "value", "status") if k in msg}})
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_make_editable", vol.Required("sheet_id"): str,
@@ -575,6 +691,8 @@ async def ws_catalog(hass, connection, msg):
         "mcp": {"enabled": mcp_policy.settings(hass.data[DOMAIN]["conf"])["enabled"]},
         "access_policy": {k: bool(hass.data[DOMAIN]["conf"].get("t3000", {}).get(k))
                           for k in ("unrestricted", "full_access_all_devices", "unlock_protected_points")},
+        "simulators": sorted((hass.data[DOMAIN].get("simulators").sims if hass.data[DOMAIN].get("simulators") else {})),
+        "is_admin": bool(connection.user and connection.user.is_admin),
         "runtime_url": f"{STATIC_URL}/runtime/runtime.js", "targets": targets,
         "production": {"available": False, "reason": "Production publish is locked pending explicit approval"},
     })

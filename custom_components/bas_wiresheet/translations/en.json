@@ -139,5 +139,49 @@
       "bad_router": "Use network=router IP, one per line",
       "bad_pattern": "Not a valid regular expression"
     }
+  },
+  "services": {
+    "simulator_set_input": {
+      "name": "Set simulated sensor",
+      "description": "Sets what a sensor on an input of a virtual controller reads, or makes it an open or short circuit.",
+      "fields": {
+        "instance": {
+          "name": "Device instance",
+          "description": "BACnet device instance of the virtual controller."
+        },
+        "input": {
+          "name": "Input",
+          "description": "Input number (IN1 = 1)."
+        },
+        "value": {
+          "name": "Value",
+          "description": "Engineering value the sensor reads (the input's calibration is added, as on the panel)."
+        },
+        "status": {
+          "name": "Sensor status",
+          "description": "ok, open or short. An open or short sensor raises the firmware alarm and the input keeps its last value."
+        }
+      }
+    },
+    "simulator_power_cycle": {
+      "name": "Power cycle virtual controller",
+      "description": "Restarts the virtual controller's programs from their first scan. Programs and values are kept.",
+      "fields": {
+        "instance": {
+          "name": "Device instance",
+          "description": "BACnet device instance of the virtual controller."
+        }
+      }
+    },
+    "simulator_factory_reset": {
+      "name": "Factory reset virtual controller",
+      "description": "Erases the virtual controller's programs, points, schedules, PID loops and alarms.",
+      "fields": {
+        "instance": {
+          "name": "Device instance",
+          "description": "BACnet device instance of the virtual controller."
+        }
+      }
+    }
   }
 }

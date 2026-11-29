@@ -73,7 +73,8 @@ def options_to_conf(options: dict) -> dict:
         "t3000": {"full_access_all_devices": bool(o["full_access_all_devices"]), "unlock_protected_points": bool(o["unlock_protected_points"]),
                   "unrestricted": bool(o.get("unrestricted", False)),
                   "program_watch": bool(o["program_watch"]), "program_watch_time": o["program_watch_time"], "alarm_poll_s": int(o["alarm_poll_s"]),
-                  "mstp_routers": routers, "locked_equipment": locked, "devices": devices},
+                  "mstp_routers": routers, "locked_equipment": locked, "devices": devices,
+                  **({"simulators": dict(o["simulators"])} if isinstance(o.get("simulators"), dict) and o["simulators"] else {})},
     }
     conf["mcp"] = {"enabled": bool((o.get("mcp") or {}).get("enabled")), "families": list((o.get("mcp") or {}).get("families") or []),
                    "agent_users": list((o.get("mcp") or {}).get("agent_users") or [])}
@@ -103,6 +104,9 @@ def conf_to_options(conf: dict) -> dict:
            "alarm_poll_s": int(t3.get("alarm_poll_s", 60)),
            "mstp_routers": "\n".join(f"{k}={v}" for k, v in (t3.get("mstp_routers") or {}).items()),
            "locked_equipment": locked_items(t3.get("locked_equipment") or []), "devices": devices}
+    if t3.get("simulators"):  # virtual controllers: kept as given (validated again by CONFIG_SCHEMA)
+        out["simulators"] = {str(k): {kk: (dict((str(i), e) for i, e in vv.items()) if kk == "inputs" else vv) for kk, vv in v.items()}
+                             for k, v in t3["simulators"].items()}
     nr = conf.get("nodered_test")
     if nr:
         out["nodered"] = {k: v for k, v in nr.items() if v not in (None, "")}

@@ -711,6 +711,8 @@ TOOLS: list[Tool] = [
     _t("list_sheets", BASE, "Find sheets with their recorded slots, verification and conflicts.", {O("query"): S, O("mode"): vol.In(["monitoring", "t3000"])}, ("list",), t_list_sheets),
     _t("get_sheet", BASE, "Draft, revisions, deployments, access and runtime of a sheet, or one revision.", {R("sheet_id"): S, O("revision"): I}, ("get",), passthrough("get")),
     _t("export_sheet", BASE, "The sheet as importable JSON.", {R("sheet_id"): S, O("revision"): I}, ("get",), t_export_sheet),
+    _t("simulator_status", BASE, "Virtual controllers running inside Home Assistant: simulated sensors, outputs, variables and programs (read only).",
+       {O("instance"): I}, ("sim_status",), passthrough("sim_status")),
     _t("block_catalog", BASE, "All blocks, including HVAC components; give type for ports and parameters.", {O("category"): S, O("type"): S}, ("catalog",), t_catalog),
     _t("list_templates", BASE, "Templates, or the inputs of one template.", {O("template_id"): S}, ("templates",), t_templates),
     _t("check_template_values", BASE, "Check a T3000 template's point mapping without saving anything.",
@@ -837,5 +839,6 @@ TOOLS: list[Tool] = [
 NOT_EXPOSED = {
     "push_result": "Runtime-to-integration channel of the generated Node-RED tab (admin token), not an operator function",
     "t3_send_check": "Earlier form of Send; send_program uses t3_send_preview",
+    "sim_control": "Simulated field changes on a virtual controller: panel Simulator view or the simulator_set_input service (administrators)",
     "t3_program_control": "Start/stop/remove by sheet; the slot tools start_program, stop_program and remove_program cover it",
 }

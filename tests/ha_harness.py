@@ -126,6 +126,8 @@ async def build(tmp_path, controller, t3000=None, extra_conf=None) -> Lab:
     hass = HomeAssistant(str(tmp_path))
     hass.config_entries = ConfigEntries(hass, {})
     await hass.config_entries.async_initialize()
+    if hasattr(dr, "async_setup"):  # Home Assistant 2026.11+ creates the device registry before loading it
+        dr.async_setup(hass)
     await dr.async_load(hass)
     await er.async_load(hass)
     hass.auth = SimpleNamespace(async_get_user=_get_user, async_get_users=_get_users, async_get_refresh_token=_get_token)
