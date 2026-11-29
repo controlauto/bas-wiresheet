@@ -2,7 +2,7 @@
  "template": {
   "id": "hvac-hw-pumps",
   "name": "Hot Water Pumps - Duplex VFD",
-  "description": "Lead/lag pumps alternated on each stop, transfer on start failure, VFD speed holding the loop DP setpoint reset by terminal valve requests. Requested pump, run proof, active DP and each pump failure are published in variables. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both.",
+  "description": "Lead/lag pumps alternated on each stop, transfer on start failure, VFD speed holding the loop DP setpoint reset by terminal valve requests. Requested pump, run proof, active DP and each pump failure are published in variables. T3000: two programs on one controller (one program cannot hold it), linked by shared variables. Load both. If Pump Sequence stops, the VFD holds a fixed speed until Pumping Enable is turned off.",
   "mode": "t3000",
   "inputs": [
    {
@@ -34,6 +34,13 @@
     "label": "Shared: Run Proof (variable)",
     "kind": "point",
     "default": "VAR5"
+   },
+   {
+    "key": "p_heartbeat",
+    "label": "Shared: Pump Sequence Heartbeat (variable used for nothing else)",
+    "kind": "point",
+    "default": "VAR11",
+    "exclusive": true
    },
    {
     "key": "pump1_status",
@@ -100,6 +107,12 @@
     "label": "VFD Speed % (output)",
     "kind": "point",
     "default": "OUT3"
+   },
+   {
+    "key": "sequence_lost",
+    "label": "Pump Sequence Program Lost (variable)",
+    "kind": "point",
+    "default": "VAR12"
    },
    {
     "key": "dp_sp",
@@ -397,6 +410,29 @@
        "x": 2080,
        "y": 1072
       }
+     },
+     {
+      "id": "heartbeat",
+      "type": "heartbeat",
+      "label": "Pump Sequence Heartbeat",
+      "params": {},
+      "position": {
+       "x": 40,
+       "y": 1072
+      }
+     },
+     {
+      "id": "o_beat",
+      "type": "t3_write",
+      "label": "Shared: Pump Sequence Heartbeat (variable)",
+      "params": {
+       "point": "{{p_heartbeat}}",
+       "value_type": "number"
+      },
+      "position": {
+       "x": 2080,
+       "y": 1244
+      }
      }
     ],
     "wires": [
@@ -674,6 +710,17 @@
        "block": "o_f2",
        "port": "in"
       }
+     },
+     {
+      "id": "w26",
+      "from": {
+       "block": "heartbeat",
+       "port": "out"
+      },
+      "to": {
+       "block": "o_beat",
+       "port": "in"
+      }
      }
     ]
    }
@@ -712,7 +759,7 @@
       }
      },
      {
-      "id": "proven",
+      "id": "proven_var",
       "type": "t3_read",
       "label": "Run Proof (from Pump Sequence)",
       "params": {
@@ -726,6 +773,62 @@
       }
      },
      {
+      "id": "beat",
+      "type": "t3_read",
+      "label": "Pump Sequence Heartbeat",
+      "params": {
+       "point": "{{p_heartbeat}}",
+       "value_type": "number",
+       "unit": ""
+      },
+      "position": {
+       "x": 40,
+       "y": 384
+      }
+     },
+     {
+      "id": "not_en",
+      "type": "not",
+      "label": "Pumping Off",
+      "params": {},
+      "position": {
+       "x": 380,
+       "y": 40
+      }
+     },
+     {
+      "id": "seq",
+      "type": "activity_monitor",
+      "label": "Pump Sequence Program Activity",
+      "params": {
+       "timeout_s": 10
+      },
+      "position": {
+       "x": 720,
+       "y": 40
+      }
+     },
+     {
+      "id": "proven",
+      "type": "and",
+      "label": "Run Proof, Supervised",
+      "params": {},
+      "position": {
+       "x": 1060,
+       "y": 40
+      }
+     },
+     {
+      "id": "vfd_en",
+      "type": "and",
+      "label": "VFD Enable",
+      "params": {},
+      "position": {
+       "x": 1060,
+       "y": 278
+      }
+     },
+     {
       "id": "dp",
       "type": "t3_read",
       "label": "Loop Differential Pressure (input)",
@@ -736,7 +839,7 @@
       },
       "position": {
        "x": 40,
-       "y": 384
+       "y": 556
       }
      },
      {
@@ -750,7 +853,7 @@
       },
       "position": {
        "x": 40,
-       "y": 556
+       "y": 728
       }
      },
      {
@@ -759,7 +862,7 @@
       "label": "DP Reset",
       "params": {},
       "position": {
-       "x": 380,
+       "x": 1400,
        "y": 40
       }
      },
@@ -771,7 +874,41 @@
        "proof_delay": 45
       },
       "position": {
-       "x": 720,
+       "x": 1740,
+       "y": 40
+      }
+     },
+     {
+      "id": "held",
+      "type": "and",
+      "label": "Hold Speed",
+      "params": {},
+      "position": {
+       "x": 1060,
+       "y": 516
+      }
+     },
+     {
+      "id": "hold_speed",
+      "type": "constant",
+      "label": "Speed if Pump Sequence is lost",
+      "params": {
+       "value_type": "number",
+       "value": 50,
+       "unit": "%"
+      },
+      "position": {
+       "x": 40,
+       "y": 900
+      }
+     },
+     {
+      "id": "speed",
+      "type": "select",
+      "label": "VFD Speed",
+      "params": {},
+      "position": {
+       "x": 2080,
        "y": 40
       }
      },
@@ -784,8 +921,21 @@
        "value_type": "number"
       },
       "position": {
-       "x": 1060,
+       "x": 2420,
        "y": 40
+      }
+     },
+     {
+      "id": "o_seqlost",
+      "type": "t3_write",
+      "label": "Pump Sequence Program Lost (variable)",
+      "params": {
+       "point": "{{sequence_lost}}",
+       "value_type": "boolean"
+      },
+      "position": {
+       "x": 2420,
+       "y": 212
       }
      },
      {
@@ -797,8 +947,8 @@
        "value_type": "number"
       },
       "position": {
-       "x": 1060,
-       "y": 212
+       "x": 2420,
+       "y": 384
       }
      },
      {
@@ -810,8 +960,8 @@
        "value_type": "boolean"
       },
       "position": {
-       "x": 1060,
-       "y": 384
+       "x": 2420,
+       "y": 556
       }
      },
      {
@@ -823,14 +973,91 @@
        "value_type": "boolean"
       },
       "position": {
-       "x": 1060,
-       "y": 556
+       "x": 2420,
+       "y": 728
       }
      }
     ],
     "wires": [
      {
       "id": "w1",
+      "from": {
+       "block": "en",
+       "port": "value"
+      },
+      "to": {
+       "block": "not_en",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w2",
+      "from": {
+       "block": "beat",
+       "port": "value"
+      },
+      "to": {
+       "block": "seq",
+       "port": "signal"
+      }
+     },
+     {
+      "id": "w3",
+      "from": {
+       "block": "not_en",
+       "port": "out"
+      },
+      "to": {
+       "block": "seq",
+       "port": "reset"
+      }
+     },
+     {
+      "id": "w4",
+      "from": {
+       "block": "proven_var",
+       "port": "value"
+      },
+      "to": {
+       "block": "proven",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w5",
+      "from": {
+       "block": "seq",
+       "port": "active"
+      },
+      "to": {
+       "block": "proven",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w6",
+      "from": {
+       "block": "en",
+       "port": "value"
+      },
+      "to": {
+       "block": "vfd_en",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w7",
+      "from": {
+       "block": "seq",
+       "port": "active"
+      },
+      "to": {
+       "block": "vfd_en",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w8",
       "from": {
        "block": "req",
        "port": "value"
@@ -841,10 +1068,10 @@
       }
      },
      {
-      "id": "w2",
+      "id": "w9",
       "from": {
        "block": "proven",
-       "port": "value"
+       "port": "out"
       },
       "to": {
        "block": "dp_reset",
@@ -852,7 +1079,7 @@
       }
      },
      {
-      "id": "w3",
+      "id": "w10",
       "from": {
        "block": "dp",
        "port": "value"
@@ -863,7 +1090,7 @@
       }
      },
      {
-      "id": "w4",
+      "id": "w11",
       "from": {
        "block": "dp_reset",
        "port": "setpoint"
@@ -874,10 +1101,10 @@
       }
      },
      {
-      "id": "w5",
+      "id": "w12",
       "from": {
-       "block": "en",
-       "port": "value"
+       "block": "vfd_en",
+       "port": "out"
       },
       "to": {
        "block": "vfd",
@@ -885,10 +1112,10 @@
       }
      },
      {
-      "id": "w6",
+      "id": "w13",
       "from": {
        "block": "proven",
-       "port": "value"
+       "port": "out"
       },
       "to": {
        "block": "vfd",
@@ -896,10 +1123,65 @@
       }
      },
      {
-      "id": "w7",
+      "id": "w14",
+      "from": {
+       "block": "seq",
+       "port": "lost"
+      },
+      "to": {
+       "block": "held",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w15",
+      "from": {
+       "block": "en",
+       "port": "value"
+      },
+      "to": {
+       "block": "held",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w16",
+      "from": {
+       "block": "held",
+       "port": "out"
+      },
+      "to": {
+       "block": "speed",
+       "port": "s"
+      }
+     },
+     {
+      "id": "w17",
+      "from": {
+       "block": "hold_speed",
+       "port": "value"
+      },
+      "to": {
+       "block": "speed",
+       "port": "a"
+      }
+     },
+     {
+      "id": "w18",
       "from": {
        "block": "vfd",
        "port": "speed"
+      },
+      "to": {
+       "block": "speed",
+       "port": "b"
+      }
+     },
+     {
+      "id": "w19",
+      "from": {
+       "block": "speed",
+       "port": "out"
       },
       "to": {
        "block": "o_speed",
@@ -907,7 +1189,18 @@
       }
      },
      {
-      "id": "w8",
+      "id": "w20",
+      "from": {
+       "block": "seq",
+       "port": "lost"
+      },
+      "to": {
+       "block": "o_seqlost",
+       "port": "in"
+      }
+     },
+     {
+      "id": "w21",
       "from": {
        "block": "dp_reset",
        "port": "setpoint"
@@ -918,7 +1211,7 @@
       }
      },
      {
-      "id": "w9",
+      "id": "w22",
       "from": {
        "block": "vfd",
        "port": "fail"
@@ -929,7 +1222,7 @@
       }
      },
      {
-      "id": "w10",
+      "id": "w23",
       "from": {
        "block": "vfd",
        "port": "sensor_fail"

@@ -264,11 +264,12 @@ def test_exposing_hvac_parameters_within_the_program_size():
 def test_ahu_template_freeze_trip_stops_fan_closes_damper_opens_heating(tmp_path):
     tpl = json.loads((COMP / "templates" / "hvac-ahu-vav-economizer.json").read_text())
     temp = fill(tpl, 1)
-    js, vm = run_both(temp, [(10, {"IN4": 50, "IN5": 72, "IN6": 60, "IN7": 55, "VAR3": 0, "VAR23": 1, "VAR4": 0}),
-                             (8, {"IN6": 34})], ["VAR20", "OUT3", "OUT4", "OUT5"], tmp_path)
+    phases = [(1, {"IN4": 50, "IN5": 72, "IN6": 60, "IN7": 55, "VAR3": 0, "VAR23": 1, "VAR4": 0, "VAR31": 0}),
+              *beats(10, "VAR31", 1), *beats(8, "VAR31", 50, IN6=34)]
+    js, vm = run_both(temp, phases, ["VAR20", "OUT3", "OUT4", "OUT5"], tmp_path)
     for rows in (js, vm):
-        assert rows[0]["VAR20"] == 0, rows
-        assert (rows[1]["VAR20"], rows[1]["OUT3"], rows[1]["OUT4"], rows[1]["OUT5"]) == (1, 0, 100, 0), rows
+        assert rows[10]["VAR20"] == 0 and rows[10]["OUT3"] > 0, rows[10]
+        assert (rows[-1]["VAR20"], rows[-1]["OUT3"], rows[-1]["OUT4"], rows[-1]["OUT5"]) == (1, 0, 100, 0), rows[-1]
     fan = fill(tpl, 0)
     beat = [(1, {"VAR30": k}) for k in range(1, 9)]
     js, vm = run_both(fan, [(1, {"VAR1": 1, "IN1": 1, "VAR20": 0, "VAR30": 0}), *beat, (1, {"VAR30": 9, "VAR20": 1})], ["OUT1", "OUT2"], tmp_path)
@@ -372,3 +373,55 @@ def test_temperatures_program_writes_a_changing_heartbeat(tmp_path):
     for rows in (js, vm):
         values = [r["VAR30"] for r in rows]
         assert all(b != a for a, b in zip(values, values[1:])), values
+
+
+# ---------------- the second program supervises the first one ----------------
+def beats(n, point, start=1, **values):
+    """One phase per second with the given heartbeat variable changing."""
+    return [(1, {**(values if k == 0 else {}), point: start + k}) for k in range(n)]
+
+
+def quiet(n, **values):
+    return [(1, dict(values) if k == 0 else {}) for k in range(n)]
+
+
+def test_ahu_temperatures_goes_safe_when_fan_program_stops_and_recovers_by_itself(tmp_path):
+    temp = fill(AHU, 1)
+    start = {"IN4": 55, "IN5": 72, "IN6": 60, "IN7": 50, "VAR3": 0, "VAR4": 0, "VAR23": 1, "VAR31": 0}
+    phases = [(1, start), *quiet(12),                    # 0-12: no fan heartbeat yet, VAR23 = 1 kept from before
+              *beats(30, "VAR31", 1),                    # 13-42: fan program running
+              *quiet(15),                                # 43-57: it stops, VAR23 stays 1
+              *quiet(1, IN6=34), *quiet(8),              # 58-66: freeze while it is stopped
+              *beats(30, "VAR31", 100, IN6=60, VAR4=1),  # 67-96: back, freeze reset
+              *beats(10, "VAR31", 200, VAR4=0)]
+    js, vm = run_both(temp, phases, ["OUT3", "OUT4", "OUT5", "VAR29", "VAR20"], tmp_path)
+    for rows in (js, vm):
+        assert all((r["OUT3"], r["OUT4"], r["OUT5"], r["VAR29"]) == (0, 0, 0, 0) for r in rows[:13]), rows[:13]
+        assert rows[42]["VAR29"] == 1 and rows[42]["OUT3"] > 0 and rows[42]["OUT4"] > 0, rows[42]
+        assert (rows[57]["OUT3"], rows[57]["OUT4"], rows[57]["OUT5"], rows[57]["VAR29"]) == (0, 0, 0, 0), ("safe position", rows[57])
+        assert (rows[66]["VAR20"], rows[66]["OUT3"], rows[66]["OUT4"]) == (1, 0, 100), ("freeze still opens heating", rows[66])
+        assert rows[-1]["VAR29"] == 1 and rows[-1]["VAR20"] == 0 and rows[-1]["OUT3"] > 0, ("recovers by itself", rows[-1])
+
+
+def test_pump_dp_program_holds_a_fixed_speed_when_the_sequence_program_stops(tmp_path):
+    dp = fill(json.loads((COMP / "templates" / "hvac-hw-pumps.json").read_text()), 1)
+    phases = [(1, {"VAR1": 1, "VAR5": 1, "IN3": 30, "VAR2": 0, "VAR11": 0}), *quiet(10),   # 0-10: no heartbeat yet
+              *beats(25, "VAR11", 1),                      # 11-35: sequence running, DP above setpoint
+              *quiet(15),                                  # 36-50: it stops, VAR5 stays 1
+              *beats(10, "VAR11", 100),                    # 51-60: back: still held
+              *quiet(3, VAR1=0), *beats(20, "VAR11", 200, VAR1=1)]   # 61-63 off, 64-83 on again
+    js, vm = run_both(dp, phases, ["OUT3", "VAR12"], tmp_path)
+    for rows in (js, vm):
+        assert all((r["OUT3"], r["VAR12"]) == (0, 0) for r in rows[:11]), rows[:11]
+        assert rows[35]["VAR12"] == 0 and rows[35]["OUT3"] == 30, ("normal control at minimum speed", rows[35])
+        assert (rows[50]["OUT3"], rows[50]["VAR12"]) == (50, 1), ("lost: fixed speed", rows[50])
+        assert (rows[60]["OUT3"], rows[60]["VAR12"]) == (50, 1), ("held until Pumping Enable is cycled", rows[60])
+        assert (rows[63]["OUT3"], rows[63]["VAR12"]) == (0, 0), rows[63]
+        assert rows[-1]["VAR12"] == 0 and rows[-1]["OUT3"] == 30, rows[-1]
+
+
+def test_both_directions_write_their_own_heartbeat():
+    for name, beat in (("hvac-ahu-vav-economizer", ("VAR31", "VAR30")), ("hvac-hw-pumps", ("VAR11",))):
+        tpl = json.loads((COMP / "templates" / f"{name}.json").read_text())
+        writes = [b["params"]["point"] for n in range(2) for b in fill(tpl, n)["blocks"] if b["type"] == "t3_write"]
+        assert all(writes.count(p) == 1 for p in beat), (name, writes)

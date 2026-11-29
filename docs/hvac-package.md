@@ -35,15 +35,16 @@ wiring before sending. The analog outputs (damper, valves, VFD and fan speeds) m
 | Template | Programs | Code size (bytes of 2000) |
 |---|---|---|
 | VAV Terminal - Hot Water Reheat | 1 | 1845 |
-| AHU - VAV with Economizer | 2: *Fan and Resets*, *Temperatures* | 1713 + 1394 |
+| AHU - VAV with Economizer | 2: *Fan and Resets*, *Temperatures* | 1781 + 1772 |
 | Heat Exchanger - Steam to Hot Water | 1 | 1711 |
-| Hot Water Pumps - Duplex VFD | 2: *Pump Sequence*, *Pump DP Control* | 1074 + 1052 |
+| Hot Water Pumps - Duplex VFD | 2: *Pump Sequence*, *Pump DP Control* | 1142 + 1573 |
 
 The AHU and duplex pump sequences do not fit in one 2000-byte program, so their templates create two sheets for the same
-controller, linked by shared variables (AHU: VAR20 freeze trip, VAR23 fan proven, VAR30 Temperatures heartbeat; pumps:
-VAR1 enable, VAR5 run proof). **Load and run both.** The dialog requires a different slot (1-16) for each program, checks
-that no mapped variable is a work variable, and that the heartbeat variable is used for nothing else. If one program is
-stopped, the variables it writes keep their last value; the AHU fan program supervises *Temperatures* for that reason.
+controller, linked by shared variables (AHU: VAR20 freeze trip, VAR23 fan proven, VAR30 *Temperatures* heartbeat,
+VAR31 *Fan and Resets* heartbeat; pumps: VAR1 enable, VAR5 run proof, VAR11 *Pump Sequence* heartbeat). **Load and run
+both.** The dialog requires a different slot (1-16) for each program, checks that no mapped variable is a work variable,
+and that each heartbeat variable is used for nothing else. If one program is stopped, the variables it writes keep their
+last value; each program supervises the other for that reason.
 
 ### AHU: supervision of the Temperatures program
 
@@ -71,10 +72,26 @@ Activity Monitor (timeout 10 s). The fan command is: AHU Enable AND no Freeze Tr
   T3000's interpreter clears on the first scan after a program load or restart. This was checked in the interpreter, not
   on a physical controller. If a controller did not clear timers on restart, a restart of *Fan and Resets* with a dead
   *Temperatures* could keep the fan allowed for up to the 10 s timeout.
-- **Not supervised:** the reverse direction. If *Fan and Resets* stops, *Temperatures* keeps reading the last Fan Proven
-  value. The duplex pump template has the same pattern (Run Proof from *Pump Sequence*).
 
-Sheets created from the 0.10.0 template are not changed: create them again from the template.
+### AHU: supervision of the Fan and Resets program
+
+*Fan and Resets* writes a heartbeat (VAR31 by default). While *Temperatures* does not see it change (timeout 10 s, and
+for about 5 s after a start), the retained Fan Proven value does not count: outdoor air damper closed, heating and
+cooling disabled, VAR29 "Fan and Resets Program Active" = 0. Freeze protection is not affected (it still opens the
+heating valve). Nothing is latched: control resumes when the heartbeat returns.
+
+The outputs *Fan and Resets* drives (fan start and speed) hold their last commands while it is stopped. With the fan
+possibly still running, the outdoor damper is closed and the coils are off until the program is running again.
+
+### Duplex pumps: supervision of the Pump Sequence program
+
+*Pump Sequence* writes a heartbeat (VAR11 by default). If *Pump DP Control* sees it stop for 10 s while Pumping Enable is
+on, the VFD speed is held at **50 %** (*Speed if Pump Sequence is lost*, adjustable in the sheet) and VAR12 "Pump
+Sequence Program Lost" latches until Pumping Enable is turned off and on. The speed is not set to 0 because the pump
+commands keep their last value: hot water keeps circulating, without DP control, lead/lag or proof supervision. Check
+that the default speed suits the pumps and the system before use.
+
+Sheets created from the 0.10.0 or 0.10.1 templates are not changed: create them again from the template.
 
 Sequences to note:
 - AHU: SAT Reset runs in *Temperatures* (its only user); static pressure reset stays in *Fan and Resets*.

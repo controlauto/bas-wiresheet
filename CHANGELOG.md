@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2
+- Two-program templates now supervise in both directions (heartbeat + Activity Monitor). AHU: if *Fan and Resets* stops,
+  *Temperatures* closes the outdoor damper and disables heating and cooling (freeze protection still acts) until it
+  returns. Duplex pumps: if *Pump Sequence* stops, the VFD holds 50 % and VAR12 latches until Pumping Enable is turned off
+  and on. New shared variables: VAR31 (AHU), VAR11 (pumps); VAR29 and VAR12 are diagnostics. Sheets created from earlier
+  templates must be created again.
+
 ## 0.10.1
 - AHU - VAV with Economizer: *Fan and Resets* supervises the *Temperatures* program with a heartbeat. The fan runs only
   while it is active; if it stops, the fan stops (speed 0), VAR27 latches "Temperatures Program Lost" until AHU Enable is
