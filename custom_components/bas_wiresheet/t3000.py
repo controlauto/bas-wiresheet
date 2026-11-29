@@ -164,7 +164,7 @@ def list_points(hass: HomeAssistant, conf: dict, device_id: str) -> dict:
         if dev_name and label.startswith(dev_name + " "):
             label = label[len(dev_name) + 1:]
         text = " ".join(str(x) for x in (ent.entity_id, label, a.get("bacnet_description", "")))
-        prot, reason = protection(cfg, category, int(index) if index is not None else -1, text, bool(conf.get("unlock_protected_points")))
+        prot, reason = protection(cfg, category, int(index) if index is not None else -1, text)
         reported = st.last_reported.timestamp() * 1000
         unavailable = st.state in ("unavailable", "unknown")
         # Per point: the BACnet/IP integration writes every polled object on every poll, changed or

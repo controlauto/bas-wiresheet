@@ -243,12 +243,15 @@ class BasWireSheetOptionsFlow(config_entries.OptionsFlow):
     async def async_step_nodered(self, user_input=None):
         nr = self._opts.get("nodered") or {}
         if user_input is not None:
+            # the stored password is never sent to the form; leaving the field empty keeps it
+            if not user_input.get("password") and nr.get("password") and user_input.get("auth") != "none":
+                user_input = {**user_input, "password": nr["password"]}
             return self._save(nodered=user_input if user_input.get("url") else {})
         return self.async_show_form(step_id="nodered", data_schema=vol.Schema({
             vol.Optional("url", default=nr.get("url", "")): str,
             vol.Optional("ha_server_id", default=nr.get("ha_server_id", "")): str,
             vol.Optional("auth", default=nr.get("auth", "none")): selector.SelectSelector(selector.SelectSelectorConfig(options=["none", "token", "basic"])),
             vol.Optional("username", default=nr.get("username", "")): str,
-            vol.Optional("password", default=nr.get("password", "")): selector.TextSelector(selector.TextSelectorConfig(type="password")),
+            vol.Optional("password"): selector.TextSelector(selector.TextSelectorConfig(type="password")),
             vol.Optional("verify_ssl", default=nr.get("verify_ssl", True)): bool,
         }))

@@ -36,9 +36,18 @@ class ProgramWatch:
     async def _save(self) -> None:
         await self._store.async_save(self.data)
 
-    async def note_panel_change(self, instance: int, slot: int) -> None:
-        self.data["panel_changes"][f"{instance}:{slot}"] = time.time() * 1000
+    async def note_panel_change(self, instance: int, slot: int, logic: str | None = None) -> None:
+        """logic: digest of what the panel left in the slot ("" erased), when it was verified. A different program found
+        later was then changed outside the panel, even after a panel change."""
+        self.data["panel_changes"][f"{instance}:{slot}"] = {"at": time.time() * 1000, "logic": logic}
         await self._save()
+
+    def _by_panel(self, instance: int, slot: int, since: float, logic: str) -> bool:
+        note = self.data["panel_changes"].get(f"{instance}:{slot}")
+        if note is None:
+            return False
+        at, wrote = (note.get("at", 0), note.get("logic")) if isinstance(note, dict) else (note, None)
+        return at > since and (wrote is None or wrote == logic)
 
     def latest(self, instance: int) -> list[dict]:
         """Last stored copy of each program of a controller (from the most recent read)."""
@@ -49,13 +58,22 @@ class ProgramWatch:
                         "code": code, "read_at": s["read_at"]})
         return out
 
-    def status(self) -> dict:
+    def status(self, watched: list[int] | None = None) -> dict:
+        """Each stored copy says whether it is current: "current" (read by the last check), "unknown" (the last read
+        failed: the copy is what was there before) or "not_watched" (the controller is disabled or no longer readable)."""
+        states = self.data.get("device_state", {})
+        devices = {}
+        for inst in {*self.data["devices"], *states, *(str(d) for d in watched or [])}:
+            st = states.get(inst) or {}
+            state = "not_watched" if watched is not None and int(inst) not in watched else "unknown" if not st or not st.get("ok") else "current"
+            devices[inst] = {"state": state, "at": st.get("at"), "error": st.get("error")}
         out = []
         for inst, slots in self.data["devices"].items():
             for slot, s in sorted(slots.items(), key=lambda x: int(x[0])):
                 out.append({"instance": int(inst), "slot": int(slot), "used": s["used"], "on": s["on"], "read_at": s["read_at"],
-                            "logic": s["logic"], "versions": [{k: v[k] for k in ("at", "used", "logic", "source")} for v in s["versions"]]})
-        return {"programs": out, "runs": self.data["runs"][-20:], "running": self.running}
+                            "logic": s["logic"], "state": devices[inst]["state"],
+                            "versions": [{k: v[k] for k in ("at", "used", "logic", "source")} for v in s["versions"]]})
+        return {"programs": out, "runs": self.data["runs"][-20:], "running": self.running, "device_state": devices}
 
     async def run(self, devices: list[int], read_fn: Callable[[int, Callable], Awaitable[Any]], audit, reason: str) -> dict:
         """Read every program of each device; read_fn(instance, fn) runs fn(client) for that controller."""
@@ -70,9 +88,11 @@ class ProgramWatch:
                     progs = await read_fn(inst, _read_all(inst))
                 except Exception as err:  # noqa: BLE001 - one unreachable controller must not stop the others
                     summary["devices"][str(inst)] = f"read failed: {err}"
+                    self.data.setdefault("device_state", {})[str(inst)] = {"ok": False, "at": started, "error": str(err)[:200]}
                     _LOGGER.warning("BAS Wire Sheet program watch: device %s read failed: %s", inst, err)
                     continue
                 summary["devices"][str(inst)] = "ok"
+                self.data.setdefault("device_state", {})[str(inst)] = {"ok": True, "at": started}
                 known = self.data["devices"].setdefault(str(inst), {})
                 for slot, (status, code) in enumerate(progs, start=1):
                     used = t3000_bacnet.code_used_length(code)
@@ -87,7 +107,7 @@ class ProgramWatch:
                     changed = prev["logic"] != logic
                     if changed:
                         summary["changes"] += 1
-                        panel = self.data["panel_changes"].get(f"{inst}:{slot}", 0) > prev["read_at"]
+                        panel = self._by_panel(inst, slot, prev["read_at"], logic)
                         entry["source"] = "panel" if panel else "outside the panel"
                         old = bytes.fromhex(prev["versions"][-1]["code_hex"]) if prev["versions"] else b""
                         diff = _listing_diff(old, code[:used])

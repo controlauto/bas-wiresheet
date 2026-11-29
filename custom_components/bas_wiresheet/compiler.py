@@ -83,7 +83,7 @@ context.set('clock_ok_at', 0);
 // default context store is persistent). Timers do not advance while the runtime is stopped.
 const STATE_KEY = 'bas_wiresheet_state_' + SHEET.id;
 const saved = global.get(STATE_KEY);
-if (saved && saved.revision === SHEET.revision && saved.state) {
+if (saved && saved.revision === SHEET.revision && saved.state && !(SHEET.revision_saved_ms && saved.at < SHEET.revision_saved_ms)) {
   const n = context.get('rt').importState(saved.state, saved.at, Date.now());
   node.status({ fill: 'blue', shape: 'ring', text: 'restored ' + n + ' timer state(s) from ' + new Date(saved.at).toISOString().slice(11, 19) });
 }
@@ -153,7 +153,7 @@ def load_runtime() -> str:
     return _runtime_cache
 
 
-def compile_sheet(sheet: dict, *, server_id: str, revision: int | None = None) -> list[dict[str, Any]]:
+def compile_sheet(sheet: dict, *, server_id: str, revision: int | None = None, saved_ms: int | None = None) -> list[dict[str, Any]]:
     """Return the Node-RED nodes (tab first) for the sheet."""
     if sheet.get("mode", "monitoring") != "monitoring":
         raise ValueError("Only monitoring sheets can be deployed to Node-RED")
@@ -163,6 +163,8 @@ def compile_sheet(sheet: dict, *, server_id: str, revision: int | None = None) -
     rev = revision if revision is not None else sheet.get("revision")
     sheet_for_rt = dict(sheet)
     sheet_for_rt["revision"] = rev
+    if saved_ms:  # state saved before this revision existed belongs to an earlier sheet with the same id
+        sheet_for_rt["revision_saved_ms"] = saved_ms
     tid = tab_id(sid)
     runtime_src = load_runtime()
     entities = _entities(sheet)

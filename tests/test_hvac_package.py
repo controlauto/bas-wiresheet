@@ -205,7 +205,7 @@ def test_no_telemetry_in_the_simulator_is_never_a_good_value():
 
 # ---------------- templates ----------------
 def fill(tpl, index):
-    txt = json.dumps(tpl["sheets"][index]["sheet"])
+    txt = json.dumps(tpl["sheets"][index]["sheet"]).replace("{{set}}", "tpl")
     for i in tpl["template"]["inputs"]:
         txt = txt.replace('"{{%s}}"' % i["key"], json.dumps(i["default"]))
     sheet = json.loads(txt)

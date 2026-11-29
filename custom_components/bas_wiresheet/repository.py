@@ -46,7 +46,9 @@ class SheetRepository:
         self._data: dict[str, Any] = {"sheets": {}}
 
     async def async_load(self) -> None:
-        self._data = await self._store.async_load() or {"sheets": {}}
+        stored = await self._store.async_load()
+        self.loaded_from_disk = stored is not None  # False: no file yet, so "no sheets" proves nothing about orphans
+        self._data = stored or {"sheets": {}}
 
     async def _save(self) -> None:
         await self._store.async_save(self._data)
@@ -83,6 +85,8 @@ class SheetRepository:
     def _verified(state: dict | None, assoc: dict) -> dict | None:
         if not state:
             return None
+        if state.get("unknown"):
+            return {"at": state.get("at"), "unknown": True, "error": state.get("error"), "on": None, "empty": False, "matches": False}
         same = bool(state.get("logic")) and state.get("logic") == assoc.get("logic")
         return {"at": state.get("at"), "on": state.get("on"), "empty": not state.get("logic"), "matches": same}
 
@@ -91,6 +95,15 @@ class SheetRepository:
         if not s:
             raise RepoError(f"Sheet {sheet_id} not found")
         return s
+
+    def revision_saved_ms(self, sheet_id: str, rev: int) -> int | None:
+        try:
+            return int(datetime.fromisoformat(self.get_revision(sheet_id, rev)["saved_at"]).timestamp() * 1000)
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    async def save(self) -> None:
+        await self._save()
 
     def get_revision(self, sheet_id: str, rev: int) -> dict:
         for r in self.get(sheet_id)["revisions"]:
@@ -131,6 +144,75 @@ class SheetRepository:
         await self._save()
 
     # ---- mutations ----
+    async def create_many(self, sheets: list[dict], user: str) -> list[dict]:
+        """Create several new drafts as one operation: every id is checked first, they are saved in one write and none of
+        them stays when anything fails. Existing drafts are never touched."""
+        ids = [s.get("id") for s in sheets]
+        if not sheets or not all(isinstance(i, str) and i for i in ids):
+            raise RepoError("Sheet ids are required")
+        if len(set(ids)) != len(ids):
+            raise RepoError("The sheets of one set need different ids")
+        taken = [i for i in ids if i in self._data["sheets"]]
+        if taken:
+            raise RepoError(f"A sheet with id {taken[0]} already exists")
+        # build every record, then check and assign without awaiting in between (single event loop): no other request
+        # can take one of these ids halfway
+        records = {}
+        for sheet in sheets:
+            clean = copy.deepcopy(sheet)
+            clean.pop("revision", None)
+            records[sheet["id"]] = {"id": sheet["id"], "revisions": [], "deployments": [], "draft": clean, "draft_updated_at": _now(),
+                                    "draft_updated_by": user, "draft_version": 1, "draft_dirty": True}
+        self._data["sheets"].update(records)
+        try:
+            await self._save()
+        except Exception:
+            for sid, rec in records.items():
+                if self._data["sheets"].get(sid) is rec:
+                    del self._data["sheets"][sid]
+            try:
+                await self._save()
+            except Exception:  # noqa: BLE001 - the original failure is the one to report
+                pass
+            raise
+        return list(records.values())
+
+    # ---- controller transfers (journal written before anything is sent) ----
+    async def begin_transfer(self, entry: dict) -> str:
+        items = self._data.setdefault("pending_transfers", {})
+        tid = f"{entry['target']}@{_now()}#{len(items)}"
+        items[tid] = {**entry, "at": _now()}
+        try:
+            await self._save()
+        except Exception:
+            items.pop(tid, None)
+            raise
+        return tid
+
+    async def end_transfer(self, tid: str) -> None:
+        if self._data.get("pending_transfers", {}).pop(tid, None) is not None:
+            await self._save()
+
+    def pending_transfers(self) -> dict[str, dict]:
+        return dict(self._data.get("pending_transfers", {}))
+
+    async def recover_transfers(self) -> list[dict]:
+        """At start-up: a transfer still in the journal was interrupted. What the slot holds is unknown until it is read:
+        the sheet's record says so and the previous program stays in the backups."""
+        done = []
+        for tid, p in self.pending_transfers().items():
+            if p.get("sheet_id") in self._data["sheets"]:
+                await self.record_deployment(p["sheet_id"], {
+                    "target": p["target"], "rev": p.get("rev"), "deployed_at": p["at"], "by": p.get("by"), "status": slots.UNCERTAIN,
+                    "kind": "t3000", "sha256": p.get("sha256"), "logic": p.get("logic"), "verified": False,
+                    "error": "Interrupted before the result was recorded: read the controller and reconcile",
+                    "backup": p.get("backup"), "backup_of": None, **({"content": p["content"]} if p.get("rev") is None and p.get("content") else {})})
+            await self.note_slot_state(p["target"], {"unknown": True, "error": "A transfer was interrupted"})
+            await self.add_audit({"by": p.get("by"), "action": "send", "target": p["target"], "ok": False,
+                                  "detail": "A transfer was interrupted: controller state unknown until it is read and reconciled"})
+            await self.end_transfer(tid)
+            done.append(p)
+        return done
     def check_draft_version(self, sheet_id: str, expected: int | None) -> None:
         """Raise DraftConflict when the stored draft is no longer the version the caller edited.
         expected None: a caller that does not track versions (older panel); accepted as before."""
@@ -219,7 +301,7 @@ class SheetRepository:
                 if other["id"] == sheet_id:
                     continue
                 old = slots.latest_by_target(other).get(entry["target"])
-                if old and old.get("status") in slots.ACTIVE:
+                if old and old.get("status") in slots.ASSOCIATED:
                     self._append(other, slots.superseded_entry(old, entry["target"], sheet_id, entry.get("rev"), entry.get("deployed_at") or _now(),
                                                               entry.get("by") or "", "A newer deployment to this slot was verified"))
                     superseded.append(other["id"])
@@ -241,12 +323,12 @@ class SheetRepository:
         if slots.records_fingerprint(sheets, involved, tgt) != fingerprint:
             raise RepoError("The deployment records of this slot changed since the preview; preview again")
         kept = slots.latest_by_target(self.get(keep)).get(tgt)
-        if not kept or kept.get("status") not in slots.ACTIVE:
+        if not kept or kept.get("status") not in slots.ASSOCIATED:
             raise RepoError("The sheet to keep is no longer active on this slot; preview again")
         done = []
         for sid in sheet_ids:
             old = slots.latest_by_target(self.get(sid)).get(tgt)
-            if old and old.get("status") in slots.ACTIVE:
+            if old and old.get("status") in slots.ASSOCIATED:
                 self._append(self.get(sid), slots.superseded_entry(old, tgt, keep, kept.get("rev"), _now(), user, reason))
                 done.append(sid)
         await self._save()
@@ -276,8 +358,13 @@ class SheetRepository:
         import time as _time
         states = self._data.setdefault("slot_state", {})
         old = states.get(tgt)
-        new = {"at": _now(), "ts": _time.time(), "on": bool(state.get("on")), "logic": state.get("logic"), "used": state.get("used")}
-        if old and old.get("on") == new["on"] and old.get("logic") == new["logic"] and _time.time() - old.get("ts", 0) < SLOT_STATE_REFRESH_S:
+        if state.get("unknown"):  # a read or a write failed: what was read before no longer describes the slot
+            new = {"at": _now(), "ts": _time.time(), "unknown": True, "error": str(state.get("error") or "")[:200],
+                   "on": None, "logic": None, "used": None}
+        else:
+            new = {"at": _now(), "ts": _time.time(), "on": bool(state.get("on")), "logic": state.get("logic"), "used": state.get("used")}
+        if old and bool(old.get("unknown")) == bool(new.get("unknown")) and old.get("on") == new["on"] and old.get("logic") == new["logic"] \
+                and _time.time() - old.get("ts", 0) < SLOT_STATE_REFRESH_S:
             return
         states[tgt] = new
         await self._save()
@@ -295,11 +382,21 @@ class SheetRepository:
     def all_sheets(self) -> list[dict]:
         return list(self._data["sheets"].values())
 
-    async def add_program_backup(self, target: str, entry: dict) -> None:
+    async def add_program_backup(self, target: str, entry: dict) -> str:
         items = self._data.setdefault("program_backups", {}).setdefault(target, [])
+        entry = {"id": f"{_now()}#{len(items)}", **entry}
         items.append(entry)
         del items[:-MAX_PROGRAM_BACKUPS]
         await self._save()
+        return entry["id"]
+
+    async def drop_program_backup(self, target: str, backup_id: str | None) -> None:
+        """Remove exactly the backup a refused or undone transfer added (another one may have been stored meanwhile)."""
+        items = self._data.get("program_backups", {}).get(target, [])
+        keep = [b for b in items if b.get("id") != backup_id]
+        if len(keep) != len(items):
+            self._data["program_backups"][target] = keep
+            await self._save()
 
     def program_backups(self, target: str) -> list[dict]:
         return self._data.get("program_backups", {}).get(target, [])
@@ -312,7 +409,7 @@ class SheetRepository:
         """Targets where this sheet is still deployed or loaded (a Superseded slot association no longer counts)."""
         last: dict[str, dict] = {}
         for d in self.get(sheet_id)["deployments"]:
-            if d.get("kind") != "t3000" or slots.changes_slot(d):
+            if d.get("status") != "not_applied" and (d.get("kind") != "t3000" or slots.changes_slot(d)):
                 last[d["target"]] = d
         return sorted(t for t, d in last.items() if d.get("status") not in ("removed", "rolled_back", "program_removed", "failed", slots.SUPERSEDED))
 

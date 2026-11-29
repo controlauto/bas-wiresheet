@@ -83,13 +83,15 @@
     "key": "fan_start",
     "label": "Supply Fan Start (output)",
     "kind": "point",
-    "default": "OUT1"
+    "default": "OUT1",
+    "signal": "digital"
    },
    {
     "key": "fan_speed",
     "label": "Supply Fan Speed % (output)",
     "kind": "point",
-    "default": "OUT2"
+    "default": "OUT2",
+    "signal": "analog"
    },
    {
     "key": "static_sp",
@@ -179,19 +181,22 @@
     "key": "oa_damper",
     "label": "Outdoor Air Damper % (output)",
     "kind": "point",
-    "default": "OUT3"
+    "default": "OUT3",
+    "signal": "analog"
    },
    {
     "key": "heating_out",
     "label": "Heating Valve % (output)",
     "kind": "point",
-    "default": "OUT4"
+    "default": "OUT4",
+    "signal": "analog"
    },
    {
     "key": "cooling_out",
     "label": "Cooling Valve % (output)",
     "kind": "point",
-    "default": "OUT5"
+    "default": "OUT5",
+    "signal": "analog"
    }
   ]
  },
@@ -212,7 +217,12 @@
      "program_slot": "{{program_1}}",
      "work_vars": [
       "VAR50-89"
-     ]
+     ],
+     "template": {
+      "id": "hvac-ahu-vav-economizer",
+      "set": "{{set}}",
+      "part": "-fan"
+     }
     },
     "blocks": [
      {
@@ -492,6 +502,7 @@
        "point": "{{fan_start}}",
        "value_type": "boolean"
       },
+      "signal": "digital",
       "position": {
        "x": 2420,
        "y": 256
@@ -505,6 +516,7 @@
        "point": "{{fan_speed}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 2420,
        "y": 428
@@ -1052,7 +1064,12 @@
      "program_slot": "{{program_2}}",
      "work_vars": [
       "VAR90-128"
-     ]
+     ],
+     "template": {
+      "id": "hvac-ahu-vav-economizer",
+      "set": "{{set}}",
+      "part": "-temp"
+     }
     },
     "blocks": [
      {
@@ -1394,6 +1411,7 @@
        "point": "{{oa_damper}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 2080,
        "y": 728
@@ -1407,6 +1425,7 @@
        "point": "{{heating_out}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 2080,
        "y": 900
@@ -1420,6 +1439,7 @@
        "point": "{{cooling_out}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 2080,
        "y": 1072

@@ -13,7 +13,9 @@ import hashlib
 import json
 from typing import Any
 
-ACTIVE = ("loaded", "running", "stopped")
+ACTIVE = ("loaded", "running", "stopped")  # what the slot holds was verified by reading it back
+UNCERTAIN = "uncertain"  # a transfer whose result could not be verified: read the controller and reconcile
+ASSOCIATED = (*ACTIVE, UNCERTAIN)
 SUPERSEDED = "superseded"
 
 
@@ -46,7 +48,7 @@ def associations(sheets: list[dict]) -> list[dict]:
     out = []
     for s in sheets:
         for tgt, d in latest_by_target(s).items():
-            if d.get("status") in ACTIVE:
+            if d.get("status") in ASSOCIATED:
                 out.append({"sheet_id": s["id"], "name": (s.get("draft") or {}).get("name", s["id"]), "target": tgt,
                             "rev": d.get("rev"), "status": d.get("status"), "at": d.get("deployed_at"), "logic": d.get("logic"),
                             "sha256": d.get("sha256"), "verified": bool(d.get("verified"))})
@@ -89,7 +91,18 @@ def reconcile_plan(sheets: list[dict], tgt: str, slot_logic: str | None, logic_o
         a["matches"] = bool(slot_logic) and a["logic"] == slot_logic
     matches = [a for a in cands if a["matches"]]
     plan: dict[str, Any] = {"target": tgt, "candidates": cands, "slot_logic": slot_logic, "keep": None, "supersede": [], "decision": "pending"}
-    if len(cands) <= 1:
+    unsure = [a for a in cands if a["status"] == UNCERTAIN]
+    if unsure and len(matches) == 1:
+        plan["keep"] = matches[0]["sheet_id"]
+        plan["supersede"] = [a["sheet_id"] for a in cands if a is not matches[0]]
+        plan["decision"] = "keep_one" if plan["supersede"] else "confirm"
+        plan["reason"] = f"The program in the slot matches {matches[0]['name']} r{matches[0]['rev']}"
+    elif unsure and not matches:
+        plan["decision"] = "clear_uncertain"
+        plan["clear"] = [a["sheet_id"] for a in unsure]
+        plan["reason"] = ("The slot is empty" if not slot_logic else "The slot does not hold the unverified revision") + \
+            ": its record will be marked as not loaded (the stored backup is kept)"
+    elif len(cands) <= 1:
         plan["decision"] = "nothing_to_do"
         plan["reason"] = "This slot has at most one active sheet"
     elif not slot_logic:

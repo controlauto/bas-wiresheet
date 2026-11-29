@@ -40,10 +40,10 @@ from .const import (
 from . import t3000, t3000_alarms, t3000_bacnet, t3000_basic, t3000_import, t3000_points, t3000_policy, t3000_settings, t3000_snapshot, t3000_tables, t3000_toolchain
 from .controller_tools import AlarmWatch, SnapshotStore
 from .t3000_policy import make_guard
-from . import exposure, program_watch, slots
+from . import exposure, mapping, program_watch, protection, slots
 from .program_watch import ProgramWatch
 from .sheet_runner import SheetRunner
-from .nodered import NodeRedClient, NodeRedError
+from .nodered import NodeRedClient, NodeRedError, flow_differences
 from .repository import DraftConflict, RepoError, SheetRepository
 from .validation import ID_RE, has_errors, load_catalog, validate_sheet
 
@@ -75,7 +75,8 @@ T3_DEVICE_SCHEMA = vol.Schema({
     # Explorer may write a value only to sandbox points on virtual ports of a device that enables this.
     vol.Optional("allow_point_writes", default=False): cv.boolean,
     # "full": every program slot and every point may be changed, physical outputs included. Safety points
-    # (interlocks, limits, freeze, fire, smoke, emergency stop) and Commissioning Pending equipment stay locked.
+    # (interlocks, limits, freeze, fire, smoke, emergency stop) and Commissioning Pending equipment stay locked
+    # under every setting.
     vol.Optional("access", default="restricted"): vol.In(["restricted", "full"]),
 })
 T3000_SCHEMA = vol.Schema({vol.Optional("devices", default={}): {vol.Coerce(int): T3_DEVICE_SCHEMA},
@@ -83,7 +84,7 @@ T3000_SCHEMA = vol.Schema({vol.Optional("devices", default={}): {vol.Coerce(int)
                            vol.Optional("full_access_all_devices", default=False): cv.boolean,
                            # BACnet network number -> router IP[:port], for TEMCO controllers on MS/TP (address "network:mac").
                            vol.Optional("mstp_routers", default={}): {vol.Coerce(int): vol.Match(r"^[0-9.]+(:\d+)?$")},
-                           # Operator decision: safety-pattern points and Commissioning Pending equipment are no longer locked.
+                           # Obsolete: accepted so existing configurations load, but it no longer unlocks anything.
                            vol.Optional("unlock_protected_points", default=False): cv.boolean,
                            # Site equipment to lock (for example Commissioning Pending): name, regex pattern on labels/entity ids/programs.
                            vol.Optional("locked_equipment", default=[]): [vol.Schema({vol.Required("name"): cv.string, vol.Required("pattern"): cv.string,
@@ -91,9 +92,9 @@ T3000_SCHEMA = vol.Schema({vol.Optional("devices", default={}): {vol.Coerce(int)
                                                                                       vol.Optional("exclude_from_sheets", default=False): cv.boolean})],
                            # Nightly read of every readable controller's programs; changes made outside this panel are reported.
                            vol.Optional("program_watch", default=True): cv.boolean,
-                           # operator decision: no limits from this integration on the controller (no typed confirmations,
-                           # every point writable, code edits not checked against write rules). Identity checks, read-back
-                           # verification, backups and restore-on-failure stay.
+                           # broad access: every TEMCO controller, all slots, no sandbox or physical-output rules. Safety and
+                           # Commissioning Pending locks, typed confirmations, identity checks, read-back, backups and
+                           # restore-on-failure stay.
                            vol.Optional("unrestricted", default=False): cv.boolean,
                            vol.Optional("alarm_poll_s", default=60): vol.All(vol.Coerce(int), vol.Range(min=0, max=3600)),
                            vol.Optional("program_watch_time", default="02:30:00"): cv.time})
@@ -155,6 +156,8 @@ def _apply_conf(hass: HomeAssistant, conf: dict) -> None:
     data = hass.data[DOMAIN]
     data["conf"] = conf
     t3000_policy.set_site_patterns(conf.get("t3000", {}).get("locked_equipment", []))
+    if conf.get("t3000", {}).get("unlock_protected_points"):
+        _LOGGER.warning("BAS Wire Sheet: unlock_protected_points no longer unlocks safety or Commissioning Pending points; remove it")
     from .validation import set_excluded_equipment
     set_excluded_equipment(conf.get("t3000", {}).get("locked_equipment", []))
     watch = data.get("alarm_watch")
@@ -172,6 +175,10 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
     await hass.async_add_executor_job(_macros.catalog)  # HVAC block definitions, read once outside the event loop
     repo = SheetRepository(hass)
     await repo.async_load()
+    if conf.get("t3000", {}).get("unlock_protected_points"):
+        _LOGGER.warning("BAS Wire Sheet: unlock_protected_points no longer unlocks safety or Commissioning Pending points; remove it")
+    for p in await repo.recover_transfers():
+        _LOGGER.warning("BAS Wire Sheet: a transfer to %s was interrupted; read the controller and reconcile", p.get("target"))
     data: dict[str, Any] = {
         "repo": repo, "conf": conf, "previews": {}, "live": {},
         "nodered": {TARGET_TEST: NodeRedClient(async_get_clientsession(hass), {**conf[CONF_NODERED_TEST]})} if CONF_NODERED_TEST in conf else {},
@@ -187,12 +194,21 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
     hass.async_create_task(discovery.async_load_platform(hass, "sensor", DOMAIN, {}, config))
 
     async def _start_runtimes(_event=None) -> None:
+        if repo.loaded_from_disk:  # without the sheet storage nothing can be called an orphan
+            ids = {s["id"] for s in repo.all_sheets()}
+            gone = await runner.reconcile(ids)
+            exposures = hass.data[DOMAIN].get("exposures")
+            if exposures is not None:
+                for sid in {m.get("sheet_id") for m in repo.exposure_registry().values()} - ids:
+                    await exposures.forget_sheet(sid)
+            if gone:
+                _LOGGER.info("BAS Wire Sheet: removed sensors and saved state of deleted sheets: %s", ", ".join(gone))
         for s in repo.all_sheets():
             hr = s.get("ha_runtime") or {}
             if hr.get("enabled"):
                 try:
                     rev = repo.get_revision(s["id"], hr["rev"])["sheet"]
-                    await runner.start(s["id"], rev, hr["rev"], hr.get("by", "?"))
+                    await runner.start(s["id"], rev, hr["rev"], hr.get("by", "?"), repo.revision_saved_ms(s["id"], hr["rev"]))
                 except (RepoError, ValueError, KeyError) as err:
                     _LOGGER.warning("BAS Wire Sheet: sheet %s could not start in Home Assistant: %s", s["id"], err)
 
@@ -278,7 +294,7 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         require_admin=False,
         config={"version": VERSION},
     )
-    for handler in (ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview,
+    for handler in (ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview,
                     ws_t3_send_preview, ws_t3_expose_status, ws_t3_expose_assign, ws_t3_expose_init, ws_t3_expose_set,
                     ws_t3_reconcile_apply, ws_list, ws_get, ws_validate, ws_save_draft, ws_import, ws_commit, ws_restore,
                     ws_deploy_preview, ws_deploy, ws_rollback, ws_target_status, ws_subscribe_live, ws_push_result,
@@ -320,7 +336,7 @@ def _var_protected(hass: HomeAssistant, instance: int, var: str) -> str | None:
     t3conf = hass.data[DOMAIN]["conf"].get("t3000", {})
     devcfg = t3000_policy.device_configs(t3conf).get(int(instance))
     texts = _t3_point_texts(hass, int(instance))
-    state, reason = t3000_policy.protection(devcfg, "VAR", int(var[3:]), f"{var} {texts.get(var, '')}", False)
+    state, reason = t3000_policy.protection(devcfg, "VAR", int(var[3:]), f"{var} {texts.get(var, '')}")
     return (reason or "locked") if state == "locked" else None
 
 
@@ -527,6 +543,8 @@ async def ws_catalog(hass, connection, msg):
     targets = [{"id": k, "name": c.name} for k, c in hass.data[DOMAIN]["nodered"].items()]
     connection.send_result(msg["id"], {
         "catalog": catalog, "role": _role(hass, connection.user), "version": VERSION, "unrestricted": _unrestricted(hass),
+        "access_policy": {k: bool(hass.data[DOMAIN]["conf"].get("t3000", {}).get(k))
+                          for k in ("unrestricted", "full_access_all_devices", "unlock_protected_points")},
         "runtime_url": f"{STATIC_URL}/runtime/runtime.js", "targets": targets,
         "production": {"available": False, "reason": "Production publish is locked pending explicit approval"},
     })
@@ -601,7 +619,42 @@ SIGNAL_LIVE = "bas_wiresheet_live_{}"
 MAX_RESULT_BYTES = 256_000
 
 
-def _t3_compile(sheet: dict, devices: dict, guard=None) -> dict:
+def _t3_model(hass, instance) -> str | None:
+    """The controller model: configured, else as the BACnet/IP integration reports it."""
+    cfg = (hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices") or {}).get(instance) or {}
+    if cfg.get("model"):
+        return cfg["model"]
+    for d in t3000.list_devices(hass, hass.data[DOMAIN]["conf"].get("t3000", {})):
+        if d["instance"] == instance:
+            return d.get("model")
+    return None
+
+
+def _mapping_issues(hass, sheet: dict) -> list[dict]:
+    """Checks that need the controller model and the other sheets of the same controller."""
+    t3 = sheet.get("t3000")
+    if not isinstance(t3, dict):
+        return []
+    repo = _repo(hass)
+    others = []
+    for s in repo.all_sheets():
+        if isinstance(s.get("draft"), dict) and s["draft"].get("mode") == "t3000":
+            others.append({"id": s["id"], "name": s["draft"].get("name", s["id"]), "sheet": s["draft"], "slot_loaded": False})
+    for a in slots.associations(repo.all_sheets()):
+        if a.get("rev") is None:
+            continue
+        try:
+            rev = repo.get_revision(a["sheet_id"], a["rev"])["sheet"]
+        except RepoError:
+            continue
+        others.append({"id": a["sheet_id"], "name": a["name"], "sheet": rev, "slot_loaded": True})
+    try:
+        return mapping.mapping_issues(sheet, others, _t3_model(hass, t3.get("device_instance")))
+    except (KeyError, TypeError, ValueError):
+        return []  # a malformed sheet is reported by its own validation
+
+
+def _t3_compile(sheet: dict, devices: dict, guard=None, extra: list[dict] | None = None) -> dict:
     guard = guard or make_guard(devices, sheet["t3000"]["device_instance"])
     gen = t3000_basic.generate(sheet, guard)
     note = None
@@ -615,7 +668,9 @@ def _t3_compile(sheet: dict, devices: dict, guard=None) -> dict:
     out = {k: gen[k] for k in ("source", "issues", "reads", "writes", "work_vars", "state_map", "modbus_reads", "panel")}
     if note:
         out["issues"] = [*out["issues"], note]
-    if gen["source"]:
+    if extra:
+        out["issues"] = [*out["issues"], *extra]
+    if gen["source"] and not any(i["severity"] == "error" for i in extra or []):
         try:
             built = t3000_toolchain.build(gen["source"])
             out.update({k: built[k] for k in ("length", "sha256", "listing", "code_hex")})
@@ -639,7 +694,7 @@ async def ws_t3_compile(hass, connection, msg):
     devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
     guard = _t3_guard(hass, sheet["t3000"]["device_instance"]) if isinstance(sheet.get("t3000"), dict) else None
     panel_issue = await _t3_fill_panel(hass, sheet)
-    result = await hass.async_add_executor_job(_t3_compile, sheet, devices, guard)
+    result = await hass.async_add_executor_job(_t3_compile, sheet, devices, guard, _mapping_issues(hass, sheet))
     if panel_issue:
         result["issues"] = [*result.get("issues", []), panel_issue]
     connection.send_result(msg["id"], result)
@@ -691,8 +746,8 @@ def _unrestricted(hass) -> bool:
 
 
 def _confirmed(hass, given: str | None, expected: str) -> bool:
-    """Typed confirmation, unless the operator turned the integration's restrictions off."""
-    return _unrestricted(hass) or (given or "").strip().upper() == expected.upper()
+    """Typed confirmation of a destructive action, checked here on the server under every access setting."""
+    return (given or "").strip().upper() == expected.upper()
 
 
 def _t3_effective(hass, instance: int) -> dict | None:
@@ -729,11 +784,25 @@ async def _watch_run(hass, reason: str) -> dict:
     async def read_fn(inst, fn):
         cfg = _t3_require(hass, inst)
         return await _t3_run(hass, inst, cfg, fn)
-    return await hass.data[DOMAIN]["watch"].run(_watch_devices(hass), read_fn, _repo(hass).add_audit, reason)
+    watch, repo = hass.data[DOMAIN]["watch"], _repo(hass)
+    result = await watch.run(_watch_devices(hass), read_fn, repo.add_audit, reason)
+    # what the check read (or could not read) is also the latest knowledge about the slots sheets are recorded on
+    claimed = set(slots.by_target(repo.all_sheets()))
+    for inst, outcome in (result.get("devices") or {}).items():
+        for slot in range(1, 17):
+            tgt = slots.target(int(inst), slot)
+            if tgt not in claimed:
+                continue
+            seen = (watch.data["devices"].get(inst) or {}).get(str(slot))
+            if outcome != "ok":
+                await repo.note_slot_state(tgt, {"unknown": True, "error": outcome})
+            elif seen:
+                await repo.note_slot_state(tgt, {"on": seen["on"], "logic": seen["logic"] or None, "used": seen["used"]})
+    return result
 
 
-async def _panel_changed(hass, instance: int, slot: int) -> None:
-    await hass.data[DOMAIN]["watch"].note_panel_change(instance, slot)
+async def _panel_changed(hass, instance: int, slot: int, logic: str | None = None) -> None:
+    await hass.data[DOMAIN]["watch"].note_panel_change(instance, slot, logic)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/sheet_run", vol.Required("sheet_id"): str,
@@ -767,7 +836,7 @@ async def ws_sheet_run(hass, connection, msg):
         connection.send_error(msg["id"], "invalid", f"Revision r{rev} has validation errors")
         return
     try:
-        restored = await runner.start(msg["sheet_id"], sheet, rev, _user_label(connection))
+        restored = await runner.start(msg["sheet_id"], sheet, rev, _user_label(connection), repo.revision_saved_ms(msg["sheet_id"], rev))
     except ValueError as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
@@ -798,6 +867,50 @@ def _load_templates() -> list[dict]:
 @callback
 def ws_templates(hass, connection, msg):
     connection.send_result(msg["id"], {"templates": hass.data[DOMAIN]["templates"]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/create_from_template", vol.Required("template_id"): str,
+                                  vol.Required("sheet_id"): str, vol.Required("name"): str, vol.Required("values"): {str: vol.Coerce(str)},
+                                  vol.Optional("dry_run", default=False): bool})
+@websocket_api.async_response
+async def ws_create_from_template(hass, connection, msg):
+    """Check the whole set a T3000 template creates (inputs, ids, destinations, permissions) and save it in one
+    operation: all of its sheets or none. dry_run only checks."""
+    if not _require_editor(hass, connection, msg):
+        return
+    tpl = next((t for t in hass.data[DOMAIN]["templates"] if t["template"]["id"] == msg["template_id"] and t.get("sheets")), None)
+    if not tpl:
+        connection.send_error(msg["id"], "not_found", "Unknown T3000 template")
+        return
+    values = msg["values"]
+    instance = str(values.get("instance", "")).strip()
+    model = _t3_model(hass, int(instance)) if instance.isdigit() else None
+    issues, pending = mapping.template_issues(tpl, values, model)
+    if msg["dry_run"]:
+        connection.send_result(msg["id"], {"issues": issues, "pending": pending})
+        return
+    try:
+        sheets, pending = mapping.instantiate(tpl, msg["sheet_id"], msg["name"], values, model)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    for sheet in sheets:
+        if not _sheet_allowed(hass, connection, msg, sheet["id"]):
+            return
+        errors = [i["message"] for i in validate_sheet(sheet, known_entities=_known_entities(hass)) if i["severity"] == "error"]
+        if errors:
+            connection.send_error(msg["id"], "invalid", f"{sheet['name']}: {errors[0]}")
+            return
+    try:
+        await _repo(hass).create_many(sheets, _user_label(connection))
+    except RepoError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("BAS Wire Sheet: template sheets could not be saved")
+        connection.send_error(msg["id"], "save_failed", f"Nothing was created: {err}")
+        return
+    connection.send_result(msg["id"], {"created": [s["id"] for s in sheets], "pending": pending})
 
 
 def _program_export_zip(instance: int, name: str, programs: list[dict], source: str) -> tuple[bytes, dict]:
@@ -905,13 +1018,20 @@ async def ws_t3_point_config_write(hass, connection, msg):
         return
     t3conf = hass.data[DOMAIN]["conf"].get("t3000", {})
     texts = _t3_point_texts(hass, instance)
-    status, reason = t3000_policy.protection(t3000_policy.device_configs(t3conf).get(instance), kind, index, f"{name} {texts.get(name, '')}",
-                                             bool(t3conf.get("unlock_protected_points") or t3conf.get("unrestricted")))
-    if status == "locked":
+    devcfg = t3000_policy.device_configs(t3conf).get(instance)
+    reason = protection.point_lock(devcfg, name, texts.get(name, ""))
+    if reason:
         connection.send_error(msg["id"], "not_allowed", f"{name} is locked ({reason})")
         return
+
+    def edit(client):
+        # the controller's own label decides too, and a new label may not be used to lift a lock
+        own = t3000_points.decode(kind, t3000_points.read_struct(client, kind, index))
+        protection.require((lambda r: r and f"{name} is locked ({r})")(protection.point_lock(devcfg, name, texts.get(name, ""), own["label"], own["description"])))
+        return t3000_points.edit_point(client, instance, kind, index, msg["changes"])
+
     try:
-        result = await _t3_run(hass, instance, cfg, lambda c: t3000_points.edit_point(c, instance, kind, index, msg["changes"]))
+        result = await _t3_run(hass, instance, cfg, edit)
     except (*T3_ERRORS, IndexError, struct.error, ValueError) as err:
         await _repo(hass).add_audit({"by": _user_label(connection), "action": "point_config", "target": f"t3000:{instance}:{name}", "ok": False,
                                      "detail": f"{name} configuration change failed: {err}"})
@@ -959,8 +1079,7 @@ async def ws_t3_point_table(hass, connection, msg):
         return
     for r in rows:
         name = f"{kind}{r['index']}"
-        r["protection"], r["protection_reason"] = t3000_policy.protection(devcfg, kind, r["index"], f"{name} {r['label']} {r['description']} {texts.get(name, '')}",
-                                                                          bool(t3conf.get("unlock_protected_points")))
+        r["protection"], r["protection_reason"] = t3000_policy.protection(devcfg, kind, r["index"], f"{name} {r['label']} {r['description']} {texts.get(name, '')}")
     connection.send_result(msg["id"], {"points": rows, "access": (_t3_effective(hass, instance) or {}).get("access"), "stale": stale})
 
 
@@ -1140,50 +1259,92 @@ async def ws_t3_snapshot_restore(hass, connection, msg):
     except KeyError as err:
         connection.send_error(msg["id"], "not_found", str(err))
         return
-    t3conf = hass.data[DOMAIN]["conf"].get("t3000", {})
-    devcfg = t3000_policy.device_configs(t3conf).get(instance)
+    try:  # every selected item is checked (type, index, controller, content) before anything is written
+        items = list(dict.fromkeys(msg["items"]))
+        for item in items:
+            kind, index = t3000_snapshot.check_item(snap, instance, item)
+            if kind == "program" and index not in cfg.get("program_write_slots", []):
+                raise t3000_bacnet.UploadRefused(f"Program {index} is not enabled for writing")
+    except t3000_bacnet.UploadRefused as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    devcfg = t3000_policy.device_configs(hass.data[DOMAIN]["conf"].get("t3000", {})).get(instance)
     texts = _t3_point_texts(hass, instance)
-    for item in msg["items"]:
+    for item in items:
         kind, _, num = item.partition(":")
-        if kind not in t3000_snapshot.RESTORABLE or not num.isdigit():
-            connection.send_error(msg["id"], "invalid", f"Cannot restore {item}")
-            return
         if kind in ("OUT", "IN", "VAR"):
-            status, reason = t3000_policy.protection(devcfg, kind, int(num), f"{kind}{num} {texts.get(f'{kind}{num}', '')}", bool(t3conf.get("unlock_protected_points") or t3conf.get("unrestricted")))
-            if status == "locked":
-                connection.send_error(msg["id"], "not_allowed", f"{kind}{num} is locked ({reason})")
+            reason = protection.point_lock(devcfg, f"{kind}{int(num)}", texts.get(f"{kind}{int(num)}", ""))
+            if reason:
+                connection.send_error(msg["id"], "not_allowed", f"{kind}{int(num)} is locked ({reason})")
                 return
     if any(j["instance"] == instance and j["state"] == "running" for j in store.jobs.values()):
         connection.send_error(msg["id"], "busy", "A backup or restore of this controller is already running")
         return
-    job = store.new_job(instance, "restore", t3000_snapshot.count_steps() + len(msg["items"]))
+    job = store.new_job(instance, "restore", t3000_snapshot.count_steps() + len(items))
     by = _user_label(connection)
 
     async def run():
         results = []
         try:
             pre = await _run_snapshot_job(hass, job, instance, by, f"Before restoring {snap['id']}", "pre-restore")
-            for item in msg["items"]:
+            job["pre_restore"] = pre["id"]
+            for item in items:
                 try:
-                    r = await _t3_run(hass, instance, cfg, lambda c, item=item: t3000_snapshot.restore_item(
-                        c, instance, snap, item, cfg["program_write_slots"], t3000_import.logic_digest))
-                except T3_ERRORS as err:
-                    r = {"ok": False, "item": item, "error": str(err)}
+                    now_cfg = _t3_effective(hass, instance) or {}  # access as it is now, per item
+                    if now_cfg.get("access") != "full" or _role(hass, connection.user) != "editor":
+                        raise T3AccessError("Access was revoked during the restore")
+                    r = await _t3_run(hass, instance, now_cfg, lambda c, item=item: t3000_snapshot.restore_item(
+                        c, instance, snap, item, now_cfg["program_write_slots"], t3000_import.logic_digest,
+                        _restore_lock_check(devcfg, texts)))
+                except (T3AccessError, T3Busy, t3000_bacnet.UploadRefused) as err:  # refused before any write
+                    r = {"ok": False, "status": "failed", "item": item, "error": str(err)}
+                except Exception as err:  # noqa: BLE001 - it cannot be told how far it got
+                    r = {"ok": False, "status": "uncertain", "item": item, "error": str(err)}
                 results.append(r)
                 job["done"] += 1
-                if item.startswith("program:") and r.get("ok"):
+                if item.startswith("program:") and r.get("status") != "failed":
                     await _panel_changed(hass, instance, int(item.split(":")[1]))
-            ok = all(r.get("ok") for r in results)
-            job.update(state="done", result={"results": results, "pre_restore": pre["id"], "ok": ok})
+                    if r.get("status") != "ok":
+                        await _repo(hass).note_slot_state(slots.target(instance, int(item.split(":")[1])), {"unknown": True, "error": r.get("error")})
+            status = t3000_snapshot.overall(results)
+            ok = status == "ok"
+            job.update(state="done", result={"results": results, "pre_restore": pre["id"], "ok": ok, "status": status})
             await _repo(hass).add_audit({"by": by, "action": "snapshot_restore", "target": f"t3000:{instance}", "ok": ok,
-                                         "detail": f"Restored from {snap['id']}: " + ", ".join(f"{r['item']}{'' if r.get('ok') else ' FAILED'}" for r in results)
-                                         + f" (backup before restore: {pre['id']})"})
+                                         "detail": f"Restore from {snap['id']}: {status.upper()} - " + ", ".join(
+                                             f"{r['item']} {r.get('status')}" for r in results) + f" (backup before restore: {pre['id']})"})
         except Exception as err:  # noqa: BLE001
-            job.update(state="failed", error=str(err), result={"results": results})
+            job.update(state="failed", error=str(err), result={"results": results, "status": "uncertain" if results else "failed",
+                                                               "pre_restore": (job.get("pre_restore"))})
             await _repo(hass).add_audit({"by": by, "action": "snapshot_restore", "target": f"t3000:{instance}", "ok": False, "detail": f"Restore failed: {err}"})
 
     hass.async_create_task(run())
     connection.send_result(msg["id"], {"job": job["id"], "total": job["total"]})
+
+
+def _restore_lock_check(devcfg, texts: dict[str, str]):
+    """Locks for one restored item, with the labels the controller holds now and the ones the backup would write."""
+    def check(client, kind: str, index: int, wanted: bytes) -> None:
+        if kind == "program":
+            protection.require(protection.program_refusal(client, devcfg, index, wanted or None, texts))
+            return
+        if kind in ("OUT", "IN", "VAR"):
+            name = f"{kind}{index}"
+            now, then = t3000_points.decode(kind, t3000_points.read_struct(client, kind, index)), t3000_points.decode(kind, wanted)
+            reason = protection.point_lock(devcfg, name, texts.get(name, ""), now["label"], now["description"], then["label"], then["description"])
+        elif kind == "pid":
+            own = protection.controller_texts(client, texts)
+            loop = t3000_tables.decode_pid(wanted)
+            current = t3000_tables.decode_pid(t3000_tables.read_table(client, "pid", index))
+            name = f"PID{index}"
+            reason = next((r for p in (loop["input"], loop["setpoint"], current["input"], current["setpoint"]) if p
+                           for r in [protection.point_lock(devcfg, p, own.get(p, ""))] if r), None)
+        else:
+            name = f"{'WR' if kind == 'weekly' else 'AR'}{index}"
+            current = t3000_tables.read_table(client, kind, index)
+            reason = t3000_policy.site_match(" ".join(t3000_points._text(x) for x in (wanted[0:21], wanted[21:30], current[0:21], current[21:30])))
+        if reason:
+            raise t3000_bacnet.UploadRefused(f"{name} is locked ({reason})")
+    return check
 
 
 # ---------------- controller alarms and monitors ----------------
@@ -1215,7 +1376,8 @@ async def ws_t3_alarms(hass, connection, msg):
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_alarm_set", vol.Required("instance"): int,
-                                  vol.Required("index"): vol.All(int, vol.Range(min=1, max=16)), vol.Required("action"): vol.In(["acknowledge", "delete"])})
+                                  vol.Required("index"): vol.All(int, vol.Range(min=1, max=16)), vol.Required("action"): vol.In(["acknowledge", "delete"]),
+                                  vol.Optional("confirm", default=""): str})
 @websocket_api.async_response
 async def ws_t3_alarm_set(hass, connection, msg):
     if not _require_editor(hass, connection, msg):
@@ -1224,6 +1386,9 @@ async def ws_t3_alarm_set(hass, connection, msg):
     cfg = _t3_effective(hass, instance) or {}
     if cfg.get("access") != "full":
         connection.send_error(msg["id"], "not_allowed", f"Alarms can be acknowledged only with full access (device {instance})")
+        return
+    if msg["action"] == "delete" and not _confirmed(hass, msg.get("confirm"), f"ALARM {msg['index']}"):
+        connection.send_error(msg["id"], "confirm", f"Type ALARM {msg['index']} to confirm")
         return
     try:
         result = await _t3_run(hass, instance, cfg, lambda c: t3000_alarms.set_alarm(c, instance, msg["index"], msg["action"]))
@@ -1346,8 +1511,16 @@ async def ws_t3_schedule_set(hass, connection, msg):
         connection.send_error(msg["id"], "not_allowed", f"Type {name} to confirm")
         return
     year = _local_year(hass)
-    fn = (lambda c: t3000_tables.edit_weekly(c, instance, index, msg["changes"])) if kind == "weekly" else \
+    write = (lambda c: t3000_tables.edit_weekly(c, instance, index, msg["changes"])) if kind == "weekly" else \
         (lambda c: t3000_tables.edit_annual(c, instance, index, msg["changes"], year))
+
+    def fn(client):
+        current = t3000_tables.read_table(client, kind, index)
+        hit = t3000_policy.site_match(" ".join([t3000_points._text(current[0:21]), t3000_points._text(current[21:30]),
+                                                str(msg["changes"].get("label", "")), str(msg["changes"].get("description", ""))]))
+        if hit:
+            raise t3000_bacnet.UploadRefused(f"{name} is locked ({hit})")
+        return write(client)
     try:
         result = await _t3_run(hass, instance, cfg, fn)
     except (*T3_ERRORS, IndexError, struct.error, ValueError) as err:
@@ -1398,8 +1571,20 @@ async def ws_t3_pid_set(hass, connection, msg):
     if not _confirmed(hass, msg.get("confirm"), name):
         connection.send_error(msg["id"], "not_allowed", f"Type {name} to confirm")
         return
+    devcfg = t3000_policy.device_configs(hass.data[DOMAIN]["conf"].get("t3000", {})).get(instance)
+    texts = _t3_point_texts(hass, instance)
+
+    def edit(client):
+        loop = t3000_tables.decode_pid(t3000_tables.read_table(client, "pid", index))
+        own = protection.controller_texts(client, texts)
+        for point in (loop["input"], loop["setpoint"]):
+            reason = point and protection.point_lock(devcfg, point, own.get(point, ""))
+            if reason:
+                raise t3000_bacnet.UploadRefused(f"{name} uses {point}, which is locked ({reason})")
+        return t3000_tables.edit_pid(client, instance, index, msg["changes"])
+
     try:
-        result = await _t3_run(hass, instance, cfg, lambda c: t3000_tables.edit_pid(c, instance, index, msg["changes"]))
+        result = await _t3_run(hass, instance, cfg, edit)
     except (*T3_ERRORS, IndexError, struct.error, ValueError) as err:
         await _repo(hass).add_audit({"by": _user_label(connection), "action": "pid", "target": f"t3000:{instance}:{name}", "ok": False,
                                      "detail": f"{name} change failed: {err}"})
@@ -1414,7 +1599,7 @@ async def ws_t3_pid_set(hass, connection, msg):
 @callback
 def ws_program_watch_status(hass, connection, msg):
     """Read only. Last program reads, stored versions and runs."""
-    st = hass.data[DOMAIN]["watch"].status()
+    st = hass.data[DOMAIN]["watch"].status(_watch_devices(hass))
     t3 = hass.data[DOMAIN]["conf"].get("t3000", {})
     at = t3.get("program_watch_time")
     connection.send_result(msg["id"], {**st, "enabled": t3.get("program_watch", True), "time": at.isoformat() if at else None,
@@ -1435,14 +1620,19 @@ async def ws_program_watch_run(hass, connection, msg):
 
 
 def _t3_guard(hass, instance: int):
-    if _unrestricted(hass) and _t3_effective(hass, instance):
-        return lambda kind, index: (True, "")  # every point writable
+    """Which points a program may write. Safety and Commissioning Pending locks hold under every access setting."""
     cfg = _t3_effective(hass, instance) or {}
     devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
     if cfg.get("access") == "full":
-        unlocked = bool(hass.data[DOMAIN]["conf"].get("t3000", {}).get("unlock_protected_points"))
-        return make_guard(devices, instance, full=True, labels=_t3_point_texts(hass, instance), unlocked=unlocked)
-    return make_guard(devices, instance)
+        return make_guard(devices, instance, full=True, labels=_t3_point_texts(hass, instance))
+    return make_guard(devices, instance, labels=_t3_point_texts(hass, instance))
+
+
+def _lock_check(hass, instance: int, slot: int, new_code: bytes | None, action: str = "replace"):
+    """A function of the client that raises when a program operation would touch a lock (reads only)."""
+    devcfg = t3000_policy.device_configs(hass.data[DOMAIN]["conf"].get("t3000", {})).get(int(instance))
+    texts = _t3_point_texts(hass, int(instance))
+    return lambda client: protection.require(protection.program_refusal(client, devcfg, slot, new_code, texts, action=action))
 
 
 def _t3_cfg(hass, instance: int) -> dict:
@@ -1618,7 +1808,7 @@ async def ws_t3_point_write(hass, connection, msg):
         refuse = f"Point writes are not enabled for device {instance} (allow_point_writes)"
     elif row is None:
         refuse = "This entity is not a point of the selected controller"
-    elif not free and row["protection"] == "locked":
+    elif row["protection"] == "locked":
         refuse = f"{name} is locked ({row['protection_reason']})"
     elif not full and row["protection"] != "sandbox":
         refuse = f"{name} is not a sandbox point"
@@ -1737,12 +1927,16 @@ async def ws_sheet_access(hass, connection, msg):
     connection.send_result(msg["id"], {"editors": repo.editors_of(msg["sheet_id"]), "users": users})
 
 
-@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/delete_sheet", vol.Required("sheet_id"): str})
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/delete_sheet", vol.Required("sheet_id"): str,
+                                  vol.Optional("confirm", default=""): str})
 @websocket_api.async_response
 async def ws_delete_sheet(hass, connection, msg):
     if not _require_editor(hass, connection, msg):
         return
     if not _sheet_allowed(hass, connection, msg, msg["sheet_id"]):
+        return
+    if (msg.get("confirm") or "") != msg["sheet_id"]:
+        connection.send_error(msg["id"], "confirm", "Deleting a sheet needs its id as confirmation")
         return
     try:
         await _repo(hass).delete(msg["sheet_id"])
@@ -1751,9 +1945,8 @@ async def ws_delete_sheet(hass, connection, msg):
         return
     await hass.data[DOMAIN]["exposures"].forget_sheet(msg["sheet_id"])
     runner = hass.data[DOMAIN].get("runner")
-    if runner is not None:  # a deleted sheet leaves no published sensors behind
-        await runner.stop(msg["sheet_id"])
-        runner.prune_displays(msg["sheet_id"])
+    if runner is not None:  # a deleted sheet leaves no sensors and no saved timers behind
+        await runner.remove(msg["sheet_id"])
     connection.send_result(msg["id"], {"deleted": msg["sheet_id"]})
 
 
@@ -1781,11 +1974,12 @@ async def ws_t3_program_list(hass, connection, msg):
                                   vol.Optional("confirm", default=""): str})
 @websocket_api.async_response
 async def ws_t3_slot_control(hass, connection, msg):
-    """Start, stop or remove whatever program is in a slot (not only one this panel loaded)."""
+    """Start, stop or remove whatever program is in a slot (not only one this panel loaded). Stop and remove need the
+    typed confirmation."""
     if not _require_editor(hass, connection, msg):
         return
     instance, slot, action = msg["instance"], msg["slot"], msg["action"]
-    if action == "remove" and not _confirmed(hass, msg.get("confirm"), f"PROGRAM {slot}"):
+    if action != "start" and not _confirmed(hass, msg.get("confirm"), f"PROGRAM {slot}"):
         connection.send_error(msg["id"], "confirm", f"Type PROGRAM {slot} to confirm")
         return
 
@@ -1800,24 +1994,9 @@ async def ws_t3_slot_control(hass, connection, msg):
             return t3000_bacnet.stop_program(client, instance, slot)
         return t3000_bacnet.remove_program(client, instance, slot)
 
-    try:
-        cfg = _t3_require(hass, instance, slot)
-        result = await _t3_run(hass, instance, cfg, run)
-    except T3_ERRORS as err:
-        await _repo(hass).add_audit({"by": _user_label(connection), "action": f"program_{action}", "target": f"t3000:{instance}:{slot}", "ok": False,
-                                     "detail": f"Program {slot} {action} failed: {err}"})
-        connection.send_error(msg["id"], "t3000", str(err))
-        return
-    await _panel_changed(hass, instance, slot)
-    tgt = slots.target(instance, slot)
-    if action == "remove":
-        await _repo(hass).note_slot_state(tgt, {"on": False, "logic": None, "used": 0})
-    else:  # started or stopped: same program, new on/off state
-        prev = _repo(hass).slot_states().get(tgt) or {}
-        await _repo(hass).note_slot_state(tgt, {"on": action == "start", "logic": prev.get("logic"), "used": prev.get("used")})
-    await _repo(hass).add_audit({"by": _user_label(connection), "action": f"program_{action}", "target": f"t3000:{instance}:{slot}", "ok": True,
-                                 "detail": f"Program {slot} {action}"})
-    connection.send_result(msg["id"], result)
+    result = await _program_action(hass, connection, msg, instance, slot, action, run)
+    if result is not None:
+        connection.send_result(msg["id"], result)
 
 
 def _slot_read(client, instance: int, slot: int) -> dict:
@@ -1860,12 +2039,12 @@ async def ws_t3_reconcile_preview(hass, connection, msg):
 
     plan = await hass.async_add_executor_job(slots.reconcile_plan, repo.all_sheets(), tgt, state["logic"], logic_of)
     out = {**plan, "slot": {"on": state["on"], "used": state["used"], "empty": not state["used"]}}
-    if plan["decision"] == "keep_one":
+    if plan["decision"] in ("keep_one", "confirm", "clear_uncertain"):
         token = secrets.token_urlsafe(18)
         hass.data[DOMAIN].setdefault("t3_reconcile", {})[token] = {
             "user": connection.user.id if connection.user else None, "expires": time.time() + RECONCILE_TTL_S, "instance": instance, "slot": slot,
             "target": tgt, "keep": plan["keep"], "supersede": plan["supersede"], "fingerprint": plan["fingerprint"],
-            "slot_logic": state["logic"], "slot_stable": state["stable"]}
+            "slot_logic": state["logic"], "slot_stable": state["stable"], "decision": plan["decision"], "clear": plan.get("clear", [])}
         out["token"] = token
     connection.send_result(msg["id"], out)
 
@@ -1891,17 +2070,34 @@ async def ws_t3_reconcile_apply(hass, connection, msg):
         connection.send_error(msg["id"], "conflict", "The program in the slot changed since the preview; preview again")
         return
     repo = _repo(hass)
+    by, done, cleared = _user_label(connection), [], []
     try:
-        done = await repo.supersede(p["target"], p["keep"], p["supersede"], p["fingerprint"], _user_label(connection),
-                                    "Reconciled: the program in the slot matches another sheet")
+        if p["supersede"]:
+            done = await repo.supersede(p["target"], p["keep"], p["supersede"], p["fingerprint"], by,
+                                        "Reconciled: the program in the slot matches another sheet")
+        if p.get("decision") == "clear_uncertain":
+            for sid in p["clear"]:
+                last = slots.latest_by_target(repo.get(sid)).get(p["target"])
+                if not last or last.get("status") != slots.UNCERTAIN:
+                    raise RepoError("The records of this slot changed since the preview; preview again")
+                await repo.record_deployment(sid, {**last, "status": "failed", "result": {"restored": False}, "verified": False,
+                                                   "deployed_at": datetime.now(UTC).isoformat(), "by": by,
+                                                   "error": "Reconciled: the slot does not hold this revision"})
+                cleared.append(sid)
+        elif p["keep"]:
+            last = slots.latest_by_target(repo.get(p["keep"])).get(p["target"])
+            if last and last.get("status") == slots.UNCERTAIN:
+                await repo.record_deployment(p["keep"], {**last, "status": "running" if state["on"] else "loaded", "verified": True,
+                                                         "transfer": "verified", "error": None, "deployed_at": datetime.now(UTC).isoformat(), "by": by})
     except RepoError as err:
         connection.send_error(msg["id"], "conflict", str(err))
         return
     await repo.note_slot_state(p["target"], state)
-    await repo.add_audit({"by": _user_label(connection), "action": "reconcile", "target": p["target"], "ok": True,
-                          "detail": f"Kept {p['keep']}; superseded {', '.join(done) or 'none'} (records only, controller not written)"})
+    await repo.add_audit({"by": by, "action": "reconcile", "target": p["target"], "ok": True,
+                          "detail": (f"Not loaded: {', '.join(cleared)}" if cleared else f"Kept {p['keep']}; superseded {', '.join(done) or 'none'}")
+                          + " (records only, controller not written)"})
     await hass.data[DOMAIN]["exposures"].refresh()
-    connection.send_result(msg["id"], {"kept": p["keep"], "superseded": done})
+    connection.send_result(msg["id"], {"kept": p["keep"], "superseded": done, "cleared": cleared})
 
 
 # ---------------- HVAC parameters exposed to Home Assistant ----------------
@@ -2172,14 +2368,14 @@ def _site_locked(text: str) -> str | None:
     return t3000_policy.site_match(text)
 
 
-def _t3_review_change(old: bytes, source: str, guard, status: dict | None = None, allow_physical: bool = False, unlocked: bool = False,
+def _t3_review_change(old: bytes, source: str, guard, status: dict | None = None, allow_physical: bool = False,
                       unrestricted: bool = False) -> dict:
     """Compile an edited program and decide whether it may replace the current one. Runs in the executor."""
     old_listing = t3000_toolchain.decompile(old)
     identity = " ".join(str((status or {}).get(k, "")) for k in ("description", "label"))
     hit = _site_locked(identity) or _site_locked(old_listing) or _site_locked(source)
     warnings: list[str] = []
-    if not unlocked and not unrestricted and hit:
+    if hit:
         raise t3000_bacnet.UploadRefused(f"This program belongs to locked equipment ({hit}): its logic is locked")
     if not _listing_is_safe(old, old_listing):
         raise t3000_bacnet.UploadRefused("T3000's listing of this program does not compile back to the same logic, so it cannot be edited safely")
@@ -2198,13 +2394,13 @@ def _t3_review_change(old: bytes, source: str, guard, status: dict | None = None
     before, after = t3000_import.program_targets(old, old_listing), t3000_import.program_targets(code, listing)
     known = {re.sub(r"^\d+\s*", "", l).strip() for l in old_listing.splitlines()}
     unknown = [l for l in after["unknown"] if l not in known]
-    if unknown and not unrestricted:
+    if unknown:  # a line that cannot be told could write a locked point
         raise t3000_bacnet.UploadRefused("Cannot verify what this new line writes: " + unknown[0])
     added = sorted(set(after["targets"]) - set(before["targets"]))
     for point in added:
         parsed = t3000_basic.parse_point(point)
         allowed, reason = guard(*parsed) if parsed else (False, "unknown point")
-        if not allowed and not unrestricted:
+        if not allowed:
             raise t3000_bacnet.UploadRefused(f"The new code would write {point}: {reason}")
     if not allow_physical and not unrestricted:
         for point in after["targets"]:
@@ -2229,16 +2425,17 @@ async def ws_t3_code_check(hass, connection, msg):
     try:
         cfg = _t3_require(hass, instance, slot)
         guard = _t3_guard(hass, instance)
+        locks = _lock_check(hass, instance, slot, None, "start")
 
         def check(client):
             if client.identify() != instance:
                 raise t3000_bacnet.UploadRefused("Wrong controller at this address")
+            locks(client)
             current = client.read_code(slot - 1)
             if not t3000_bacnet.code_used_length(current):
                 raise t3000_bacnet.UploadRefused(f"Program {slot} is empty; use a T3000 sheet and Load Program")
             status = t3000_bacnet.describe_status(client.read_point(slot - 1))
             review = _t3_review_change(current, msg["source"], guard, status, cfg.get("allow_editing_physical_outputs", False),
-                                       bool(hass.data[DOMAIN]["conf"].get("t3000", {}).get("unlock_protected_points")),
                                        unrestricted=_unrestricted(hass))
             if not review["changed"]:
                 return review, None, None
@@ -2255,7 +2452,7 @@ async def ws_t3_code_check(hass, connection, msg):
         token = secrets.token_urlsafe(18)
         hass.data[DOMAIN].setdefault("t3_replace", {})[token] = {
             "user": connection.user.id if connection.user else None, "expires": time.time() + PREVIEW_TTL_S, "plan": plan,
-            "code": review["code"], "backup": backup, "instance": instance, "slot": slot}
+            "code": review["code"], "backup": backup, "instance": instance, "slot": slot, "source": msg["source"]}
         out.update({"token": token, "running": plan.was_on, "expires_in_s": PREVIEW_TTL_S})
     connection.send_result(msg["id"], out)
 
@@ -2263,7 +2460,7 @@ async def ws_t3_code_check(hass, connection, msg):
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_code_apply", vol.Required("token"): str, vol.Optional("confirm", default=""): str})
 @websocket_api.async_response
 async def ws_t3_code_apply(hass, connection, msg):
-    """Replace a program on the controller. The previous version is stored first."""
+    """Replace a program on the controller. The previous version is stored first; access and locks are checked again."""
     if not _require_editor(hass, connection, msg):
         return
     plans = hass.data[DOMAIN].setdefault("t3_replace", {})
@@ -2277,24 +2474,28 @@ async def ws_t3_code_apply(hass, connection, msg):
         connection.send_error(msg["id"], "confirm", f"Type {expected} to confirm")
         return
     plans.pop(msg["token"], None)
-    target = _t3_target(p["instance"], p["slot"])
-    repo = _repo(hass)
-    entry = {"saved_at": datetime.now(UTC).isoformat(), "by": _user_label(connection), "code_hex": p["backup"].hex(), "status_hex": p["plan"].old_status}
-    await repo.add_program_backup(target, entry)
+    instance, slot = p["instance"], p["slot"]
     try:
-        cfg = _t3_require(hass, p["instance"], p["slot"])
-        result = await _t3_run(hass, p["instance"], cfg, lambda c: t3000_bacnet.apply_replace(c, p["plan"], p["code"], p["backup"], p["plan"].token, t3000_import.logic_digest))
+        cfg = _t3_require(hass, instance, slot)
+        guard = _t3_guard(hass, instance)
+        locks = _lock_check(hass, instance, slot, p["code"])
+
+        def apply(client):
+            locks(client)
+            review = _t3_review_change(p["backup"], p["source"], guard, t3000_bacnet.describe_status(client.read_point(slot - 1)),
+                                       cfg.get("allow_editing_physical_outputs", False), unrestricted=_unrestricted(hass))
+            if review["code"] != p["code"]:
+                raise t3000_bacnet.UploadRefused("Permissions or settings changed after the check; check again")
+            return t3000_bacnet.apply_replace(client, p["plan"], p["code"], p["backup"], p["plan"].token, t3000_import.logic_digest)
     except T3_ERRORS as err:
-        await repo.pop_program_backup(target)
         connection.send_error(msg["id"], "t3000", str(err))
         return
-    if not result["ok"] and result.get("restored"):
-        await repo.pop_program_backup(target)
-    if result["ok"]:
-        await _panel_changed(hass, p["instance"], p["slot"])
-    await repo.add_audit({"by": _user_label(connection), "action": "code_update", "target": target, "ok": bool(result["ok"]),
-                          "detail": "Program code updated" if result["ok"] else f"Update failed: {result.get('error')}", "backup_at": entry["saved_at"]})
-    connection.send_result(msg["id"], {**result, "backups": len(repo.program_backups(target))})
+    res = await _transfer(hass, connection, msg, cfg, apply, instance=instance, slot=slot, sheet_id=None, rev=None, content=None,
+                          sha=hashlib.sha256(p["code"]).hexdigest(), logic=t3000_import.logic_digest(p["code"]), used=len(p["code"]),
+                          previous=p["backup"], previous_status=p["plan"].old_status, keep_program_backup=True, start_requested=False,
+                          action="code_update", by=_user_label(connection))
+    if res is not None:
+        connection.send_result(msg["id"], {**res, "backups": len(_repo(hass).program_backups(_t3_target(instance, slot)))})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_code_restore", vol.Required("instance"): int,
@@ -2314,25 +2515,37 @@ async def ws_t3_code_restore(hass, connection, msg):
     if not saved:
         connection.send_error(msg["id"], "no_backup", "No stored version for this program")
         return
-    image = bytes.fromhex(saved[-1]["code_hex"])
+    used_backup = saved[-1]
+    image = bytes.fromhex(used_backup["code_hex"])
     code = image[:t3000_bacnet.code_used_length(image)]
     try:
         cfg = _t3_require(hass, instance, slot)
+        locks = _lock_check(hass, instance, slot, code)
 
-        def restore(client):
-            plan, backup = t3000_bacnet.plan_replace(client, instance, slot, cfg["program_write_slots"], code, t3000_import.logic_digest)
-            return t3000_bacnet.apply_replace(client, plan, code, backup, plan.token, t3000_import.logic_digest)
+        def plan_(client):
+            locks(client)
+            return t3000_bacnet.plan_replace(client, instance, slot, cfg["program_write_slots"], code, t3000_import.logic_digest)
 
-        result = await _t3_run(hass, instance, cfg, restore)
+        plan, current = await _t3_run(hass, instance, cfg, plan_)
     except T3_ERRORS as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
-    if result["ok"]:
-        await repo.pop_program_backup(target)
-        await _panel_changed(hass, instance, slot)
-    await repo.add_audit({"by": _user_label(connection), "action": "code_restore", "target": target, "ok": bool(result["ok"]),
-                          "detail": f"Restored the version stored {saved[-1]['saved_at']}" if result["ok"] else f"Restore failed: {result.get('error')}"})
-    connection.send_result(msg["id"], {**result, "backups": len(repo.program_backups(target))})
+    res = await _transfer(hass, connection, msg, cfg,
+                          lambda c: t3000_bacnet.apply_replace(c, plan, code, current, plan.token, t3000_import.logic_digest),
+                          instance=instance, slot=slot, sheet_id=None, rev=None, content=None, sha=hashlib.sha256(code).hexdigest(),
+                          logic=t3000_import.logic_digest(code), used=len(code), previous=current, previous_status=plan.old_status,
+                          keep_program_backup=False, start_requested=False, action="code_restore", by=_user_label(connection))
+    if res is None:
+        return
+    if res["ok"]:
+        if used_backup.get("id"):
+            await repo.drop_program_backup(target, used_backup["id"])
+        else:
+            await repo.pop_program_backup(target)  # stored by an earlier version (no id)
+    elif res["needs_reconcile"]:  # keep both: the version being restored and the one that was on the controller
+        await repo.add_program_backup(target, {"saved_at": datetime.now(UTC).isoformat(), "by": _user_label(connection),
+                                               "code_hex": current.hex(), "status_hex": plan.old_status})
+    connection.send_result(msg["id"], {**res, "backups": len(repo.program_backups(target))})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_upload_plan", vol.Required("sheet_id"): str,
@@ -2360,7 +2573,7 @@ async def ws_t3_upload_plan(hass, connection, msg):
         cfg = _t3_require(hass, instance, slot)
         devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
         await _t3_fill_panel(hass, sheet)
-        built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance))
+        built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance), _mapping_issues(hass, sheet))
         if "code_hex" not in built:
             raise t3000_bacnet.UploadRefused("; ".join(i["message"] for i in built["issues"] if i["severity"] == "error"))
         code = bytes.fromhex(built["code_hex"])
@@ -2390,14 +2603,17 @@ async def _t3_send_prepare(hass, sheet: dict):
     cfg = _t3_require(hass, instance, slot)
     devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
     await _t3_fill_panel(hass, sheet)
-    built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance))
+    built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance), _mapping_issues(hass, sheet))
     if "code_hex" not in built:
         raise t3000_bacnet.UploadRefused("; ".join(i["message"] for i in built["issues"] if i["severity"] == "error"))
     code = bytes.fromhex(built["code_hex"])
 
+    locks = _lock_check(hass, instance, slot, code)
+
     def check(client):
         if client.identify() != instance:
             raise t3000_bacnet.UploadRefused("Wrong controller at this address")
+        locks(client)
         current = client.read_code(slot - 1)
         used = t3000_bacnet.code_used_length(current)
         old_listing = t3000_toolchain.decompile(current[:used]) if used else ""
@@ -2474,12 +2690,15 @@ async def ws_t3_send_preview(hass, connection, msg):
     hass.data[DOMAIN].setdefault("t3_send", {})[token] = {
         "user": connection.user.id if connection.user else None, "expires": time.time() + PREVIEW_TTL_S, "kind": kind, "plan": plan, "code": code,
         "backup": backup, "sheet_id": sheet["id"], "rev": reuse, "instance": instance, "slot": slot,
-        "preview": True, "sheet": sheet, "expected_version": msg.get("expected_version")}
+        "preview": True, "sheet": sheet,
+        # bound to the stored draft as it is now, also for a caller that does not track versions
+        "expected_version": msg.get("expected_version") if msg.get("expected_version") is not None else rec.get("draft_version", 0)}
     connection.send_result(msg["id"], {
         "token": token, "kind": kind, "same": same, "running": running, "committed": False, "revision": reuse, "new_revision": reuse is None,
         "instance": instance, "program": slot, "new_bytes": len(code), "writes": built["writes"], "reads": built["reads"],
         "modbus_reads": built.get("modbus_reads", []), "panel": built.get("panel"), "listing": built["listing"], "diff": diff,
-        "draft_version": rec.get("draft_version", 0), "expires_in_s": PREVIEW_TTL_S, "exposures": exposures_out, "exposures_pending": pending})
+        "draft_version": rec.get("draft_version", 0), "expires_in_s": PREVIEW_TTL_S, "exposures": exposures_out, "exposures_pending": pending,
+        "warnings": [i["message"] for i in built.get("issues", []) if i["severity"] == "warning"]})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_send_check", vol.Required("sheet_id"): str})
@@ -2529,6 +2748,8 @@ async def ws_t3_send_check(hass, connection, msg):
                                   vol.Optional("start", default=True): bool, vol.Optional("sheet"): dict})
 @websocket_api.async_response
 async def ws_t3_send_apply(hass, connection, msg):
+    """Write what was reviewed. Permissions, destination, draft and locks are checked again now; anything that changed
+    since the preview asks for a new one and writes nothing."""
     if not _require_editor(hass, connection, msg):
         return
     plans = hass.data[DOMAIN].setdefault("t3_send", {})
@@ -2536,76 +2757,162 @@ async def ws_t3_send_apply(hass, connection, msg):
     if not p or p["expires"] < time.time() or p["user"] != (connection.user.id if connection.user else None):
         connection.send_error(msg["id"], "plan_required", "Check expired, already used or owned by another user; send again")
         return
-    repo, target = _repo(hass), _t3_target(p["instance"], p["slot"])
+    if not _sheet_allowed(hass, connection, msg, p["sheet_id"]):
+        return
+    repo = _repo(hass)
+
+    def stale(why: str) -> None:
+        connection.send_error(msg["id"], "preview_stale", f"{why}; preview again")
+
+    try:
+        rec = repo.get(p["sheet_id"])
+    except RepoError as e:
+        connection.send_error(msg["id"], "not_found", str(e))
+        return
     if p.get("preview"):
-        # the plan is bound to the exact content reviewed and to the draft version it came from (the slot state is
-        # checked again by the transfer itself before anything is written)
+        # the plan is bound to the exact content reviewed and to the draft version it came from
         if "sheet" not in msg or not _same_content(msg["sheet"], p["sheet"]):
-            connection.send_error(msg["id"], "preview_stale", "The sheet changed after the preview; preview again")
+            stale("The sheet changed after the preview")
             return
         try:
             repo.check_draft_version(p["sheet_id"], p["expected_version"])
         except DraftConflict:
-            connection.send_error(msg["id"], "preview_stale", "The draft was saved elsewhere after the preview; preview again")
+            stale("The draft was saved elsewhere after the preview")
             return
-        except RepoError as e:
-            connection.send_error(msg["id"], "not_found", str(e))
+        content = p["sheet"]
+    else:
+        latest = rec["revisions"][-1] if rec["revisions"] else None
+        if not latest or latest["rev"] != p["rev"] or rec.get("draft_dirty"):
+            stale("The sheet changed after the check")
             return
+        content = latest["sheet"]
+    instance, slot = p["instance"], p["slot"]
+    content = copy.deepcopy(content)
+    try:
+        cfg = _t3_require(hass, instance, slot)  # permissions and slot access as they are now
+        await _t3_fill_panel(hass, content)
+        built = await hass.async_add_executor_job(_t3_compile, content, hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {}),
+                                                  _t3_guard(hass, instance), _mapping_issues(hass, content))
+        if built.get("code_hex") != p["code"].hex():
+            reasons = "; ".join(i["message"] for i in built.get("issues", []) if i["severity"] == "error")
+            stale(reasons or "Permissions, locks or settings changed after the preview")
+            return
+        locks = _lock_check(hass, instance, slot, p["code"])
+        adj = [x for x in _expose_meta(hass, content) if x["mode"] == "adjustable" and x["var"]]
+        vals = await _read_vars(hass, instance, [x["var"] for x in adj])
+        if any(not exposure.in_range(x, vals.get(x["var"])) for x in adj):
+            stale("An exposed VAR no longer holds a valid value")
+            return
+    except (*T3_ERRORS, ValueError) as err:
+        connection.send_error(msg["id"], "t3000", str(err))
+        return
     logic = t3000_import.logic_digest(p["code"])
     sha = hashlib.sha256(p["code"]).hexdigest()
-    entry = None
-    if p["kind"] == "replace":
-        entry = {"saved_at": datetime.now(UTC).isoformat(), "by": _user_label(connection), "code_hex": p["backup"].hex(), "status_hex": p["plan"].old_status}
-        await repo.add_program_backup(target, entry)
 
     def send(client):
+        locks(client)
         if p["kind"] == "replace":
             result = t3000_bacnet.apply_replace(client, p["plan"], p["code"], p["backup"], p["plan"].token, t3000_import.logic_digest)
         else:
             result = t3000_bacnet.apply_upload(client, p["plan"], p["code"], p["backup"], p["plan"].token)
+        # from here on the program on the controller is the verified new one: a failing start never undoes that record
         if result.get("ok") and msg["start"]:
-            result["start"] = t3000_bacnet.start_program(client, p["instance"], p["slot"], sha, logic, t3000_import.logic_digest)
+            try:
+                result["start"] = t3000_bacnet.start_program(client, instance, slot, sha, logic, t3000_import.logic_digest)
+            except Exception as err:  # noqa: BLE001
+                result["start"] = {"ok": False, "error": str(err)}
+                result["last_known"] = protection.probe(client, slot, logic)
         return result
 
-    try:
-        cfg = _t3_require(hass, p["instance"], p["slot"])
-        result = await _t3_run(hass, p["instance"], cfg, send)
-    except T3_ERRORS as err:
-        if entry:
-            await repo.pop_program_backup(target)
-        await repo.add_audit({"by": _user_label(connection), "action": "send", "target": target, "ok": False, "detail": f"Send r{p['rev']} failed: {err}"})
-        connection.send_error(msg["id"], "t3000", str(err))
+    by = _user_label(connection)
+    res = await _transfer(hass, connection, msg, cfg, send, instance=instance, slot=slot, sheet_id=p["sheet_id"], rev=p["rev"],
+                          content=content if p.get("preview") else None, sha=sha, logic=logic, used=len(p["code"]),
+                          previous=p["backup"], previous_status=p["plan"].old_status, keep_program_backup=p["kind"] == "replace",
+                          start_requested=msg["start"], action="send", by=by,
+                          expected_version=p.get("expected_version"))
+    if res is None:
         return
-    if not result.get("ok") and entry and result.get("restored"):
-        await repo.pop_program_backup(target)
-    draft_updated = None
-    if p.get("preview"):
-        # the controller was written (verified or not): keep the exact content sent as a revision, for the record
-        try:
-            rev_entry, draft_updated = await repo.commit_sent(p["sheet_id"], p["sheet"], _user_label(connection), "Sent to controller",
-                                                              _known_entities(hass), p["expected_version"])
-            p["rev"] = rev_entry["rev"]
-        except RepoError as err:
-            await repo.add_audit({"by": _user_label(connection), "action": "send", "target": target, "ok": False,
-                                  "detail": f"Program written but the sent revision could not be recorded: {err}"})
-            connection.send_error(msg["id"], "record", f"The controller was written, but the revision could not be recorded: {err}")
-            return
-    running = bool(result.get("ok") and (msg["start"] or result.get("running")))
-    status = ("running" if running else "loaded") if result.get("ok") else "failed"
-    if result.get("ok"):
-        await _panel_changed(hass, p["instance"], p["slot"])
-    superseded = await repo.record_deployment(p["sheet_id"], {
-        "target": target, "rev": p["rev"], "deployed_at": datetime.now(UTC).isoformat(), "by": _user_label(connection), "status": status,
-        "kind": "t3000", "sha256": sha, "logic": logic, "verified": bool(result.get("ok")),  # ok = written and read back identical
-        **({} if result.get("ok") else {"error": result.get("error"), "result": {k: result.get(k) for k in ("restored", "restore_error")}}),
-        "backup": {"code_hex": p["backup"].hex(), "status_hex": p["plan"].old_status}, "backup_of": None})
-    if result.get("ok"):
-        await repo.note_slot_state(target, {"on": running, "logic": logic, "used": len(p["code"])})
-    await repo.add_audit({"by": _user_label(connection), "action": "send", "target": target, "ok": bool(result.get("ok")),
-                          "detail": (f"r{p['rev']} sent to program {p['slot']} ({'replaced' if p['kind'] == 'replace' else 'loaded'}), {status}"
-                                     if result.get("ok") else f"Send r{p['rev']} failed: {result.get('error')}")})
     await hass.data[DOMAIN]["exposures"].refresh()  # which exposed parameters the loaded program uses now
-    connection.send_result(msg["id"], {**result, "status": status, "revision": p["rev"], "superseded": superseded, "draft_updated": draft_updated})
+    connection.send_result(msg["id"], res)
+
+
+async def _transfer(hass, connection, msg, cfg, send, *, instance, slot, sheet_id, rev, content, sha, logic, used, previous, previous_status,
+                    keep_program_backup, start_requested, action, by, expected_version=None) -> dict | None:
+    """One program transfer, in this order: keep the previous program, journal what is about to be written, write, then
+    record what was verified. The journal entry survives a failure to record or a restart and becomes an uncertain record.
+    Returns the reply, or None when an error was already sent."""
+    repo, target = _repo(hass), _t3_target(instance, slot)
+    now = datetime.now(UTC).isoformat()
+    backup = {"code_hex": previous.hex(), "status_hex": previous_status}
+    backup_id = journal = None
+    try:
+        if keep_program_backup:
+            backup_id = await repo.add_program_backup(target, {"saved_at": now, "by": by, **backup})
+        journal = await repo.begin_transfer({"target": target, "sheet_id": sheet_id, "rev": rev, "content": content, "sha256": sha,
+                                             "logic": logic, "by": by, "backup": backup})
+    except Exception as err:  # noqa: BLE001 - without a record nothing is written
+        _LOGGER.exception("BAS Wire Sheet: could not record the transfer before writing")
+        connection.send_error(msg["id"], "record", f"Nothing was written: the backup and transfer record could not be saved ({err})")
+        return None
+
+    try:
+        result = await _t3_run(hass, instance, cfg, send)
+    except T3_ERRORS as err:  # refused or lost before the first write
+        await repo.drop_program_backup(target, backup_id)
+        await repo.end_transfer(journal)
+        await repo.add_audit({"by": by, "action": action, "target": target, "ok": False, "detail": f"Nothing was written: {err}"})
+        connection.send_error(msg["id"], "t3000", str(err))
+        return None
+    except Exception as err:  # noqa: BLE001 - unexpected: it cannot be told what was written
+        _LOGGER.exception("BAS Wire Sheet: transfer failed unexpectedly")
+        result = {"ok": False, "restored": False, "error": str(err), "restore_error": "Unknown"}
+
+    o = protection.outcome(result, start_requested)
+    superseded, draft_updated, record_error = [], None, None
+    if content is not None:
+        try:  # the controller was written: keep the exact content sent as a revision
+            entry, draft_updated = await repo.commit_sent(sheet_id, content, by, "Sent to controller", _known_entities(hass), expected_version)
+            rev = entry["rev"]
+        except Exception as err:  # noqa: BLE001
+            record_error = f"The revision could not be saved: {err}"
+    start_error = (result.get("start") or {}).get("error") if o["start"] == "failed" else None
+    try:
+        if sheet_id is not None:
+            superseded = await repo.record_deployment(sheet_id, {
+                "target": target, "rev": rev, "deployed_at": datetime.now(UTC).isoformat(), "by": by, "status": o["status"],
+                "kind": "t3000", "sha256": sha, "logic": logic, "verified": o["verified"], "transfer": o["transfer"], "start": o["start"],
+                **({"error": result.get("error")} if result.get("error") else {}),
+                **({"start_error": start_error} if start_error else {}),
+                **({"content": content} if record_error and content is not None else {}),
+                **({} if result.get("ok") else {"result": {k: result.get(k) for k in ("restored", "restore_error")}}),
+                "backup": backup, "backup_of": None})
+        if not o["keep_backup"]:
+            await repo.drop_program_backup(target, backup_id)  # the previous program is back on the controller
+        if o["status"] == "uncertain":
+            await repo.note_slot_state(target, {"unknown": True, "error": result.get("error") or start_error})
+        elif o["verified"]:
+            await repo.note_slot_state(target, {"on": o["status"] == "running", "logic": logic, "used": used})
+        await repo.add_audit({"by": by, "action": action, "target": target, "ok": o["verified"] and o["start"] != "failed",
+                              "detail": _transfer_text(o, rev, slot, result, start_error)})
+        await repo.end_transfer(journal)
+    except Exception as err:  # noqa: BLE001 - the journal stays: recovered as uncertain at the next start
+        _LOGGER.exception("BAS Wire Sheet: the transfer result could not be recorded")
+        record_error = f"The result could not be recorded: {err}"
+    if o["transfer"] != "restored":
+        await _panel_changed(hass, instance, slot, logic if o["verified"] else None)
+    return {**result, **o, "ok": o["transfer"] == "verified", "revision": rev, "superseded": superseded, "draft_updated": draft_updated,
+            "record_error": record_error, "start_error": start_error, "needs_reconcile": o["status"] == "uncertain"}
+
+
+def _transfer_text(o: dict, rev, slot: int, result: dict, start_error: str | None) -> str:
+    what = f"r{rev} to program {slot}" if rev is not None else f"Program {slot}"
+    if o["transfer"] == "restored":
+        return f"{what} failed: {result.get('error')}. The previous program was put back"
+    if o["transfer"] == "uncertain":
+        return f"{what}: result not verified ({result.get('error') or start_error}). Read the controller and reconcile; the previous program is kept"
+    if o["start"] == "failed":
+        return f"{what} loaded and verified, but it did not start ({start_error}); it is {o['status']}. The previous program is kept"
+    return f"{what} sent and verified, {o['status']}"
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_upload_apply", vol.Required("token"): str})
@@ -2619,62 +2926,109 @@ async def ws_t3_upload_apply(hass, connection, msg):
     if not p or p["expires"] < time.time() or p["user"] != (connection.user.id if connection.user else None):
         connection.send_error(msg["id"], "plan_required", "Plan expired, already used or owned by another user; plan again")
         return
+    if not _sheet_allowed(hass, connection, msg, p["sheet_id"]):
+        return
     try:
         cfg = _t3_require(hass, p["instance"], p["slot"])
-        result = await _t3_run(hass, p["instance"], cfg, lambda c: t3000_bacnet.apply_upload(c, p["plan"], p["code"], p["backup"], p["plan"].token))
-    except T3_ERRORS as err:
+        sheet = copy.deepcopy(_repo(hass).get_revision(p["sheet_id"], p["rev"])["sheet"])
+        await _t3_fill_panel(hass, sheet)
+        built = await hass.async_add_executor_job(_t3_compile, sheet, hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {}),
+                                                  _t3_guard(hass, p["instance"]), _mapping_issues(hass, sheet))
+        if built.get("code_hex") != p["code"].hex():
+            connection.send_error(msg["id"], "preview_stale", "Permissions, locks or settings changed after the plan; plan again")
+            return
+        locks = _lock_check(hass, p["instance"], p["slot"], p["code"])
+    except (RepoError, *T3_ERRORS) as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
-    if result.get("ok"):
-        await _panel_changed(hass, p["instance"], p["slot"])
-    await _repo(hass).record_deployment(p["sheet_id"], {
-        "target": _t3_target(p["instance"], p["slot"]), "rev": p["rev"], "deployed_at": datetime.now(UTC).isoformat(), "by": _user_label(connection),
-        "status": "loaded" if result["ok"] else "failed", "kind": "t3000", "sha256": p["plan"].new_sha,
-        "logic": t3000_import.logic_digest(p["code"]), "verified": bool(result.get("ok")),
-        **({} if result.get("ok") else {"error": result.get("error")}),
-        "backup": {"code_hex": p["backup"].hex(), "status_hex": p["plan"].old_status}, "backup_of": None})
-    connection.send_result(msg["id"], result)
+
+    def send(client):
+        locks(client)
+        return t3000_bacnet.apply_upload(client, p["plan"], p["code"], p["backup"], p["plan"].token)
+
+    res = await _transfer(hass, connection, msg, cfg, send, instance=p["instance"], slot=p["slot"], sheet_id=p["sheet_id"], rev=p["rev"],
+                          content=None, sha=p["plan"].new_sha, logic=t3000_import.logic_digest(p["code"]), used=len(p["code"]),
+                          previous=p["backup"], previous_status=p["plan"].old_status, keep_program_backup=False, start_requested=False,
+                          action="upload", by=_user_label(connection))
+    if res is not None:
+        connection.send_result(msg["id"], res)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_program_control", vol.Required("sheet_id"): str,
-                                  vol.Required("action"): vol.In(["start", "stop", "remove"])})
+                                  vol.Required("action"): vol.In(["start", "stop", "remove"]), vol.Optional("confirm", default=""): str})
 @websocket_api.async_response
 async def ws_t3_program_control(hass, connection, msg):
-    """Start, stop or remove the program this sheet loaded. Only that program, only on an enabled slot."""
+    """Start, stop or remove the program this sheet loaded. Only that program, only on an enabled slot. Stop and remove
+    need the typed confirmation."""
     if not _require_editor(hass, connection, msg):
         return
     if not _sheet_allowed(hass, connection, msg, msg["sheet_id"]):
         return
     repo = _repo(hass)
     try:
-        last = next((d for d in reversed(repo.get(msg["sheet_id"])["deployments"]) if d.get("kind") == "t3000"), None)
+        last = next((d for d in reversed(repo.get(msg["sheet_id"])["deployments"]) if d.get("kind") == "t3000" and slots.changes_slot(d)), None)
     except RepoError as err:
         connection.send_error(msg["id"], "not_found", str(err))
         return
     if not last or last["status"] not in ("loaded", "running", "stopped"):
-        connection.send_error(msg["id"], "not_loaded", "This sheet has no program loaded on a controller")
+        connection.send_error(msg["id"], "not_loaded", "This sheet has no verified program loaded on a controller")
         return
     _, inst, sl = last["target"].split(":")
     instance, slot, action = int(inst), int(sl), msg["action"]
+    if action != "start" and not _confirmed(hass, msg.get("confirm"), f"PROGRAM {slot}"):
+        connection.send_error(msg["id"], "confirm", f"Type PROGRAM {slot} to confirm")
+        return
     logic = last.get("logic")
     if action == "start" and not logic:
         logic = await hass.async_add_executor_job(_t3_loaded_logic, hass, msg["sheet_id"], last)
     fn = {"start": lambda c: t3000_bacnet.start_program(c, instance, slot, last["sha256"], logic, t3000_import.logic_digest),
           "stop": lambda c: t3000_bacnet.stop_program(c, instance, slot),
           "remove": lambda c: t3000_bacnet.remove_program(c, instance, slot)}[action]
-    try:
-        cfg = _t3_require(hass, instance, slot)
-        result = await _t3_run(hass, instance, cfg, fn)
-    except T3_ERRORS as err:
-        connection.send_error(msg["id"], "t3000", str(err))
+    result = await _program_action(hass, connection, msg, instance, slot, action, fn)
+    if result is None:
         return
-    if action == "remove":
-        await _panel_changed(hass, instance, slot)
     status = {"start": "running", "stop": "stopped", "remove": "program_removed"}[action]
     await repo.record_deployment(msg["sheet_id"], {
         "target": last["target"], "rev": last["rev"], "deployed_at": datetime.now(UTC).isoformat(), "by": _user_label(connection),
         "status": status, "kind": "t3000", "sha256": last["sha256"], "logic": logic, "backup": last.get("backup"), "backup_of": None})
     connection.send_result(msg["id"], {**result, "status": status})
+
+
+async def _program_action(hass, connection, msg, instance: int, slot: int, action: str, fn) -> dict | None:
+    """Start, stop or remove: locks checked first; a failure after the request was sent leaves the slot state unknown.
+    Returns the controller's result, or None when an error was already sent."""
+    repo, tgt, by = _repo(hass), slots.target(instance, slot), _user_label(connection)
+    sent = False
+    try:
+        cfg = _t3_require(hass, instance, slot)
+        locks = _lock_check(hass, instance, slot, None, action)
+
+        def run(client):
+            nonlocal sent
+            if client.identify() != instance:
+                raise t3000_bacnet.UploadRefused("Wrong controller at this address")
+            locks(client)
+            sent = True
+            return fn(client)
+
+        result = await _t3_run(hass, instance, cfg, run)
+    except T3_ERRORS as err:
+        unsure = sent and not isinstance(err, t3000_bacnet.UploadRefused)
+        text = f"Program {slot} {action} failed: {err}" + (". The state is unknown: read the controller" if unsure else "")
+        if unsure:
+            await repo.note_slot_state(tgt, {"unknown": True, "error": str(err)})
+        await repo.add_audit({"by": by, "action": f"program_{action}", "target": f"t3000:{instance}:{slot}", "ok": False, "detail": text})
+        connection.send_error(msg["id"], "uncertain" if unsure else "t3000", text)
+        return None
+    await _panel_changed(hass, instance, slot)
+    if action == "remove":
+        await repo.note_slot_state(tgt, {"on": False, "logic": None, "used": 0})
+    else:  # started or stopped: same program, new on/off state
+        prev = repo.slot_states().get(tgt) or {}
+        await repo.note_slot_state(tgt, {"on": action == "start", "logic": prev.get("logic"), "used": prev.get("used")})
+    await repo.add_audit({"by": by, "action": f"program_{action}", "target": f"t3000:{instance}:{slot}", "ok": True,
+                          "detail": f"Program {slot} {action}"})
+    return result
 
 
 def _t3_loaded_logic(hass, sheet_id: str, last: dict) -> str | None:
@@ -2966,7 +3320,8 @@ async def ws_deploy_preview(hass, connection, msg):
     if sheet.get("mode", "monitoring") != "monitoring":
         connection.send_error(msg["id"], "invalid", "T3000 program sheets run on the controller and cannot be deployed to Node-RED")
         return
-    payload = to_flow_payload(compile_sheet(sheet, server_id=client.server_id, revision=msg["revision"]))
+    payload = to_flow_payload(compile_sheet(sheet, server_id=client.server_id, revision=msg["revision"],
+                                            saved_ms=repo.revision_saved_ms(msg["sheet_id"], msg["revision"])))
     try:
         current = await client.get_flow(tab_id(msg["sheet_id"]))
     except NodeRedError as e:
@@ -3001,6 +3356,8 @@ def _deployed_rev(flow: dict | None) -> int | None:
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/deploy", vol.Required("token"): str})
 @websocket_api.async_response
 async def ws_deploy(hass, connection, msg):
+    """Write the previewed tab. A record with the previous tab is stored before writing, so an interrupted or unverified
+    deployment stays recoverable; "deployed" is recorded only when the whole tab reads back as sent."""
     if not _require_editor(hass, connection, msg):
         return
     p = hass.data[DOMAIN]["previews"].pop(msg["token"], None)
@@ -3010,41 +3367,81 @@ async def ws_deploy(hass, connection, msg):
     if p["user"] != (connection.user.id if connection.user else None):
         connection.send_error(msg["id"], "preview_required", "The preview belongs to another user")
         return
+    if not _sheet_allowed(hass, connection, msg, p["sheet_id"]):
+        return
     client = _target_client(hass, connection, {**msg, "target": p["target"]})
     if not client:
         return
-    tid = p["payload"]["id"]
+    repo, tid = _repo(hass), p["payload"]["id"]
     try:
+        repo.get_revision(p["sheet_id"], p["rev"])
         current = await client.get_flow(tid)
-        if _digest(current) != p["current_digest"]:
-            connection.send_error(msg["id"], "conflict", "The deployed tab changed after the preview; preview again")
-            return
-        await client.put_flow(tid, p["payload"])
-        check = await client.get_flow(tid)
+    except RepoError as e:
+        connection.send_error(msg["id"], "not_found", str(e))
+        return
     except NodeRedError as e:
         connection.send_error(msg["id"], "nodered", str(e))
         return
-    ok = bool(check) and {n["id"] for n in check.get("nodes", [])} == {n["id"] for n in p["payload"]["nodes"]}
+    if _digest(current) != p["current_digest"]:
+        connection.send_error(msg["id"], "conflict", "The deployed tab changed after the preview; preview again")
+        return
     entry = {"target": p["target"], "rev": p["rev"], "deployed_at": datetime.now(UTC).isoformat(), "by": _user_label(connection),
-             "status": "deployed" if ok else "verify_failed", "kind": "deploy",
-             "backup": {"existed": current is not None, "flow": current}, "backup_of": _deployed_rev(current)}
-    await _repo(hass).record_deployment(p["sheet_id"], entry)
-    connection.send_result(msg["id"], {"status": entry["status"], "rev": p["rev"], "tab_id": tid, "previous_rev": entry["backup_of"]})
+             "status": "uncertain", "kind": "deploy", "backup": {"existed": current is not None, "flow": current},
+             "backup_of": _deployed_rev(current), "deployed": p["payload"]}
+    try:
+        await repo.record_deployment(p["sheet_id"], entry)
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "record", f"Nothing was written: the backup could not be saved ({err})")
+        return
+    status, detail = await _nodered_write(client, tid, lambda: client.put_flow(tid, p["payload"]), p["payload"], current)
+    entry["status"] = {"verified": "deployed", "unchanged": "not_applied", "differs": "verify_failed", "uncertain": "uncertain"}[status]
+    if detail:
+        entry["error"] = detail
+    await repo.save()
+    await repo.add_audit({"by": entry["by"], "action": "deploy", "target": p["target"], "sheet": p["sheet_id"], "ok": status == "verified",
+                          "detail": f"r{p['rev']}: {entry['status']}" + (f" ({detail})" if detail else "")})
+    connection.send_result(msg["id"], {"status": entry["status"], "rev": p["rev"], "tab_id": tid, "previous_rev": entry["backup_of"], "detail": detail})
 
 
-@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/rollback", vol.Required("sheet_id"): str, vol.Optional("target", default=TARGET_TEST): str})
+async def _nodered_write(client, tid: str, write, expected: dict | None, previous: dict | None) -> tuple[str, str | None]:
+    """Run one write and read the tab back, also when the write reported an error (it may have been applied).
+    Returns verified | unchanged | differs | uncertain, and why."""
+    error = None
+    try:
+        await write()
+    except NodeRedError as e:
+        error = str(e)
+    try:
+        actual = await client.get_flow(tid)
+    except NodeRedError as e:
+        return "uncertain", f"{error + '; ' if error else ''}the tab could not be read back: {e}"
+    differences = flow_differences(expected, actual)
+    if not differences:
+        return "verified", None
+    if error and not flow_differences(previous, actual):
+        return "unchanged", error
+    return "differs", (f"{error}; " if error else "") + "read-back differs: " + "; ".join(differences[:8])
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/rollback", vol.Required("sheet_id"): str, vol.Optional("target", default=TARGET_TEST): str,
+                                  vol.Optional("confirm", default=""): str})
 @websocket_api.async_response
 async def ws_rollback(hass, connection, msg):
+    """Put back the tab stored before the last deployment, only while the tab is still what that deployment wrote."""
     if not _require_editor(hass, connection, msg):
         return
     if not _sheet_allowed(hass, connection, msg, msg["sheet_id"]):
+        return
+    if not _confirmed(hass, msg.get("confirm"), "ROLLBACK"):
+        connection.send_error(msg["id"], "confirm", "Type ROLLBACK to confirm")
         return
     client = _target_client(hass, connection, msg)
     if not client:
         return
     repo = _repo(hass)
     try:
-        last = next((d for d in reversed(repo.get(msg["sheet_id"])["deployments"]) if d["target"] == msg["target"] and d["kind"] == "deploy" and d["status"] != "rolled_back"), None)
+        last = next((d for d in reversed(repo.get(msg["sheet_id"])["deployments"])
+                     if d["target"] == msg["target"] and d["kind"] == "deploy" and d["status"] not in ("rolled_back", "not_applied")), None)
     except RepoError as e:
         connection.send_error(msg["id"], "not_found", str(e))
         return
@@ -3052,19 +3449,34 @@ async def ws_rollback(hass, connection, msg):
         connection.send_error(msg["id"], "nothing_to_rollback", "No deployment to roll back on this target")
         return
     tid = tab_id(msg["sheet_id"])
+    previous = last["backup"]["flow"] if last["backup"]["existed"] else None
     try:
         current = await client.get_flow(tid)
-        if last["backup"]["existed"]:
-            await client.put_flow(tid, last["backup"]["flow"])
-        else:
-            await client.delete_flow(tid)
     except NodeRedError as e:
         connection.send_error(msg["id"], "nodered", str(e))
         return
-    last["status"] = "rolled_back"
-    restored = last.get("backup_of")
-    await repo.record_deployment(msg["sheet_id"], {
-        "target": msg["target"], "rev": restored, "deployed_at": datetime.now(UTC).isoformat(), "by": _user_label(connection),
-        "status": "deployed" if last["backup"]["existed"] else "removed", "kind": "rollback",
-        "backup": {"existed": current is not None, "flow": current}, "backup_of": last["rev"]})
-    connection.send_result(msg["id"], {"restored_rev": restored, "removed": not last["backup"]["existed"]})
+    if last.get("deployed"):
+        external = bool(flow_differences(last["deployed"], current)) and bool(flow_differences(previous, current))
+    else:  # recorded before 0.10.3: only the revision written into the tab can be compared
+        external = current is None or _deployed_rev(current) != last["rev"]
+    if external:
+        connection.send_error(msg["id"], "conflict", "The tab is not what this deployment wrote: it was changed outside the panel. "
+                              "Nothing was replaced or removed; deploy again to take control of it")
+        return
+    entry = {"target": msg["target"], "rev": last.get("backup_of"), "deployed_at": datetime.now(UTC).isoformat(), "by": _user_label(connection),
+             "status": "uncertain", "kind": "rollback", "backup": {"existed": current is not None, "flow": current}, "backup_of": last["rev"]}
+    await repo.record_deployment(msg["sheet_id"], entry)
+    status, detail = await _nodered_write(client, tid, (lambda: client.put_flow(tid, previous)) if previous else (lambda: client.delete_flow(tid)),
+                                          previous, current)
+    verified = status == "verified"
+    entry["status"] = ("deployed" if previous else "removed") if verified else {"unchanged": "not_applied", "differs": "verify_failed",
+                                                                                "uncertain": "uncertain"}[status]
+    if verified:
+        last["status"] = "rolled_back"
+    if detail:
+        entry["error"] = detail
+    await repo.save()
+    await repo.add_audit({"by": entry["by"], "action": "rollback", "target": msg["target"], "sheet": msg["sheet_id"], "ok": verified,
+                          "detail": f"Rollback to r{entry['rev']}: {entry['status']}" + (f" ({detail})" if detail else "")})
+    connection.send_result(msg["id"], {"restored_rev": entry["rev"], "removed": verified and previous is None, "verified": verified,
+                                       "status": entry["status"], "detail": detail})

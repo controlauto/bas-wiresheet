@@ -51,19 +51,22 @@
     "key": "steam_valve",
     "label": "Steam Valve % (output)",
     "kind": "point",
-    "default": "OUT1"
+    "default": "OUT1",
+    "signal": "analog"
    },
    {
     "key": "pump1",
     "label": "Pump 1 Start (output)",
     "kind": "point",
-    "default": "OUT2"
+    "default": "OUT2",
+    "signal": "digital"
    },
    {
     "key": "pump2",
     "label": "Pump 2 Start (output)",
     "kind": "point",
-    "default": "OUT3"
+    "default": "OUT3",
+    "signal": "digital"
    },
    {
     "key": "supply_sp",
@@ -273,6 +276,7 @@
        "point": "{{steam_valve}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 2420,
        "y": 278
@@ -286,6 +290,7 @@
        "point": "{{pump1}}",
        "value_type": "boolean"
       },
+      "signal": "digital",
       "position": {
        "x": 2420,
        "y": 450
@@ -299,6 +304,7 @@
        "point": "{{pump2}}",
        "value_type": "boolean"
       },
+      "signal": "digital",
       "position": {
        "x": 2420,
        "y": 622

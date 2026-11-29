@@ -471,7 +471,7 @@ def apply_upload(client: Client, plan: Plan, code: bytes, backup: bytes, token: 
         client.write_point(plan.slot_index, final)
         if client.read_point(plan.slot_index) != final:
             raise BacnetError("Program size did not read back")
-    except BacnetError as err:
+    except Exception as err:  # noqa: BLE001 - something may already be written: put the previous program back
         return {"ok": False, "error": str(err), **_restore(client, plan.slot_index, backup, original)}
     return {"ok": True, "verified_bytes": len(image), "program_left_off": True, "sha256": plan.new_sha}
 
@@ -544,7 +544,7 @@ def apply_replace(client: Client, plan: ReplacePlan, code: bytes, backup: bytes,
         after = client.read_point(plan.slot_index)
         if bool(after[ON_OFF_OFFSET]) != plan.was_on or after[BYTES_OFFSET:BYTES_OFFSET + 2] != final[BYTES_OFFSET:BYTES_OFFSET + 2]:
             raise BacnetError("Program status did not read back")
-    except BacnetError as err:
+    except Exception as err:  # noqa: BLE001 - something may already be written: put the previous program back
         return {"ok": False, "error": str(err), **_restore(client, plan.slot_index, backup, original)}
     return {"ok": True, "verified_bytes": len(image), "running": plan.was_on, "sha256": plan.new_sha}
 
@@ -560,7 +560,7 @@ def _restore(client: Client, index: int, backup: bytes, original: bytes) -> dict
         if stable_status(client.read_point(index)) != stable_status(original):
             return {"restored": False, "restore_error": "Status did not read back"}
         return {"restored": True, "restore_error": ""}
-    except BacnetError as err:
+    except Exception as err:  # noqa: BLE001 - reported as not restored
         return {"restored": False, "restore_error": str(err)}
 
 

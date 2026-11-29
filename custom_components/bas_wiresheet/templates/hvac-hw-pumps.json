@@ -58,13 +58,15 @@
     "key": "pump1",
     "label": "Pump 1 Start (output)",
     "kind": "point",
-    "default": "OUT1"
+    "default": "OUT1",
+    "signal": "digital"
    },
    {
     "key": "pump2",
     "label": "Pump 2 Start (output)",
     "kind": "point",
-    "default": "OUT2"
+    "default": "OUT2",
+    "signal": "digital"
    },
    {
     "key": "requested_pump",
@@ -106,7 +108,8 @@
     "key": "vfd_speed",
     "label": "VFD Speed % (output)",
     "kind": "point",
-    "default": "OUT3"
+    "default": "OUT3",
+    "signal": "analog"
    },
    {
     "key": "sequence_lost",
@@ -151,7 +154,12 @@
      "program_slot": "{{program_1}}",
      "work_vars": [
       "VAR60-89"
-     ]
+     ],
+     "template": {
+      "id": "hvac-hw-pumps",
+      "set": "{{set}}",
+      "part": "-seq"
+     }
     },
     "blocks": [
      {
@@ -328,6 +336,7 @@
        "point": "{{pump1}}",
        "value_type": "boolean"
       },
+      "signal": "digital",
       "position": {
        "x": 2080,
        "y": 40
@@ -341,6 +350,7 @@
        "point": "{{pump2}}",
        "value_type": "boolean"
       },
+      "signal": "digital",
       "position": {
        "x": 2080,
        "y": 212
@@ -741,7 +751,12 @@
      "program_slot": "{{program_2}}",
      "work_vars": [
       "VAR90-128"
-     ]
+     ],
+     "template": {
+      "id": "hvac-hw-pumps",
+      "set": "{{set}}",
+      "part": "-dp"
+     }
     },
     "blocks": [
      {
@@ -920,6 +935,7 @@
        "point": "{{vfd_speed}}",
        "value_type": "number"
       },
+      "signal": "analog",
       "position": {
        "x": 2420,
        "y": 40
