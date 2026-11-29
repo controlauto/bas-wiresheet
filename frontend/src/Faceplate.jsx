@@ -5,6 +5,8 @@ import { typedOk } from "./confirm.js";
 import React, { useEffect, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
 
+const SENSOR_FAULT = { open: "Open circuit", short: "Short circuit" };
+
 export const PANEL_TYPES = { t3_panel_in: "IN", t3_panel_out: "OUT" };
 const DEFAULT_MODEL = "T3-BB";
 
@@ -105,8 +107,8 @@ export function Faceplate({ id, block, selected, c }) {
           const t = types[p.pin];
           const color = t && c.catalog.port_types[t] ? c.catalog.port_types[t].color : "#8b97a8";
           const wired = used.has(p.pin);
-          const cls = `fp-row ${wired ? "wired" : ""} ${badPins.has(p.pin) ? "bad" : ""} ${val.stale ? "stale" : ""} ${picked ? "picked" : ""} ${tr && tr.decommissioned ? "decom" : ""}`;
-          const tip = `${p.pin}${label ? ` ${label}` : ""}${tr ? ` · ${tr.range_name}` : ""}${manual ? " · Manual" : ""}${hw && hw !== "auto" ? ` · switch ${hw.toUpperCase()}` : ""}${t ? ` · wired as ${t}` : ""} · click to configure`;
+          const cls = `fp-row ${wired ? "wired" : ""} ${badPins.has(p.pin) ? "bad" : ""} ${val.stale ? "stale" : ""} ${picked ? "picked" : ""} ${tr && tr.decommissioned ? "decom" : ""} ${tr && SENSOR_FAULT[tr.sensor_status] ? "bad" : ""}`;
+          const tip = `${p.pin}${label ? ` ${label}` : ""}${tr ? ` · ${tr.range_name}` : ""}${manual ? " · Manual" : ""}${hw && hw !== "auto" ? ` · switch ${hw.toUpperCase()}` : ""}${tr && SENSOR_FAULT[tr.sensor_status] ? ` · ${SENSOR_FAULT[tr.sensor_status]}` : ""}${t ? ` · wired as ${t}` : ""} · click to configure`;
           if (kind === "IN") {
             return (
               <div key={p.pin} className={cls} title={tip} data-pin={p.pin} data-testid={`pin-${id}-${p.pin}`} onClick={(e) => { if (!(e.target.closest && e.target.closest(".react-flow__handle")) && c.pickPin) c.pickPin(id, p.pin); }}>
@@ -208,6 +210,7 @@ export function TerminalPanel({ ws, c, node, pin, edges, canEdit, onPinType, onR
         <span className={`chip ${cfg.auto_manual === "manual" ? "bad" : "ok"}`}>{cfg.auto_manual === "manual" ? "MANUAL" : "AUTO"}</span>
         {cfg.hw_switch && <span className={`chip ${cfg.hw_switch === "auto" ? "ok" : "bad"}`} data-testid="term-hw" title="Hand/Off/Auto switch on the controller">Switch {cfg.hw_switch.toUpperCase()}</span>}
         {cfg.decommissioned && <span className="chip bad">Decommissioned</span>}
+        {SENSOR_FAULT[cfg.sensor_status] && <span className="chip bad" data-testid="term-sensor">{SENSOR_FAULT[cfg.sensor_status]}</span>}
       </div>}
       {!cfg && !err && <div className="muted small">Reading {pin} from the controller…</div>}
       {err && <div className="errtxt small" data-testid="term-error">{err}</div>}

@@ -806,7 +806,13 @@ def _is_temco(hass, instance: int) -> bool:
 
 
 def _watch_devices(hass) -> list[int]:
-    out = [d["instance"] for d in t3000.list_devices(hass, hass.data[DOMAIN]["conf"].get("t3000", {})) if (_t3_effective(hass, d["instance"]) or {}).get("allow_program_read")]
+    """Controllers Program Watch reads. One whose BACnet entry is disabled is left out (its stored copies show "not_watched"),
+    unless an address is configured for it here."""
+    out = []
+    for d in t3000.list_devices(hass, hass.data[DOMAIN]["conf"].get("t3000", {})):
+        cfg = _t3_effective(hass, d["instance"]) or {}
+        if cfg.get("allow_program_read") and (cfg.get("address") or not (d.get("entry") or {}).get("disabled")):
+            out.append(d["instance"])
     return sorted(set(out))
 
 

@@ -41,6 +41,7 @@ OUTPUT_ANALOG_RANGES = ["Unused", "0.0 -> 10 Volts", "0.0 -> 100 %Open", "4 -> 2
                         "0.0 -> 100 PWM", "2 -> 10 Volts"]
 OUTPUT_ANALOG_UNITS = ["", "Volts", "%Open", "psi", "%", "%Cls", "ma", "%PWM", "Volts"]
 HW_SWITCH = {0: "off", 1: "auto", 2: "hand"}  # Str_out_point.hw_switch_status (SW_OFF 0, SW_AUTO 1, SW_HAND 2)
+SENSOR_STATUS = {0: "ok", 1: "open", 2: "short"}  # low nibble of Str_in_point.decom (the high nibble is the signal-type jumper)
 
 
 def range_lists(kind: str) -> dict[str, list[str]]:
@@ -80,7 +81,10 @@ def decode(kind: str, raw: bytes) -> dict[str, Any]:
         out["units"] = units[out["range"]] if out["range"] < len(units) else ""
     elif out["digital_analog"] == "digital" and out["range"] < len(DIGITAL_UNITS) and out["range"]:
         out["units"] = DIGITAL_UNITS[out["range"]]
-    out["decommissioned"] = bool(raw[o["decom"]]) if "decom" in o else False
+    if kind == "IN":  # as T3000 shows it: the status means something only on an input that has a range
+        out["sensor_status"] = SENSOR_STATUS.get(raw[o["decom"]] & 0x0F, "unknown") if out["range"] else "ok"
+    else:
+        out["decommissioned"] = bool(raw[o["decom"]]) if "decom" in o else False
     if kind == "IN":
         cal = (raw[o["calibration_h"]] * 256 + raw[o["calibration_l"]]) / 10.0
         out["calibration"] = -cal if raw[o["calibration_sign"]] else cal
