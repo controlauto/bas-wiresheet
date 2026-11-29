@@ -1,0 +1,53 @@
+simulator_set_input:
+  fields:
+    instance:
+      required: true
+      example: 900100
+      selector:
+        number:
+          min: 1
+          max: 4194302
+          mode: box
+    input:
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 64
+          mode: box
+    value:
+      example: 72.5
+      selector:
+        number:
+          min: -100000
+          max: 100000
+          step: any
+          mode: box
+    status:
+      selector:
+        select:
+          options:
+            - ok
+            - open
+            - short
+simulator_power_cycle:
+  fields:
+    instance:
+      required: true
+      example: 900100
+      selector:
+        number:
+          min: 1
+          max: 4194302
+          mode: box
+simulator_factory_reset:
+  fields:
+    instance:
+      required: true
+      example: 900100
+      selector:
+        number:
+          min: 1
+          max: 4194302
+          mode: box

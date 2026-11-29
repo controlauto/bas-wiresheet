@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.12.0
+
+### New: virtual controller
+- `t3000: simulators:` runs a virtual TEMCO panel (T3-BB by default) inside Home Assistant. It answers BACnet/IP like a
+  real controller (identity, Who-Is, programs, IN/OUT/VAR tables, PID loops, weekly and annual routines, alarms,
+  monitors, settings), so every panel and MCP feature works on it: read, send, load, edit, start, stop and remove
+  programs; configure and control points; schedules; PID tuning; backups and restore.
+- Programs run in T3000's own interpreter (`bin/t3000sim`, a persistent build of decode.c): all running slots scan
+  against shared tables every `scan_ms`; points in manual keep their value; TIME-ON/OFF and the clock functions work.
+- Simulated field: each input reads a simulated sensor (value, or open/short circuit with the firmware alarm), set from
+  the new **Simulator** view, the `simulator_set_input` service, or bound to a Home Assistant entity.
+- Power Cycle and Factory Reset (typed `RESET`), administrators only; state kept in Home Assistant storage.
+- MCP: read-only `simulator_status` tool.
+- Tests: the in-process Home Assistant harness also runs on Home Assistant 2026.11 (device registry set-up).
+
 ## 0.11.1
 
 - Inputs report `sensor_status` (`ok`, `open`, `short`) from the low nibble of the controller's status byte. Before, the

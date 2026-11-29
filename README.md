@@ -34,6 +34,13 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
 - **Trend Logs**: the controller's 12 monitors (inputs and interval), with charts of their points from the recorder.
 - **Live values in code**: the Control Basic listing with the current value of every point next to each line (manual
   points highlighted), the program's local variables and timers; refreshed every 5 s, read only.
+- **Virtual controller (simulator)**: a T3-BB (or another listed model) that runs inside Home Assistant, for tests
+  without hardware. It answers the same requests as a real panel, so the Explorer, Send/Load, program editing, backups,
+  schedules, PID loops, alarms and the MCP tools work on it unchanged. Programs really run in T3000's own interpreter
+  (`bin/t3000sim`, every slot scanned against shared OUT/IN/VAR tables, manual points keep their value); weekly and
+  annual routines follow the clock and PID loops compute their output. The **Simulator** view sets what each input's
+  sensor reads (or an open/short circuit, which raises the firmware alarm), shows outputs, variables and programs, and
+  offers Power Cycle and Factory Reset. See [Virtual controller](#virtual-controller).
 - **Controllers by IP address**: *Add by IP* identifies a TEMCO controller at an address and adds it — no BACnet router
   and no BACnet/IP integration entry needed. This covers controllers the BACnet/IP integration cannot add, such as a
   Tstat10 on Wi-Fi that answers as a routed device (virtual network). Its points are read from the controller's own
@@ -104,7 +111,7 @@ features named.
 
 | What | Needed for | Without it |
 |---|---|---|
-| **x86-64 (Intel/AMD) Linux host** | The bundled T3000 compiler and interpreter (`bin/t3000c`, `bin/t3000vm`, static 32-bit x86 builds). They compile T3000 sheets, show program listings, edit and compare program code, generate sheets from programs, export programs and send programs to a controller. | On ARM hosts (for example Raspberry Pi) these features report a compiler error. The Explorer (points, Control, Configure), schedules, PID loops, ports, monitoring sheets, history and trends still work. |
+| **x86-64 (Intel/AMD) Linux host** | The bundled T3000 compiler and interpreter (`bin/t3000c`, `bin/t3000vm`, `bin/t3000sim`, static 32-bit x86 builds), also used by the virtual controller to run programs. They compile T3000 sheets, show program listings, edit and compare program code, generate sheets from programs, export programs and send programs to a controller. | On ARM hosts (for example Raspberry Pi) these features report a compiler error. The Explorer (points, Control, Configure), schedules, PID loops, ports, monitoring sheets, history and trends still work. |
 | **Recorder** (Home Assistant default) | Trends in the inspector and point history. | No trend charts. |
 | **Full access** in the configuration (`access: full` per device or `full_access_all_devices: true`) | Writing programs to any slot, controlling physical outputs, point configuration, schedules, PID tuning and port changes. | Restricted mode: program read where enabled, writes only to listed program slots and sandbox points. |
 | **Administrator or listed editor account** | Any change (sheets, programs, points). | Other users can view only. |
@@ -159,6 +166,36 @@ bas_wiresheet:
         address: 192.0.2.10         # optional; MS/TP: "192.0.2.20/2001:5" (router / network:MAC)
 ```
 
+### Virtual controller
+
+```yaml
+bas_wiresheet:
+  t3000:
+    simulators:
+      900100:                       # BACnet device instance of the virtual panel
+        name: T3-BB Test Bench
+        model: T3-BB                # default; any model listed under devices
+        port: 47850                 # UDP port on 127.0.0.1 (default 47850; use one port per simulator)
+        scan_ms: 1000               # program scan period (100-10000 ms)
+        inputs:                     # optional: simulated sensors that follow a Home Assistant entity
+          1: sensor.lab_temperature
+          5: input_boolean.fan_proof
+```
+
+The simulator is added to `devices` with `access: full`, all 16 program slots and point writes enabled. Safety and
+Commissioning Pending locks still apply by label, as on any controller. Programs, points, schedules, PID loops, alarms
+and settings are kept in Home Assistant storage (`.storage/bas_wiresheet.simulator_<instance>`) and survive a restart.
+It listens on 127.0.0.1 only (`bind:` can change that) and never sends anything to the network on its own.
+
+Administrators change the simulated field from the **Simulator** view or with the services
+`bas_wiresheet.simulator_set_input` (`instance`, `input`, `value` and/or `status: ok|open|short`),
+`bas_wiresheet.simulator_power_cycle` and `bas_wiresheet.simulator_factory_reset`.
+
+Differences from a real panel: programs can read and write only IN, OUT and VAR points (no network points, no
+Modbus registers), `ALARM` statements in programs do not raise alarms, the PID loop is a plain P+I(+bias) calculation
+and trend logs (monitors) are stored but not sampled. The engine needs the same x86-64 host as the compiler; elsewhere
+the simulator still stores and returns programs, but does not run them.
+
 ## Access and safety
 
 Typed confirmations for destructive actions are checked by the server under every setting. Safety points (interlock,
@@ -196,7 +233,7 @@ List the router per network under `mstp_routers`, or give the device `address: r
 ## Building from source
 
 - Panel: `cd frontend && npm ci && npm run build` (pinned versions; the committed bundle must match a fresh build) (writes `custom_components/bas_wiresheet/frontend/bas-wiresheet-panel.js`).
-- Compiler: `bin/t3000c` and `bin/t3000vm` are built from TEMCO's T3000 source (MIT) for Linux x86-64 (musl, static).
+- Compiler: `bin/t3000c`, `bin/t3000vm` and `bin/t3000sim` (the virtual controller's scan engine) are built from TEMCO's T3000 source (MIT) for Linux x86-64 (musl, static).
 
 ## Tests
 

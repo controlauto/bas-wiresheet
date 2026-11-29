@@ -139,6 +139,7 @@ async def scenario(lab, monkeypatch):
 
     # ---- controllers and points ----
     assert (await call("list_controllers"))["devices"] is not None
+    assert (await call("simulator_status"))["simulators"] == []   # none configured in this lab
     await call("controller_points", device_id="dev1")
     face = await call("controller_faceplate", instance=I, category="VAR")
     assert len(face["VAR"]) == 128
