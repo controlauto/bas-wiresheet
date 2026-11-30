@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1
+
+- MCP tools follow Home Assistant 2026.11's LLM tool contract: every tool names its integration and returns a
+  `ToolResult`. This removes the start-up warnings "provides the LLM tool ... without an integration" (enforced from
+  Home Assistant 2027.10) and "returns a JSON object from a tool" (enforced from 2027.11). Older Home Assistant releases
+  keep receiving the plain result.
+
 ## 0.12.0
 
 ### New: virtual controller
