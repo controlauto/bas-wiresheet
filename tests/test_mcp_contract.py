@@ -350,7 +350,9 @@ def test_llm_api_tools_name_their_integration_and_return_tool_results(tmp_path, 
         instance = await api.BasWireSheetApi(lab.hass).async_get_api_instance(
             llm.LLMContext(platform="test", context=Context(user_id=AGENT.id), language="en", assistant=None, device_id=None))
         assert all(t.integration == bws.DOMAIN for t in instance.tools)
-        result = await instance.async_call_tool(llm.ToolInput(tool_name="bas_get_capabilities", tool_args={}))
+        # what APIInstance.async_call_tool does, without the conversation trace (its component needs hassil)
+        cap = next(t for t in instance.tools if t.name == "bas_get_capabilities")
+        result = await cap.async_call(lab.hass, llm.ToolInput(tool_name=cap.name, tool_args={}), instance.llm_context)
         data = result.data if hasattr(llm, "ToolResult") else result
         assert data["version"] == bws.VERSION
         if hasattr(llm, "ToolResult"):
