@@ -336,3 +336,24 @@ def test_secrets_never_reach_a_client(tmp_path):
         assert secret not in json.dumps(lab.repo.audit())
 
     h.run(tmp_path, scenario, extra_conf=extra)
+
+
+def test_llm_api_tools_name_their_integration_and_return_tool_results(tmp_path, monkeypatch):
+    """Home Assistant 2026.11+: no deprecation reports (tool without an integration, JSON object instead of ToolResult)."""
+    from homeassistant.core import Context
+    from homeassistant.helpers import frame, llm
+
+    reports = []
+    monkeypatch.setattr(frame, "report_usage", lambda what, **kw: reports.append(what))
+
+    async def scenario(lab):
+        instance = await api.BasWireSheetApi(lab.hass).async_get_api_instance(
+            llm.LLMContext(platform="test", context=Context(user_id=AGENT.id), language="en", assistant=None, device_id=None))
+        assert all(t.integration == bws.DOMAIN for t in instance.tools)
+        result = await instance.async_call_tool(llm.ToolInput(tool_name="bas_get_capabilities", tool_args={}))
+        data = result.data if hasattr(llm, "ToolResult") else result
+        assert data["version"] == bws.VERSION
+        if hasattr(llm, "ToolResult"):
+            assert isinstance(result, llm.ToolResult) and not result.error
+    h.run(tmp_path, scenario, extra_conf=conf())
+    assert not reports, reports
