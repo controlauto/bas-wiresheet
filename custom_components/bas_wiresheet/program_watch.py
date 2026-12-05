@@ -110,8 +110,8 @@ class ProgramWatch:
                         panel = self._by_panel(inst, slot, prev["read_at"], logic)
                         entry["source"] = "panel" if panel else "outside the panel"
                         old = bytes.fromhex(prev["versions"][-1]["code_hex"]) if prev["versions"] else b""
-                        diff = _listing_diff(old, code[:used])
                         if not panel:
+                            diff = await self.hass.async_add_executor_job(_listing_diff, old, code[:used])
                             summary["external"] += 1
                             detail = f"Program {slot}: {_size_text(prev['used'], used)} changed outside BAS Wire Sheet"
                             await audit({"by": "program watch", "action": "program_changed_outside", "target": f"t3000:{inst}:{slot}",
