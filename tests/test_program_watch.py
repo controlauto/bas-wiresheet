@@ -1,11 +1,14 @@
 """Regression coverage for HACS review: Program Watch must not block the event loop."""
 import asyncio
 import threading
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("homeassistant")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from custom_components.bas_wiresheet import program_watch
 
