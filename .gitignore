@@ -1,3 +1,7 @@
 __pycache__/
 frontend/node_modules/
 *.pyc
+
+# T3000 toolchain build outputs
+tools/t3000c/build/
+.venv-toolchain/
