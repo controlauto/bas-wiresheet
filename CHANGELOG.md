@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.2
+
+- Program Watch runs program listing diffs in Home Assistant's executor instead of on the event loop, and only for
+  changes made outside the panel (a decompile could block Home Assistant for up to 5 seconds per changed program).
+- Reproducible T3000 binaries: the source of `bin/t3000c`, `bin/t3000vm` and `bin/t3000sim` is now in `tools/t3000c/`
+  (T3000 at commit `e2cc801d`, unmodified, plus the Linux shims, drivers and build script). A workflow rebuilds them on
+  every change and checks they match the committed files byte for byte; the release workflow builds them from source
+  and attaches `bas_wiresheet.zip`, which HACS installs (`zip_release`).
+
 ## 0.12.1
 
 - MCP tools follow Home Assistant 2026.11's LLM tool contract: every tool names its integration and returns a

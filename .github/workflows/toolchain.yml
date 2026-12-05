@@ -1,0 +1,35 @@
+name: T3000 toolchain
+# Rebuilds bin/t3000c, bin/t3000vm and bin/t3000sim from tools/t3000c and fails if the committed
+# binaries differ from what the source builds.
+on:
+  push:
+    paths:
+      - "tools/t3000c/**"
+      - "custom_components/bas_wiresheet/bin/**"
+      - ".github/workflows/toolchain.yml"
+  pull_request:
+    paths:
+      - "tools/t3000c/**"
+      - "custom_components/bas_wiresheet/bin/**"
+      - ".github/workflows/toolchain.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the pinned compiler
+        run: |
+          python -m venv .venv-toolchain
+          .venv-toolchain/bin/pip install --require-hashes -r tools/t3000c/requirements.txt
+      - name: Build from source
+        run: bash tools/t3000c/build.sh
+      - name: Committed binaries are exactly what the source builds
+        run: |
+          sha256sum tools/t3000c/build/t3000c tools/t3000c/build/t3000vm tools/t3000c/build/t3000sim
+          git diff --exit-code --stat custom_components/bas_wiresheet/bin/

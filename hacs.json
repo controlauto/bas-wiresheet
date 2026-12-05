@@ -1,5 +1,7 @@
 {
   "name": "BAS Wire Sheet for TEMCO",
   "render_readme": true,
-  "homeassistant": "2026.2.0"
+  "homeassistant": "2026.2.0",
+  "zip_release": true,
+  "filename": "bas_wiresheet.zip"
 }

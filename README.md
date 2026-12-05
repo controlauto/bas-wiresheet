@@ -233,7 +233,11 @@ List the router per network under `mstp_routers`, or give the device `address: r
 ## Building from source
 
 - Panel: `cd frontend && npm ci && npm run build` (pinned versions; the committed bundle must match a fresh build) (writes `custom_components/bas_wiresheet/frontend/bas-wiresheet-panel.js`).
-- Compiler: `bin/t3000c`, `bin/t3000vm` and `bin/t3000sim` (the virtual controller's scan engine) are built from TEMCO's T3000 source (MIT) for Linux x86-64 (musl, static).
+- Compiler: `bin/t3000c`, `bin/t3000vm` and `bin/t3000sim` (the virtual controller's scan engine) are built from TEMCO's T3000 source (MIT)
+  as static 32-bit x86 Linux executables (musl), which run on x86-64 hosts. The source (T3000 pinned at commit `e2cc801d`,
+  unmodified), the Linux shims and drivers, and the build script are in [`tools/t3000c/`](tools/t3000c/README.md).
+  The *T3000 toolchain* workflow rebuilds them on every change and fails if the committed binaries differ; the *Release*
+  workflow builds them from source for every release and attaches `bas_wiresheet.zip`, which is what HACS installs.
 
 ## Tests
 

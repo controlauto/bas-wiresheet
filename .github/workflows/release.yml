@@ -1,0 +1,50 @@
+name: Release
+# Builds the T3000 binaries from tools/t3000c on every published release and attaches
+# bas_wiresheet.zip (the integration with those freshly built binaries). HACS installs that zip
+# (hacs.json: zip_release), so what users install is built by this workflow from this repository.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach to
+        required: true
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the pinned compiler
+        run: |
+          python -m venv .venv-toolchain
+          .venv-toolchain/bin/pip install --require-hashes -r tools/t3000c/requirements.txt
+      - name: Remove committed binaries, then build them from source
+        run: |
+          rm -f custom_components/bas_wiresheet/bin/t3000c custom_components/bas_wiresheet/bin/t3000vm custom_components/bas_wiresheet/bin/t3000sim
+          bash tools/t3000c/build.sh
+          git diff --exit-code --stat custom_components/bas_wiresheet/bin/
+      - name: Version matches the tag
+        run: |
+          v=$(python -c "import json;print(json.load(open('custom_components/bas_wiresheet/manifest.json'))['version'])")
+          test "v$v" = "$TAG" || test "$v" = "$TAG"
+      - name: Package
+        run: |
+          cd custom_components/bas_wiresheet
+          find . -name __pycache__ -prune -exec rm -rf {} +
+          zip -X -r "$GITHUB_WORKSPACE/bas_wiresheet.zip" . -x '*.pyc'
+          cd "$GITHUB_WORKSPACE"
+          sha256sum bas_wiresheet.zip custom_components/bas_wiresheet/bin/* | tee SHA256SUMS
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" bas_wiresheet.zip SHA256SUMS --clobber
