@@ -14,6 +14,8 @@
   the controller has full access, the output is listed in `output_modes`, and it is not a safety or Commissioning
   Pending point (Home Assistant labels and the controller's own label and description are both checked).
 - **Override from the P&ID**: a page script (`bws-override.js`, loaded on every page) makes a floorplan symbol a
+- The hold ring is a fixed 44 px on screen, sits under the finger and fills over the 3 s; only moving more than 12 px or releasing cancels it (the drawing redrawing under the pointer no longer does). One MAN / HAND / OFF badge per output, at a fixed size.
+- If the controller does not keep a change (for example another writer puts the value back), the output is put back exactly as it was and the error says so, instead of staying half changed.
   3-second press-and-hold for Auto / Manual ON / OFF / Manual value, with confirmation, and badges the symbol MAN / HAND
   / OFF while not in Auto. Sensors carry `point_entity_id` (the output's BACnet entity) and `locked` (the reason, if
   any) so dashboards can find and pre-check each output. BMS Equipment Builder 1.21.0 places these rules on generated

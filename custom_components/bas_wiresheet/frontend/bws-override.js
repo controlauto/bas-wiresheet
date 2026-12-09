@@ -20,6 +20,7 @@
   const HOLD_MS = 3000;
   const NS = "http://www.w3.org/2000/svg";
   const bound = new WeakMap();
+  const badgeOwner = new WeakMap(); // svg -> Map(entity -> element carrying the badge)
 
   const hass = () => {
     const ha = document.querySelector("home-assistant");
@@ -55,60 +56,110 @@
     if (!s || s === "auto" || s === "unavailable" || s === "unknown") return;
     const box = boxOf(el);
     if (!box) return;
+    // one badge per output per drawing: the first symbol bound to it carries it
+    let owners = badgeOwner.get(box.svg);
+    if (!owners) { owners = new Map(); badgeOwner.set(box.svg, owners); }
+    const owner = owners.get(info.entity);
+    if (owner && owner !== el && owner.isConnected && bound.has(owner)) return;
+    owners.set(info.entity, el);
     const text = s === "manual" ? "MAN" : s.toUpperCase();
     const color = s === "manual" ? "#f59e0b" : "#ef4444";
     const g = document.createElementNS(NS, "g");
     g.setAttribute("class", "bws-override-badge");
     g.setAttribute("pointer-events", "none");
-    const w = 11 * text.length + 12, h = 20;
+    const ctm = box.svg.getScreenCTM && box.svg.getScreenCTM();
+    const k = 1 / ((ctm && Math.hypot(ctm.a, ctm.b)) || 1); // fixed on-screen size
+    const w = (8 * text.length + 10) * k, h = 16 * k;
     const x = box.x + box.w - w / 2, y = box.y - h / 2;
-    g.innerHTML = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5" fill="${color}" stroke="#0d151d" stroke-width="1.5"/>`
-      + `<text x="${x + w / 2}" y="${y + 14.5}" text-anchor="middle" font-family="Roboto,Arial,sans-serif" font-size="13" font-weight="700" fill="#0d151d">${text}</text>`;
+    g.innerHTML = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${4 * k}" fill="${color}" stroke="#0d151d" stroke-width="${1.2 * k}"/>`
+      + `<text x="${x + w / 2}" y="${y + 11.8 * k}" text-anchor="middle" font-family="Roboto,Arial,sans-serif" font-size="${10.5 * k}" font-weight="700" fill="#0d151d">${text}</text>`;
     box.svg.appendChild(g);
     info.badge = g;
   }
 
   // ---------- 3 s hold ----------
-  function ring(el) {
-    const box = boxOf(el);
-    if (!box) return null;
-    const r = Math.max(16, Math.min(60, Math.max(box.w, box.h) / 2 + 8));
-    const cx = box.x + box.w / 2, cy = box.y + box.h / 2, len = 2 * Math.PI * r;
+  const RING_PX = 22; // on-screen radius, whatever the drawing's scale
+
+  // the ring sits where the finger / pointer is, at a fixed screen size, and fills over HOLD_MS
+  function ring(el, ev) {
+    const svg = el.ownerSVGElement || (el.tagName && el.tagName.toLowerCase() === "svg" ? el : null);
+    const ctm = svg && svg.getScreenCTM && svg.getScreenCTM();
+    if (!ctm) return null;
+    const inv = ctm.inverse();
+    const cx = inv.a * ev.clientX + inv.c * ev.clientY + inv.e;
+    const cy = inv.b * ev.clientX + inv.d * ev.clientY + inv.f;
+    const scale = Math.hypot(ctm.a, ctm.b) || 1;
+    const r = RING_PX / scale, w = 5 / scale, len = 2 * Math.PI * r;
     const g = document.createElementNS(NS, "g");
+    g.setAttribute("class", "bws-override-ring");
     g.setAttribute("pointer-events", "none");
-    g.innerHTML = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#0d151d" stroke-opacity="0.55" stroke-width="7"/>`
-      + `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#38bdf8" stroke-width="5" stroke-linecap="round"`
-      + ` stroke-dasharray="${len}" stroke-dashoffset="${len}" transform="rotate(-90 ${cx} ${cy})">`
-      + `<animate attributeName="stroke-dashoffset" from="${len}" to="0" dur="${HOLD_MS / 1000}s" fill="freeze"/></circle>`;
-    box.svg.appendChild(g);
-    return g;
+    g.innerHTML = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="rgba(13,21,29,.55)" stroke="#0d151d" stroke-opacity="0.7" stroke-width="${w + 2 / scale}"/>`
+      + `<circle class="bws-fill" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#38bdf8" stroke-width="${w}" stroke-linecap="round"`
+      + ` stroke-dasharray="${len}" stroke-dashoffset="${len}" transform="rotate(-90 ${cx} ${cy})"/>`;
+    svg.appendChild(g);
+    const arc = g.querySelector(".bws-fill");
+    const t0 = performance.now();
+    let raf = 0;
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / HOLD_MS);
+      arc.setAttribute("stroke-dashoffset", String(len * (1 - k)));
+      if (k < 1 && g.isConnected) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return { remove: () => { cancelAnimationFrame(raf); g.remove(); } };
   }
+
+  const MOVE_PX = 12; // moving the finger / pointer further than this cancels the hold
 
   function attach(el) {
     const info = bound.get(el);
-    let timer = null, shown = null, fired = false;
+    let timer = null, shown = null, fired = false, start = null;
+    const off = () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+      window.removeEventListener("blur", cancel);
+    };
     const cancel = () => {
       if (timer) { clearTimeout(timer); timer = null; }
       if (shown) { shown.remove(); shown = null; }
+      start = null;
+      off();
     };
+    // the drawing redraws under the finger (pointerout fires at once), so only distance and release count
+    const move = (ev) => {
+      if (start && ev.pointerId === start.id && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > MOVE_PX) cancel();
+    };
+    const end = (ev) => { if (start && ev.pointerId === start.id) cancel(); };
     el.addEventListener("pointerdown", (ev) => {
       if (ev.button !== undefined && ev.button !== 0) return;
       cancel();
       fired = false;
-      shown = ring(el);
+      start = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+      shown = ring(el, ev);
+      window.addEventListener("pointermove", move, true);
+      window.addEventListener("pointerup", end, true);
+      window.addEventListener("pointercancel", end, true);
+      window.addEventListener("blur", cancel);
       timer = setTimeout(() => {
         timer = null;
         if (shown) { shown.remove(); shown = null; }
+        start = null;
+        off();
         fired = true;
         if (navigator.vibrate) navigator.vibrate(40);
         openDialog(info.entity);
+        setTimeout(() => { fired = false; }, 800); // the release lands on the dialog: never leave the symbol muted
       }, HOLD_MS);
     }, true);
-    for (const t of ["pointerup", "pointerleave", "pointercancel"]) el.addEventListener(t, cancel, true);
     // after a completed hold, the release must not also act as a tap or a hold on the symbol's own rule
-    const swallow = (ev) => { if (fired) { ev.stopImmediatePropagation(); ev.preventDefault(); if (ev.type === "click") fired = false; } };
+    const swallow = (ev) => { if (fired) { ev.stopImmediatePropagation(); ev.preventDefault(); } };
     for (const t of ["click", "pointerup", "mouseup", "touchend", "contextmenu"]) el.addEventListener(t, swallow, true);
+    el.addEventListener("contextmenu", (ev) => { if (timer) ev.preventDefault(); }, true); // long-press menu on touch
     el.style.touchAction = "none";
+    el.style.webkitUserSelect = "none";
+    el.style.userSelect = "none";
+    el.style.cursor = "pointer";
   }
 
   function bind(el, entity) {

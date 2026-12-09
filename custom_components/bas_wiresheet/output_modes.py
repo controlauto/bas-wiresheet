@@ -176,13 +176,27 @@ class OutputModeManager:
         def edit(client):
             if client.identify() != instance:
                 raise HomeAssistantError("Wrong controller at this address")
-            own = t3000_points.decode("OUT", t3000_points.read_struct(client, "OUT", output))
+            raw_before = t3000_points.read_struct(client, "OUT", output)
+            own = t3000_points.decode("OUT", raw_before)
             why = locked(own["label"], own["description"])  # the controller's own label decides too
             if why:
                 raise ServiceValidationError(f"{name} is locked ({why})")
             if mode == "manual" and value is not None and own["digital_analog"] == "digital" and float(value) not in (0, 1):
                 raise ServiceValidationError(f"{name} is digital: the manual value is 1 (ON) or 0 (OFF)")
-            return own, t3000_points.edit_point(client, instance, "OUT", output, changes)
+            try:
+                return own, t3000_points.edit_point(client, instance, "OUT", output, changes)
+            except t3000_points.BacnetError as err:
+                # never leave an output half changed (e.g. Manual kept, value not): put the previous record back
+                try:
+                    t3000_points.write_struct(client, "OUT", output, raw_before)
+                    back = t3000_points.decode("OUT", t3000_points.read_struct(client, "OUT", output))
+                    kept = back["auto_manual"] == own["auto_manual"] and (
+                        own["auto_manual"] == "auto" or back["value_raw"] == own["value_raw"])
+                    note = (f"restored to {self._describe(own['auto_manual'], own['value'] if own['auto_manual'] == 'manual' else None)}"
+                            if kept else "COULD NOT restore the previous mode: check the output")
+                except Exception as back_err:  # noqa: BLE001 - reported with the original error
+                    note = f"COULD NOT restore the previous mode ({back_err}): check the output"
+                raise t3000_points.BacnetError(f"{err}; {note}") from err
 
         try:
             own, result = await self.run(instance, edit, False)

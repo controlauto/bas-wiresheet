@@ -225,3 +225,30 @@ def test_override_script_is_served_and_loaded_on_every_page(tmp_path):
     async def scenario(lab):
         assert any(u.split("?")[0].endswith("/frontend/bws-override.js") and "?v=" in u for u in bws.frontend.extra_js)
     run(tmp_path, scenario)
+
+
+def test_a_change_the_controller_does_not_keep_is_undone(tmp_path, monkeypatch):
+    """Manual ON on a digital output whose value something else keeps writing OFF: the controller keeps Manual but not
+    ON. The output must go back to how it was (Auto), not stay half changed in Manual OFF."""
+    real = tp.write_struct
+    calls = []
+
+    def fighting(client, kind, index, raw):
+        calls.append(bytes(raw))
+        if len(calls) == 1:  # the requested change: Manual is kept, the value is overwritten by another writer
+            raw = bytearray(raw)
+            o = tp.OFFSETS["OUT"]
+            raw[o["value"]:o["value"] + 4] = (0).to_bytes(4, "little", signed=True)
+        return real(client, kind, index, bytes(raw))
+
+    async def scenario(lab):
+        modes = await _attach(lab)
+        eid = _ids(modes)[(h.INSTANCE, 1)]
+        monkeypatch.setattr(tp, "write_struct", fighting)
+        with pytest.raises(HomeAssistantError, match=r"did not keep value; restored to AUTO"):
+            await _call(lab, entity_id=eid, mode="manual", value=1)
+        rec = tp.decode("OUT", bytes(lab.controller.tables[1][0]))
+        assert rec["auto_manual"] == "auto" and len(calls) == 2
+        hist = [e for e in lab.repo.audit() if e["action"] == "output_mode"]
+        assert hist and hist[-1]["ok"] is False and "restored to AUTO" in hist[-1]["detail"]
+    run(tmp_path, scenario)
