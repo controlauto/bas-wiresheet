@@ -52,7 +52,8 @@ def range_lists(kind: str) -> dict[str, list[str]]:
 
 # field offsets inside each struct (after description and label)
 OFFSETS = {
-    "OUT": {"description": (0, 19), "label": (21, 9), "value": 30, "auto_manual": 34, "digital_analog": 35, "hw_switch": 36, "range": 40, "decom": 39},
+    "OUT": {"description": (0, 19), "label": (21, 9), "value": 30, "auto_manual": 34, "digital_analog": 35, "hw_switch": 36, "control": 37,
+            "range": 40, "decom": 39},
     "IN": {"description": (0, 21), "label": (21, 9), "value": 30, "filter": 34, "decom": 35, "auto_manual": 39, "digital_analog": 40,
            "calibration_sign": 41, "calibration_h": 43, "calibration_l": 44, "range": 45},
     "VAR": {"description": (0, 21), "label": (21, 9), "value": 30, "auto_manual": 34, "digital_analog": 35, "range": 38},
@@ -151,6 +152,10 @@ def encode_changes(kind: str, raw: bytes, changes: dict[str, Any]) -> bytes:
             if v not in (0, 1):
                 raise UploadRefused("Digital point: value must be 1 (ON) or 0 (OFF)")
             raw_v = 1000 if v else 0
+            if "control" in o:
+                # a digital output's state is its control byte: the controller recomputes the value from it every
+                # scan (T3000 toggles control, not value), so writing only the value is undone at once
+                buf[o["control"]] = 1 if v else 0
         else:
             if not -2000000 <= v <= 2000000:
                 raise UploadRefused("value out of range")

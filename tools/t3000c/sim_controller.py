@@ -156,6 +156,10 @@ class SimController:
                 self.ignore_table_write_once = False
                 return self.write_ack(invoke, service)
             table[start] = bytearray(data[7:])
+            rec = table[start]
+            if base == 1 and rec[35] == 0 and rec[34]:
+                # like T3 firmware: a digital output in Manual follows its control byte, value recomputed each scan
+                rec[30:34] = (1000 if rec[37] else 0).to_bytes(4, "little", signed=True)
             return self.write_ack(invoke, service)
         if start != end or start > 15:
             return bytes([0x60, invoke, 4])

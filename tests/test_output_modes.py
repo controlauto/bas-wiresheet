@@ -239,6 +239,7 @@ def test_a_change_the_controller_does_not_keep_is_undone(tmp_path, monkeypatch):
             raw = bytearray(raw)
             o = tp.OFFSETS["OUT"]
             raw[o["value"]:o["value"] + 4] = (0).to_bytes(4, "little", signed=True)
+            raw[o["control"]] = 0
         return real(client, kind, index, bytes(raw))
 
     async def scenario(lab):
@@ -251,4 +252,18 @@ def test_a_change_the_controller_does_not_keep_is_undone(tmp_path, monkeypatch):
         assert rec["auto_manual"] == "auto" and len(calls) == 2
         hist = [e for e in lab.repo.audit() if e["action"] == "output_mode"]
         assert hist and hist[-1]["ok"] is False and "restored to AUTO" in hist[-1]["detail"]
+    run(tmp_path, scenario)
+
+
+def test_a_digital_manual_value_is_its_control_byte(tmp_path):
+    """T3 firmware recomputes a digital output's value from its control byte: Manual ON must set control too."""
+    async def scenario(lab):
+        modes = await _attach(lab)
+        eid = _ids(modes)[(h.INSTANCE, 1)]
+        await _call(lab, entity_id=eid, mode="manual", value=1)
+        rec = bytes(lab.controller.tables[1][0])
+        assert rec[tp.OFFSETS["OUT"]["control"]] == 1 and tp.decode("OUT", rec)["value"] == 1
+        await _call(lab, entity_id=eid, mode="manual", value=0)
+        rec = bytes(lab.controller.tables[1][0])
+        assert rec[tp.OFFSETS["OUT"]["control"]] == 0 and tp.decode("OUT", rec)["value"] == 0
     run(tmp_path, scenario)
