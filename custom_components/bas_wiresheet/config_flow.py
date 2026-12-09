@@ -67,6 +67,8 @@ def options_to_conf(options: dict) -> dict:
             dev["allow_editing_physical_outputs"] = True
         if (d.get("name") or "").strip():
             dev["name"] = d["name"].strip()
+        if _ranges(d.get("output_modes", "")):
+            dev["output_modes"] = _ranges(d.get("output_modes", ""))
         devices[int(inst)] = dev
     conf: dict[str, Any] = {
         "admins_are_editors": bool(o["admins_are_editors"]), "editors": list(o.get("editors") or []),
@@ -95,7 +97,8 @@ def conf_to_options(conf: dict) -> dict:
                               "sandbox": ", ".join(d.get("sandbox") or []), "locked": ", ".join(d.get("locked") or []),
                               "model": d.get("model") or "", "address": d.get("address") or "",
                               "allow_editing_physical_outputs": bool(d.get("allow_editing_physical_outputs", False)),
-                              **({"name": d["name"]} if d.get("name") else {})}
+                              **({"name": d["name"]} if d.get("name") else {}),
+                              **({"output_modes": ", ".join(d["output_modes"])} if d.get("output_modes") else {})}
     wt = t3.get("program_watch_time", "02:30:00")
     out = {"admins_are_editors": bool(conf.get("admins_are_editors", True)), "editors": list(conf.get("editors") or []),
            "full_access_all_devices": bool(t3.get("full_access_all_devices", False)), "unlock_protected_points": bool(t3.get("unlock_protected_points", False)),
@@ -194,7 +197,7 @@ class BasWireSheetOptionsFlow(config_entries.OptionsFlow):
     async def async_step_controller_settings(self, user_input=None):
         devices = dict(self._opts.get("devices") or {})
         cur = {"access": "restricted", "allow_program_read": True, "allow_point_writes": False, "program_write_slots": "", "sandbox": "",
-               "locked": "", "model": "", "address": "", "name": "", **devices.get(str(self._device), {})}
+               "locked": "", "model": "", "address": "", "name": "", "output_modes": "", **devices.get(str(self._device), {})}
         if user_input is not None:
             if user_input.pop("remove", False):
                 devices.pop(str(self._device), None)
@@ -211,6 +214,7 @@ class BasWireSheetOptionsFlow(config_entries.OptionsFlow):
             vol.Optional("model", default=cur["model"]): selector.SelectSelector(selector.SelectSelectorConfig(options=MODELS, mode="dropdown")),
             vol.Optional("address", default=cur["address"]): str,
             vol.Optional("name", default=cur.get("name") or ""): str,
+            vol.Optional("output_modes", default=cur.get("output_modes") or ""): str,
             vol.Optional("remove", default=False): bool,
         }))
 

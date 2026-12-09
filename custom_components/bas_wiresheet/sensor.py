@@ -19,6 +19,10 @@ async def async_setup_platform(hass: HomeAssistant, config, async_add_entities, 
         watch.add_entities = async_add_entities
     for sid, run in runner.sheets.items():
         runner._ensure_entity(sid, run.sheet.get("name", sid))
+    modes = hass.data[DOMAIN].get("output_modes")
+    if modes is not None:
+        modes.sensor_add = async_add_entities
+        modes._ensure_entities()
     mgr = hass.data[DOMAIN].get("exposures")
     if mgr is not None:
         mgr.sensor_add = async_add_entities

@@ -141,6 +141,8 @@ async def build(tmp_path, controller, t3000=None, extra_conf=None) -> Lab:
 
     hass.http = SimpleNamespace(async_register_static_paths=_nothing, register_view=lambda *a, **k: None)
     bws.panel_custom.async_register_panel = _nothing
+    extra_js = []
+    bws.frontend = SimpleNamespace(add_extra_js_url=lambda _hass, url, es5=False: extra_js.append(url), extra_js=extra_js)
     bws.discovery.async_load_platform = _nothing  # the tests attach their own entity platform
     sessions = []
 

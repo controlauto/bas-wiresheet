@@ -123,6 +123,17 @@ def list_devices(hass: HomeAssistant, conf: dict, include_all: bool = False) -> 
 DIRECT_PREFIX = "t3direct:"
 
 
+def _auto_manual(hass: HomeAssistant, instance: int | None, category: str, index: int | None) -> str:
+    """Auto/Manual from the controller's own table. BACnet does not carry it: TEMCO binary outputs report overridden and
+    out-of-service in Auto too, so the status flags are not used. 'Unknown' when this point is not read."""
+    from .const import DOMAIN
+    modes = (hass.data.get(DOMAIN) or {}).get("output_modes")
+    if modes is None or category != "OUT" or instance is None or index is None:
+        return "Unknown"
+    mode = modes.mode_of(instance, index)
+    return {"auto": "Auto", "manual": "Manual"}.get(mode or "", "Unknown")
+
+
 def list_points(hass: HomeAssistant, conf: dict, device_id: str) -> dict:
     if device_id.startswith(DIRECT_PREFIX):  # reached by IP only: points come from the controller tables, not entities
         inst = int(device_id[len(DIRECT_PREFIX):])
@@ -185,7 +196,7 @@ def list_points(hass: HomeAssistant, conf: dict, device_id: str) -> dict:
             "label": label, "description": a.get("bacnet_description"), "value": st.state,
             "units": a.get("unit_of_measurement") or (None if a.get("bacnet_units") in (None, "no-units") else a.get("bacnet_units")),
             "bacnet_units": a.get("bacnet_units"),
-            "auto_manual": "Manual" if flags[3] else "Auto", "status_flags": {"in_alarm": flags[0], "fault": flags[1], "overridden": flags[2], "out_of_service": flags[3]},
+            "auto_manual": _auto_manual(hass, inst, category, index), "status_flags": {"in_alarm": flags[0], "fault": flags[1], "overridden": flags[2], "out_of_service": flags[3]},
             "commandable": bool(a.get("bacnet_commandable")), "update_method": a.get("bacnet_update_method"),
             "port": port_kind(model, category, int(index)) if index is not None else "unknown",
             "protection": prot, "protection_reason": reason,

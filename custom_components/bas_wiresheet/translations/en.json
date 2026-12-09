@@ -70,14 +70,16 @@
           "model": "Model",
           "address": "Address (optional)",
           "remove": "Remove these settings",
-          "name": "Name"
+          "name": "Name",
+          "output_modes": "Outputs with Auto/Manual in Home Assistant"
         },
         "data_description": {
           "program_write_slots": "For example 15, 16",
           "sandbox": "For example VAR120-128, OUT60-64",
           "locked": "For example OUT1-10 (applies in every mode)",
           "address": "IP address (a controller that answers as a routed device, like a Tstat10, works without a router) or router/network:MAC for MS/TP",
-          "name": "Shown for controllers reached by IP address only (not in the BACnet/IP integration)"
+          "name": "Shown for controllers reached by IP address only (not in the BACnet/IP integration)",
+          "output_modes": "For example OUT1-12, OUT13. Each gets a sensor with its Auto/Manual (read from the controller every 30 s) and can be set to Auto or Manual with an override value by a Wire Sheet editor with the bas_wiresheet.set_output_mode action. Needs full access. Safety and Commissioning Pending points stay locked."
         }
       },
       "locked": {
@@ -180,6 +182,32 @@
         "instance": {
           "name": "Device instance",
           "description": "BACnet device instance of the virtual controller."
+        }
+      }
+    },
+    "set_output_mode": {
+      "name": "Set output Auto/Manual",
+      "description": "Sets a controller output to Auto, or to Manual with an override value, and reads it back. Only for outputs listed in the controller's output_modes, by a Wire Sheet editor, with full access. Safety and Commissioning Pending points are refused.",
+      "fields": {
+        "entity_id": {
+          "name": "Output sensor",
+          "description": "The output's Auto/Manual sensor. Or give instance and output."
+        },
+        "instance": {
+          "name": "Device instance",
+          "description": "BACnet device instance of the controller."
+        },
+        "output": {
+          "name": "Output",
+          "description": "Output number (OUT1 = 1)."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "auto: the controller program drives the output. manual: the output holds the override value."
+        },
+        "value": {
+          "name": "Override value",
+          "description": "Manual only. Digital output: 1 = ON, 0 = OFF. Analog output: engineering value (for example %). Left out: the output keeps its present value."
         }
       }
     }

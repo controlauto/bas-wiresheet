@@ -536,7 +536,7 @@ export default function Explorer({ hass, role, onOpenSheet }) {
                     <td>{p.label}</td>
                     <td className="mono">{p.value}</td>
                     <td>{p.units || <span className="muted">—</span>}</td>
-                    <td>{p.auto_manual === "Manual" ? <span className="chip dq">Manual</span> : <span className="muted">Auto</span>}</td>
+                    <td>{p.auto_manual === "Manual" ? <span className="chip dq">Manual</span> : p.auto_manual === "Auto" ? <span className="muted">Auto</span> : <span className="muted" title="Not reported over BACnet: read from the controller for outputs listed in output_modes, or open the point">—</span>}</td>
                     <td className={p.port === "virtual" ? "muted" : ""}>{PORT_LABEL[p.port] || p.port}</td>
                     <td>{p.protection === "locked" ? <span className="chip bad" title={p.protection_reason}>Locked</span> : p.protection === "sandbox" ? <span className="chip unk" title={p.protection_reason}>Test Sandbox</span> : <span className="muted">—</span>}</td>
                     <td><span className={`chip ${FRESH_CLASS[p.freshness] || "unk"}`} title={p.freshness_reason}>{p.freshness}</span></td>

@@ -238,3 +238,15 @@ def write_var_value(client, expected_device: int, index: int, value: float, tole
     if got is None or abs(float(got) - float(value)) > tolerance:
         raise BacnetError(f"VAR{index}: the controller did not keep {value} (read back {got})")
     return {"ok": True, "before": decode("VAR", before)["value"], "after": got}
+
+
+def read_outputs(client, numbers) -> dict[int, dict[str, Any]]:
+    """Full records of the given outputs (auto/manual, hand/off/auto switch, value, label, units): one range read,
+    10 records per request, as T3000 does. Read only."""
+    cmd, size, top, _ = KINDS["OUT"]
+    idx = sorted({int(n) for n in numbers if 1 <= int(n) <= top})
+    if not idx:
+        return {}
+    lo, hi = idx[0], idx[-1]
+    recs = read_range(client, cmd, lo - 1, hi - lo + 1, size, 10)
+    return {n: decode("OUT", recs[n - lo]) for n in idx}

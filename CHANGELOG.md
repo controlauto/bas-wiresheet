@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.13.0
+
+### New: output Auto/Manual in Home Assistant
+- Per controller, `output_modes` (YAML list or UI field, for example `OUT1-12, OUT13`) chooses outputs that get a
+  sensor with their Auto/Manual: `sensor.<controller>_out<N>_mode`, state `auto`, `manual`, or `hand` / `off` when the
+  panel's hand-off-auto switch overrides the output. Attributes: label, description, software mode, switch position,
+  value, digital/analog and units. Read from the controller's own output table every 30 s, in the background (operator
+  work goes first).
+- Action `bas_wiresheet.set_output_mode`: Auto, or Manual with an override value (digital 1/0, analog engineering
+  value; without a value the output keeps its present value). Written, read back and verified, and recorded in the
+  History. Refused unless: the caller is a Wire Sheet editor in person (automations and MCP agent accounts are refused),
+  the controller has full access, the output is listed in `output_modes`, and it is not a safety or Commissioning
+  Pending point (Home Assistant labels and the controller's own label and description are both checked).
+- **Override from the P&ID**: a page script (`bws-override.js`, loaded on every page) makes a floorplan symbol a
+  3-second press-and-hold for Auto / Manual ON / OFF / Manual value, with confirmation, and badges the symbol MAN / HAND
+  / OFF while not in Auto. Sensors carry `point_entity_id` (the output's BACnet entity) and `locked` (the reason, if
+  any) so dashboards can find and pre-check each output. BMS Equipment Builder 1.21.0 places these rules on generated
+  pages. See `docs/output-auto-manual.md`.
+
+### Fixes
+- The point list (Explorer, `controller_points` MCP tool) no longer shows Auto/Manual taken from BACnet's
+  out-of-service flag: TEMCO binary outputs report overridden + out-of-service in Auto too, so every digital output
+  showed as Manual. Auto/Manual now comes from the controller's table for outputs listed in `output_modes`, and is
+  `Unknown` (shown as —) otherwise; the point's own configuration still shows it.
+
 ## 0.12.2
 
 - Program Watch runs program listing diffs in Home Assistant's executor instead of on the event loop, and only for

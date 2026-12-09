@@ -19,7 +19,7 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.components import panel_custom, persistent_notification, websocket_api
+from homeassistant.components import frontend, panel_custom, persistent_notification, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
@@ -79,6 +79,9 @@ T3_DEVICE_SCHEMA = vol.Schema({
     # (interlocks, limits, freeze, fire, smoke, emergency stop) and Commissioning Pending equipment stay locked
     # under every setting.
     vol.Optional("access", default="restricted"): vol.In(["restricted", "full"]),
+    # Outputs that get an Auto/Manual sensor and can be set to Auto or Manual (with an override value) from Home
+    # Assistant with bas_wiresheet.set_output_mode. Changing them still needs full access and an editor.
+    vol.Optional("output_modes", default=[]): vol.All(cv.ensure_list, [vol.All(cv.string, vol.Upper, vol.Match(r"^OUT\d+(-\d+)?$"))]),
 })
 # Virtual controller inside Home Assistant (t3000_sim): answers like a real panel, programs run in T3000's interpreter.
 T3_SIM_SCHEMA = vol.Schema({
@@ -191,6 +194,9 @@ def _apply_conf(hass: HomeAssistant, conf: dict) -> None:
         watch.interval_s = conf.get("t3000", {}).get("alarm_poll_s", 60)
         watch.start()
     data.pop("t3_settings", None)
+    modes = data.get("output_modes")
+    if modes is not None and hass.state is CoreState.running:
+        hass.async_create_task(modes.refresh())
 
 
 def _with_simulators(conf: dict) -> dict:
@@ -208,6 +214,88 @@ SIM_SET_INPUT_SCHEMA = vol.Schema({
     vol.Optional("status"): vol.In(list(t3000_sim.SENSOR_STATES)),
 })
 SIM_INSTANCE_SCHEMA = vol.Schema({vol.Required("instance"): vol.Coerce(int)})
+SET_OUTPUT_MODE_SCHEMA = vol.All(vol.Schema({
+    vol.Optional("entity_id"): cv.entity_id,
+    vol.Optional("instance"): vol.Coerce(int),
+    vol.Optional("output"): vol.All(vol.Coerce(int), vol.Range(min=1, max=64)),
+    vol.Required("mode"): vol.In(["auto", "manual"]),
+    vol.Optional("value"): vol.Coerce(float),
+}), cv.has_at_least_one_key("entity_id", "instance"))
+
+
+def _register_output_mode_service(hass: HomeAssistant) -> None:
+    """bas_wiresheet.set_output_mode: Auto, or Manual with an override value, on one output (see output_modes.py)."""
+    from homeassistant.exceptions import ServiceValidationError
+    from homeassistant.core import SupportsResponse
+
+    async def set_output_mode(call):
+        mgr = hass.data[DOMAIN]["output_modes"]
+        d = call.data
+        if d.get("entity_id"):
+            key = mgr.entity_key(d["entity_id"])
+            if key is None:
+                raise ServiceValidationError(f"{d['entity_id']} is not a BAS Wire Sheet output Auto/Manual sensor")
+            instance, output = key
+        else:
+            if "output" not in d:
+                raise ServiceValidationError("Give entity_id, or instance and output")
+            instance, output = d["instance"], d["output"]
+        user = await hass.auth.async_get_user(call.context.user_id) if call.context.user_id else None
+        by = user.name if user else "Home Assistant"
+        return await mgr.set_mode(instance, output, d["mode"], d.get("value"), call.context.user_id, by)
+
+    if not hass.services.has_service(DOMAIN, "set_output_mode"):
+        hass.services.async_register(DOMAIN, "set_output_mode", set_output_mode, SET_OUTPUT_MODE_SCHEMA,
+                                     supports_response=SupportsResponse.OPTIONAL)
+
+
+async def _output_mode_permission(hass: HomeAssistant, user_id: str | None) -> str | None:
+    """Who may switch a physical output between Auto and Manual from Home Assistant: a Wire Sheet editor, in person."""
+    if user_id is None:
+        return "Auto/Manual of a controller output is changed only by a person (a Wire Sheet editor), not by an automation"
+    refused = mcp_policy.write_refused(hass.data[DOMAIN]["conf"], user_id)
+    if refused:
+        return refused
+    user = await hass.auth.async_get_user(user_id)
+    if user is None or _role(hass, user) != "editor":
+        return "Editor permission is required to change Auto/Manual of a controller output"
+    return None
+
+
+def _output_mode_access(hass: HomeAssistant, instance: int) -> str | None:
+    if (_t3_effective(hass, instance) or {}).get("access") != "full":
+        return f"Auto/Manual can be changed only with full access (device {instance})"
+    return None
+
+
+def _output_mode_lock(hass: HomeAssistant, instance: int, name: str):
+    """Safety and Commissioning Pending locks of one point: Home Assistant's texts now, the controller's own label later."""
+    t3conf = hass.data[DOMAIN]["conf"].get("t3000", {})
+    devcfg = t3000_policy.device_configs(t3conf).get(int(instance))
+    known = _t3_point_texts(hass, int(instance)).get(name, "")
+    return lambda *own: protection.point_lock(devcfg, name, known, *own)
+
+
+def _output_mode_devices(hass: HomeAssistant) -> dict[int, dict]:
+    return {int(k): v for k, v in (hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices") or {}).items()}
+
+
+def _output_entities(hass: HomeAssistant, instance: int) -> dict[int, str]:
+    """Output number -> the BACnet/IP integration's entity of that output (how dashboards find the Auto/Manual sensor)."""
+    conf = hass.data[DOMAIN]["conf"].get("t3000", {})
+    device = next((d for d in t3000.list_devices(hass, conf, include_all=True) if d["instance"] == instance), None)
+    if not device or device.get("direct"):
+        return {}
+    return {int(p["index"]): p["entity_id"] for p in t3000.list_points(hass, conf, device["device_id"])["points"]
+            if p["category"] == "OUT" and p.get("index") is not None}
+
+
+def _device_name(hass: HomeAssistant, instance: int) -> str:
+    conf = hass.data[DOMAIN]["conf"].get("t3000", {})
+    for d in t3000.list_devices(hass, conf, include_all=True):
+        if d["instance"] == instance:
+            return d["name"] or f"Controller {instance}"
+    return f"Controller {instance}"
 
 
 def _register_sim_services(hass: HomeAssistant) -> None:
@@ -350,6 +438,37 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
     data["exposures"] = exposures
     hass.async_create_task(discovery.async_load_platform(hass, "number", DOMAIN, {}, config))
     hass.async_create_task(exposures.refresh())
+    # Auto/Manual of chosen outputs: sensors read from the controller, changed with bas_wiresheet.set_output_mode
+    from .output_modes import OutputModeManager
+
+    async def _modes_run(instance: int, fn, background: bool):
+        return await _t3_run(hass, instance, _t3_effective(hass, instance) or {}, fn, background=background)
+
+    modes = OutputModeManager(hass, devices=lambda: _output_mode_devices(hass), names=lambda inst: _device_name(hass, inst), run=_modes_run,
+                              lock=lambda inst, name: _output_mode_lock(hass, inst, name),
+                              permission=lambda uid: _output_mode_permission(hass, uid),
+                              access=lambda inst: _output_mode_access(hass, inst), audit=repo.add_audit,
+                              points=lambda inst: _output_entities(hass, inst))
+    modes.sensor_add = data.get("sensor_add")
+    data["output_modes"] = modes
+    _register_output_mode_service(hass)
+
+    async def _modes_start(_event=None) -> None:  # after start: the BACnet/IP integration has named the controllers
+        try:
+            await modes.refresh()
+        except Exception:  # noqa: BLE001 - a controller that does not answer must not stop the integration
+            _LOGGER.exception("BAS Wire Sheet: first read of output Auto/Manual failed")
+
+    if hass.state is CoreState.running:
+        hass.async_create_task(_modes_start())
+    else:
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _modes_start)
+
+    @callback
+    def _modes_stop(_event=None) -> None:
+        modes.stop()
+
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _modes_stop)
     if data.get("sensor_add"):  # the sensor platform was set up first
         alarm_watch.add_entities = data["sensor_add"]
     @callback
@@ -381,6 +500,9 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         StaticPathConfig(f"{STATIC_URL}/runtime", str(runtime_dir), True),
     ])
     asset_v = await hass.async_add_executor_job(_asset_hash, frontend_dir / "bas-wiresheet-panel.js")
+    # dashboards: press and hold an output on a P&ID for 3 s to set Auto / Manual (see docs/output-auto-manual.md)
+    override_v = await hass.async_add_executor_job(_asset_hash, frontend_dir / "bws-override.js")
+    frontend.add_extra_js_url(hass, f"{STATIC_URL}/frontend/bws-override.js?v={override_v}")
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL_PATH,
