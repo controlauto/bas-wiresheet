@@ -1,5 +1,29 @@
 # BAS Wire Sheet for TEMCO
 
+**Design. Simulate. Compile. Deploy. Monitor.**
+
+Open-source visual control engineering for Home Assistant and TEMCO T3 controllers.
+
+[Releases](https://github.com/controlauto/bas-wiresheet/releases) · [Report an issue](https://github.com/controlauto/bas-wiresheet/issues) · [Companion: BMS Equipment Builder](https://github.com/controlauto/bms-equipment-builder)
+
+### At a glance
+
+| Engineering capability | What you can do |
+| --- | --- |
+| Visual programming | Build control sequences with 48 blocks in 11 families |
+| Controller engineering | Explore points, edit Control Basic, configure schedules and PID loops |
+| Simulation | Test logic and supported programs with a virtual controller before field deployment |
+| Deployment | Compile supported sheets, review changes, transfer and verify programs |
+| Operations | Monitor live values, alarms, trends, backups and program history |
+
+Designed for HVAC controls engineers, system integrators and advanced Home Assistant users. Controller programming targets TEMCO hardware; monitoring sheets can use Home Assistant entities from other integrations. Compiler and full virtual-controller execution require an x86-64 Linux host.
+
+### The ControlAuto ecosystem
+
+Use **BAS Wire Sheet** for control logic and controller engineering, and [**BMS Equipment Builder**](https://github.com/controlauto/bms-equipment-builder) for equipment modeling, P&ID dashboards, diagnostics and commissioning. Each integration can be used independently.
+
+**Get started:** see [Requirements](#requirements) and [Installation](#installation). Available as a HACS custom repository.
+
 A Home Assistant panel for **TEMCO Controls** T3 controllers: visual logic sheets (wire sheets), a T3000 Control Basic
 compiler, program upload and editing, a point explorer, live monitoring and change history. BACnet/IP controllers
 and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
