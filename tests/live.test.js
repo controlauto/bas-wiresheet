@@ -9,7 +9,7 @@ const RT = require("../custom_components/bas_wiresheet/runtime/runtime.js");
 const src = esbuild.buildSync({ entryPoints: [path.join(__dirname, "../frontend/src/model.js")], bundle: true, format: "cjs", platform: "node", write: false }).outputFiles[0].text;
 const mod = new Module("model");
 mod._compile(src, "model.js");
-const { t3LiveSnapshot, controllerValues } = mod.exports;
+const { t3LiveSnapshot, controllerValues, stateMapPoints } = mod.exports;
 
 const NOW = 1_800_000_000_000;
 const pt = (category, index, value) => ({ category, index, value: String(value), entity_id: `number.x_${index}`, freshness: "Fresh", last_reported: NOW, last_changed: NOW });
@@ -66,4 +66,23 @@ test("off-delay uses the controller latch variable and timer", () => {
   const v = controllerValues(s2, [...points, pt("VAR", 126, 1)], ctl(false, 4), sm, "L1", NOW);
   assert.equal(v.values.d, true);
   assert.equal(v.state.d.remaining_s, 6);
+});
+
+test("block state in a work variable or a program-local variable is shown", () => {
+  const hs = { ...sheet, blocks: [blk("r", "t3_read", { point: "IN1", value_type: "number" }), blk("h", "hysteresis", { on_above: 78, off_below: 74 }),
+    blk("o", "t3_write", { point: "OUT1", value_type: "boolean" })], wires: [wire("r", "value", "h", "in"), wire("h", "out", "o", "in")] };
+  const pts = [pt("IN", 1, 76), pt("OUT", 1, 1)];
+  const inVar = { h: { kind: "hysteresis", var: "VAR125" } };
+  assert.equal(t3LiveSnapshot(hs, pts, NOW, RT, ctl(true, 1), inVar, "L1").blocks.h.outputs.out.q === "good", false); // not read: not invented
+  const read = t3LiveSnapshot(hs, [...pts, pt("VAR", 125, 1)], NOW, RT, ctl(true, 1), inVar, "L1");
+  assert.equal(read.blocks.h.outputs.out.v, true);
+  const local = t3LiveSnapshot(hs, pts, NOW, RT, ctl(true, 1, { locals: { W1: 1 } }), { h: { kind: "hysteresis", var: "W1" } }, "L1");
+  assert.equal(local.blocks.h.outputs.out.v, true);
+});
+
+test("work variables that hold block state are read with the sheet's points, timers and locals are not", () => {
+  const map = { h: { kind: "hysteresis", var: "VAR125" }, d: { kind: "off_delay", timer: "VAR126", latch: "VAR124", delay_s: 5 },
+    p: { kind: "pi", error: "VAR1", proportional: "VAR2", integral: "VAR3", out_min: 0, out_max: 100, out: "W1" } };
+  assert.deepEqual(stateMapPoints(map).sort(), ["VAR1", "VAR124", "VAR125", "VAR2", "VAR3"]);
+  assert.deepEqual(stateMapPoints(null), []);
 });

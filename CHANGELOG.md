@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.1
+
+### Fixes
+- Live Monitoring shows the state of Hysteresis, SR Latch, PI Loop and the other blocks that keep it in a work variable
+  when that VAR has no Home Assistant entity (for example a controller added by IP, or the virtual controller): those
+  VARs are now read from the controller with the sheet's points. State kept in program-local variables (editable copies)
+  is shown too. Both showed *No Telemetry* before.
+- Virtual controller: a running program's timers and local variables are now part of the program code it returns, as on
+  a real panel. Live Monitoring and *Show Live Values* showed 0.0 s, so On Delay read as false with its output on.
+- Make Editable picks free work variables automatically. The dialog always sent VAR125-128, which failed when the
+  original program already used them; leave the field empty for automatic, or enter your own.
+- README: the block count is 58, not 48. The user manual is updated to match these fixes.
+
 ## 0.13.0
 
 ### New: output Auto/Manual in Home Assistant

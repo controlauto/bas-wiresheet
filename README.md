@@ -10,7 +10,7 @@ Open-source visual control engineering for Home Assistant and TEMCO T3 controlle
 
 | Engineering capability | What you can do |
 | --- | --- |
-| Visual programming | Build control sequences with 48 blocks in 11 families |
+| Visual programming | Build control sequences with 58 blocks in 11 families |
 | Controller engineering | Explore points, edit Control Basic, configure schedules and PID loops |
 | Simulation | Test logic and supported programs with a virtual controller before field deployment |
 | Deployment | Compile supported sheets, review changes, transfer and verify programs |
@@ -74,7 +74,7 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
 - **Discovery**: Who-Is through the BACnet/IP integration; TEMCO controllers on BACnet/IP and MS/TP.
 
 **Wire sheets**
-- 48 blocks in 11 families, each with its own colour and symbol: inputs, T3000 points, logic (AND, OR, NOT, XOR, SR latch,
+- 58 blocks in 11 families, each with its own colour and symbol: inputs, T3000 points, logic (AND, OR, NOT, XOR, SR latch,
   edge pulse), math (add … moving average, rate of change, counter), control (limit, scale, hysteresis, select, PI,
   rate limit), timers, Modbus, data quality (freshness), alarms (range check, alarm with delay and severity) and displays.
 - **Modbus Read / Modbus Write** blocks for any Modbus RTU device (meters, drives, other brands) on a controller port in

@@ -261,3 +261,42 @@ def test_code_is_loaded_only_after_the_packets_settle_and_a_bad_program_does_not
         await scans(sim, 2)
         assert sim.status()["programs"][1]["running"] and struct.unpack_from("<i", sim.tables[3][7], 30)[0] == 2000
     run(tmp_path, scenario, settle=2.0)
+
+
+def test_running_program_reports_its_timers_like_a_real_panel(tmp_path):
+    tc, imp = bws.t3000_toolchain, bws.t3000_import
+
+    async def scenario(lab, sim):
+        code = tc.build("10 IF IN1 > 70 THEN VAR5 = 1 ELSE VAR5 = 0\r\n20 IF TIME-ON( VAR5 ) >= 3 THEN OUT1 = 1 ELSE OUT1 = 0\r\n")["code"]
+        sim.code[0][:] = code.ljust(bws.t3000_bacnet.CODE_SIZE, b"\0")
+        written = bytes(sim.code[0])
+        sim.programs[0][bws.t3000_bacnet.ON_OFF_OFFSET] = 1
+        assert sim._code_area(0) == written                       # not running yet: exactly what was written
+        sim.set_sensor(1, 75)
+        await scans(sim, 8)
+        st = (await lab.call("t3_program_state", instance=INST, slot=1)).result
+        assert st["timers"]["VAR5"]["on"] is True and st["timers"]["VAR5"]["elapsed_s"] >= 3
+        assert (await values(lab, "OUT1"))["OUT1"] == 1
+        assert st["logic"] == imp.logic_digest(written)           # the timer state does not change the logic
+        assert bytes(sim.code[0]) == written                      # and is not stored as program code
+        sim.code[0][0:200] = bytes(200)                           # new code arriving reads back as written
+        assert sim._code_area(0) == bytes(sim.code[0])
+        sim.code[0][:] = written
+        await sim.power_cycle()
+        assert sim._code_area(0) == written
+    run(tmp_path, scenario)
+
+
+def test_make_editable_picks_free_work_variables(tmp_path):
+    async def scenario(lab, sim):
+        code = bws.t3000_toolchain.build("10 IF IN1 >= 78 THEN VAR125 = 1\r\n20 IF IN1 <= 74 THEN VAR125 = 0\r\n"
+                                         "30 IF VAR125 > 0 THEN VAR126 = 1 ELSE VAR126 = 0\r\n"
+                                         "40 IF VAR126 > 0 AND TIME-ON( VAR126 ) >= 10 THEN OUT1 = 1 ELSE OUT1 = 0\r\n")["code"]
+        sim.code[0][:] = code.ljust(bws.t3000_bacnet.CODE_SIZE, b"\0")
+        made = (await lab.call("t3_program_to_sheet", instance=INST, slot=1)).result
+        copy = (await lab.call("t3_make_editable", sheet_id=made["sheet_id"], work_vars=[])).result
+        assert copy["created"] and copy["work_auto"]
+        assert not [i for i in copy["issues"] if i["severity"] == "error"]
+        assert not {"VAR125", "VAR126"} & set(copy["work_vars"])
+        assert copy["bytes"] and set(copy["writes"]) == {"OUT1", "VAR125", "VAR126"}
+    run(tmp_path, scenario)
