@@ -22,6 +22,8 @@ Designed for HVAC controls engineers, system integrators and advanced Home Assis
 
 Use **BAS Wire Sheet** for control logic and controller engineering, and [**BMS Equipment Builder**](https://github.com/controlauto/bms-equipment-builder) for equipment modeling, P&ID dashboards, diagnostics and commissioning. Each integration can be used independently.
 
+**User manual:** [BAS Wire Sheet User Manual (PDF)](docs/BAS_Wire_Sheet_User_Manual.pdf), with a step-by-step first program on the virtual controller.
+
 **Get started:** see [Requirements](#requirements) and [Installation](#installation). Available as a HACS custom repository.
 
 A Home Assistant panel for **TEMCO Controls** T3 controllers: visual logic sheets (wire sheets), a T3000 Control Basic
