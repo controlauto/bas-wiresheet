@@ -212,6 +212,7 @@ class VirtualController:
         self.udp: asyncio.DatagramTransport | None = None
         self._task: asyncio.Task | None = None
         self._loaded: dict[int, bytes] = {}           # slot -> code image running in the engine
+        self._live: dict[int, bytes] = {}             # slot -> code area as the engine holds it after the last scan (timers, locals)
         self._code_written: dict[int, float] = {}     # slot -> time of the last code packet written
         self._bad: dict[int, bytes] = {}              # slot -> image that stopped the engine (not loaded again)
         self._new_loads: list[int] = []
@@ -255,6 +256,7 @@ class VirtualController:
             self.udp = None
         await self.engine.stop()
         self._loaded.clear()
+        self._live.clear()
         self._pushed.clear()
         await self.store.async_save(self._snapshot())
 
@@ -262,6 +264,7 @@ class VirtualController:
         """Like switching the panel off and on: programs restart from their first scan, values are kept."""
         await self.engine.stop()
         self._loaded.clear()
+        self._live.clear()
         self._pushed.clear()
         await self.engine.start()
 
@@ -269,6 +272,7 @@ class VirtualController:
         await self.engine.stop()
         self._restore(None)
         self._loaded.clear()
+        self._live.clear()
         self._pushed.clear()
         await self.engine.start()
         await self.store.async_save(self._snapshot())
@@ -404,7 +408,7 @@ class VirtualController:
         if entity & 0x1FF != tb.PACKET or packet > 4:
             return ERR(invoke)
         if command == tb.READPROGRAMCODE:
-            return ack(tb.header(7 + tb.PACKET, command, start, entity) + bytes(self.code[start][packet * tb.PACKET:(packet + 1) * tb.PACKET]))
+            return ack(tb.header(7 + tb.PACKET, command, start, entity) + self._code_area(start)[packet * tb.PACKET:(packet + 1) * tb.PACKET])
         if command == tb.WRITEPROGRAMCODE:
             if total != 7 + tb.PACKET or len(data) != total:
                 return ERR(invoke)
@@ -413,6 +417,14 @@ class VirtualController:
             self._changed()
             return self.write_ack(invoke, service)
         return ERR(invoke, 9)
+
+    def _code_area(self, slot: int) -> bytes:
+        """What a read of the program code returns. Like a real panel, a running program keeps its timers and local
+        variables inside its code area; new code that is still arriving reads back exactly as written."""
+        image = bytes(self.code[slot])
+        if slot in self._live and self._loaded.get(slot) == image:
+            return self._live[slot]
+        return image
 
     def _write_record(self, base: int, index: int, rec: bytearray) -> None:
         old = self.tables[base][index]
@@ -527,6 +539,7 @@ class VirtualController:
         self._new_loads = []
         await self.engine.stop()
         self._loaded.clear()
+        self._live.clear()
         self._pushed.clear()
         await self.engine.start()
 
@@ -558,11 +571,13 @@ class VirtualController:
                 if self._loaded.get(slot) != image:
                     lines.append(f"load {slot + 1} {image.hex()}")
                     self._loaded[slot] = image
+                    self._live.pop(slot, None)
                     self._new_loads.append(slot)
                     self.program_errors.pop(slot + 1, None)
             elif slot in self._loaded:
                 lines.append(f"unload {slot + 1}")
                 del self._loaded[slot]
+                self._live.pop(slot, None)
         for kind, cmd in KIND_CMD.items():
             am = tp.OFFSETS[kind]["auto_manual"]
             for i, rec in enumerate(self.tables[cmd]):
@@ -606,6 +621,10 @@ class VirtualController:
                     changed = True
                 self._pushed[(kind, i)] = (raw, rec[o["auto_manual"]])
         self._new_loads = []
+        running = list(self._loaded)
+        if running:
+            images = await self.engine.cmd(*(f"code {slot + 1}" for slot in running))
+            self._live.update({slot: bytes.fromhex(text).ljust(tb.CODE_SIZE, b"\0") for slot, text in zip(running, images, strict=True)})
         for slot in self._loaded:
             if slot + 1 not in self.program_errors:
                 self.programs[slot][35] = 0

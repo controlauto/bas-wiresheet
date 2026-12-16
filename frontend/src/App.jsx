@@ -7,7 +7,7 @@ import { routeAll, roundedPath, elbowPoints, labelPoint, tidyLayout } from "./ro
 import RT from "../../custom_components/bas_wiresheet/runtime/runtime.js";
 import {
   sheetToFlow, flowToSheet, defaultParams, newId, resolvePortType, resolvePortUnit, fmtValue, fmtTime, fmtAge,
-  qualityLabel, FRESH_CLASS, SCHEMA, t3LiveSnapshot, cloneSelection, nodeTypeOf,
+  qualityLabel, FRESH_CLASS, SCHEMA, t3LiveSnapshot, stateMapPoints, cloneSelection, nodeTypeOf,
 } from "./model.js";
 import { Faceplate, PANEL_TYPES, TerminalPanel } from "./Faceplate.jsx";
 import { transferText, typedOk } from "./confirm.js";
@@ -764,8 +764,9 @@ function Editor({ hass, boot, initialSheet }) {
     const flat = RT.expandPanels(RT.expandMacros(sheet, null, { expose: true }).sheet).sheet;
     const pts = flat.blocks.filter((b) => (b.type === "t3_read" || b.type === "t3_write") && b.params && b.params.point).map((b) => String(b.params.point).toUpperCase());
     flat.blocks.forEach((b) => Object.values(b.params || {}).forEach((v) => { if (v && typeof v === "object" && typeof v.var === "string") pts.push(v.var.toUpperCase()); }));
+    pts.push(...stateMapPoints(t3Build && t3Build.state_map)); // block state kept in work variables
     return [...new Set(pts)];
-  }, [sheet]);
+  }, [sheet, t3Build]);
   const [ctlRows, setCtlRows] = useState(null);
   useEffect(() => {
     setCtlRows(null);
@@ -1653,7 +1654,7 @@ function Shell({ hass, boot }) {
 
 /* Editable copy of a sheet generated from a controller program (the generated sheet stays as documentation). */
 function EditableDialog({ ws, sheet, onClose, onPick, onOpen }) {
-  const [work, setWork] = useState("VAR125-128");
+  const [work, setWork] = useState("");
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState(null);
   const [err, setErr] = useState(null);
@@ -1667,12 +1668,12 @@ function EditableDialog({ ws, sheet, onClose, onPick, onOpen }) {
   const errors = res && res.created ? (res.issues || []).filter((i) => i.severity === "error") : [];
   return (
     <Modal title="Make Editable" onClose={onClose} actions={!res
-      ? <button className="btn primary" disabled={busy || !work.trim()} onClick={make} data-testid="editable-make">{busy ? "Working…" : "Create Editable Copy"}</button>
+      ? <button className="btn primary" disabled={busy} onClick={make} data-testid="editable-make">{busy ? "Working…" : "Create Editable Copy"}</button>
       : res.created ? <button className="btn primary" onClick={() => onOpen(res.sheet_id)} data-testid="editable-open">Open {res.sheet_id}</button> : null}>
       {!res && <>
         <p>This sheet documents program {t3.program_slot} of controller {t3.device_instance}. An editable copy is created next to it. You can change the copy and send it with <b>Send to Controller</b>, which replaces the program on the controller with the code compiled from the sheet (a backup is kept).</p>
-        <label className="field"><span>Work Variables</span><input className="mono" value={work} onChange={(e) => setWork(e.target.value)} data-testid="editable-work" />
-          <small>Free VARs the new program may use for timers and intermediate results. They must not be used by any other program on this controller.</small></label>
+        <label className="field"><span>Work Variables</span><input className="mono" value={work} placeholder="Automatic" onChange={(e) => setWork(e.target.value)} data-testid="editable-work" />
+          <small>Leave empty to pick them automatically: the 16 programs of the controller are read (read only) and VARs that none of them uses are chosen. Or enter free VARs yourself, for example VAR120-124; no program on this controller may use them, including this one.</small></label>
       </>}
       {err && <div className="errtxt" data-testid="editable-error">{err}</div>}
       {res && !res.created && <div data-testid="editable-blockers">
@@ -1682,6 +1683,7 @@ function EditableDialog({ ws, sheet, onClose, onPick, onOpen }) {
       </div>}
       {res && res.created && <div data-testid="editable-done">
         <div className="ok-txt">Created <b className="mono">{res.sheet_id}</b>.</div>
+        <div className="kv"><span>Work Variables{res.work_auto ? " (picked automatically)" : ""}</span><b className="mono">{(res.work_vars || []).join(", ") || "None"}</b></div>
         {errors.length ? <><div className="warn-txt">Fix before sending:</div><ul>{errors.map((i, n) => <li key={n}>{i.message}</li>)}</ul></>
           : <div className="muted">Compiles to {res.bytes} bytes · writes {(res.writes || []).join(", ") || "nothing"}. Review the difference in Send to Controller before replacing the program.</div>}
       </div>}

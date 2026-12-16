@@ -86,12 +86,25 @@ export const FRESH_CLASS = { "Fresh": "ok", "Stale": "bad", "Unavailable": "bad"
 /* Live view of a T3000 sheet: only values the controller really reports. Logic between points runs on the controller. */
 export const CONTROLLER_STATE_MAX_AGE_MS = 30000;
 
+/* Work variables that hold the state of blocks (hysteresis, latches, PI...): Live Monitoring reads them like the
+   sheet's own points. Timers come with the program read, and state in program-local variables is not a point. */
+export function stateMapPoints(stateMap) {
+  const out = new Set();
+  Object.values(stateMap || {}).forEach((m) => Object.entries(m || {}).forEach(([k, v]) => {
+    if (k !== "timer" && typeof v === "string" && /^VAR\d+$/i.test(v)) out.add(v.toUpperCase());
+  }));
+  return [...out];
+}
+
 /* Live values of blocks whose state exists only on the controller (timers, latches, PI, hysteresis, locals).
    ctl: result of t3_program_state; stateMap: generator state_map (generated sheets); imported sheets carry
    t3000.timers. A block gets a value only when the controller program is running, fresh and the same logic. */
 export function controllerValues(sheet, points, ctl, stateMap, expectLogic, now) {
+  const timers = (ctl && ctl.timers) || {}, locals = (ctl && ctl.locals) || {};
   const byName = Object.fromEntries((points || []).map((p) => [`${p.category}${p.index}`, p]));
   const num = (name) => {
+    const local = locals[name]; // state kept in a program-local variable (editable copies) comes with the program read
+    if (typeof local === "number" && Number.isFinite(local)) return local;
     const r = byName[String(name || "").toUpperCase()];
     if (!r || r.freshness === "Unavailable" || r.freshness === "Stale") return null;
     const n = r.value === "on" ? 1 : r.value === "off" ? 0 : Number(r.value);
@@ -111,7 +124,6 @@ export function controllerValues(sheet, points, ctl, stateMap, expectLogic, now)
   }
   const values = {}, state = {};
   if (status !== "ok") return { status, values, state };
-  const timers = ctl.timers || {}, locals = ctl.locals || {};
   (sheet.blocks || []).forEach((b) => {
     const m = (stateMap || {})[b.id];
     const imp = (t3.timers || {})[b.id];
