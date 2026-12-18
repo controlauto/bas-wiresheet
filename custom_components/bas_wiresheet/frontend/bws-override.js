@@ -71,8 +71,18 @@
     const k = 1 / ((ctm && Math.hypot(ctm.a, ctm.b)) || 1); // fixed on-screen size
     const w = (8 * text.length + 10) * k, h = 16 * k;
     const x = box.x + box.w - w / 2, y = box.y - h / 2;
-    g.innerHTML = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${4 * k}" fill="${color}" stroke="#0d151d" stroke-width="${1.2 * k}"/>`
-      + `<text x="${x + w / 2}" y="${y + 11.8 * k}" text-anchor="middle" font-family="Roboto,Arial,sans-serif" font-size="${10.5 * k}" font-weight="700" fill="#0d151d">${text}</text>`;
+    const rect = document.createElementNS(NS, "rect");
+    const label = document.createElementNS(NS, "text");
+    for (const [key, value] of Object.entries({
+      x, y, width: w, height: h, rx: 4 * k, fill: color, stroke: "#0d151d", "stroke-width": 1.2 * k,
+    })) rect.setAttribute(key, value);
+    for (const [key, value] of Object.entries({
+      x: x + w / 2, y: y + 11.8 * k, "text-anchor": "middle",
+      "font-family": "Roboto,Arial,sans-serif", "font-size": 10.5 * k, "font-weight": "700", fill: "#0d151d",
+    })) label.setAttribute(key, value);
+    label.textContent = text;
+    g.appendChild(rect);
+    g.appendChild(label);
     box.svg.appendChild(g);
     info.badge = g;
   }

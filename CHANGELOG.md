@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.2
+
+- Require Home Assistant administrator access to add or update a controller by IP.
+- Render output override badge states as plain SVG text.
+
 ## 0.13.1
 
 ### Fixes

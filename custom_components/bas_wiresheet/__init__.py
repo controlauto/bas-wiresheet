@@ -760,6 +760,7 @@ async def ws_t3_probe(hass, connection, msg):
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_add_direct", vol.Required("address"): vol.Match(r"^\d{1,3}(\.\d{1,3}){3}(:\d+)?$"),
                                   vol.Required("instance"): int, vol.Optional("model", default=""): vol.In(["", *t3000.MODEL_PROFILES]),
                                   vol.Optional("name", default=""): str})
+@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_t3_add_direct(hass, connection, msg):
     """Add a controller reached by IP address to the UI configuration (identity checked first)."""
