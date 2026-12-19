@@ -136,7 +136,7 @@ def _point(code: bytes, pos: int) -> tuple[str, int]:
     return f"{kind}{code[pos + 1] + 1}", pos + 3
 
 
-def _expr(code: bytes, pos: int, timers: dict[int, Any], local: dict[int, dict]) -> tuple[Any, int]:
+def _expr(code: bytes, pos: int, timers: dict[int, Any], local: dict[int, dict], seen: list | None = None) -> tuple[Any, int]:
     """Postfix expression -> tree. Returns the tree and the position of the delimiter."""
     stack: list[Any] = []
     while code[pos] not in DELIMS:
@@ -167,6 +167,8 @@ def _expr(code: bytes, pos: int, timers: dict[int, Any], local: dict[int, dict])
         elif op == INTERVAL:
             # Reads only its own countdown in the program's code area: no point is written
             stack.append(("interval", stack.pop()))
+            if seen is not None:
+                seen.append(pos + 1)
             pos += 5
         elif op in (TIME_ON, TIME_OFF):
             off = struct.unpack("<h", code[pos + 1:pos + 3])[0]
@@ -181,7 +183,7 @@ def _expr(code: bytes, pos: int, timers: dict[int, Any], local: dict[int, dict])
     return stack[0], pos
 
 
-def _statements(code: bytes, pos: int, end: int, timers: dict, line: int, local: dict) -> list[Stmt]:
+def _statements(code: bytes, pos: int, end: int, timers: dict, line: int, local: dict, seen: list | None = None) -> list[Stmt]:
     out: list[Stmt] = []
     while pos < end:
         op = code[pos]
@@ -207,10 +209,10 @@ def _statements(code: bytes, pos: int, end: int, timers: dict, line: int, local:
                 target, p = _local(code, pos + 1, local)
             else:
                 raise Unsupported("assignment target")
-            expr, pos = _expr(code, p, timers, local)
+            expr, pos = _expr(code, p, timers, local, seen)
             out.append(Stmt("assign", line, target, expr))
         elif op == IF:
-            cond, p = _expr(code, pos + 1, timers, local)
+            cond, p = _expr(code, pos + 1, timers, local, seen)
             target = code[p + 1] | code[p + 2] << 8
             # A false condition jumps to the ELSE body, just after the 4-byte ELSE header [ELSE FF lo hi]
             has_else = target - 4 >= p + 3 and code[target - 4] == ELSE and code[target - 3] == 0xFF
@@ -218,11 +220,11 @@ def _statements(code: bytes, pos: int, end: int, timers: dict, line: int, local:
                 after = code[target - 2] | code[target - 1] << 8
                 if not target <= after <= end:
                     raise Unsupported("ELSE jump")
-                then = _statements(code, p + 3, target - 4, timers, line, local)
-                other = _statements(code, target, after, timers, line, local)
+                then = _statements(code, p + 3, target - 4, timers, line, local, seen)
+                other = _statements(code, target, after, timers, line, local, seen)
                 pos = after
             else:
-                then, other = _statements(code, p + 3, min(target, end), timers, line, local), []
+                then, other = _statements(code, p + 3, min(target, end), timers, line, local, seen), []
                 pos = target
             out.append(Stmt("if", line, expr=cond, then=then, other=other))
         else:
@@ -693,7 +695,27 @@ def logic_digest(code: bytes) -> str:
     pos = 2 + base + 3
     pos += 2 + (code[pos] | code[pos + 1] << 8)
     timers = code[pos] | code[pos + 1] << 8
-    return hashlib.sha256(code[2:2 + base] + repr(names).encode() + struct.pack("<H", timers)).hexdigest()
+    return hashlib.sha256(_mask_intervals(code, base) + repr(names).encode() + struct.pack("<H", timers)).hexdigest()
+
+
+def _mask_intervals(code: bytes, base: int) -> bytes:
+    """The byte code with each INTERVAL's 4-byte countdown zeroed: the controller rewrites it while the program runs."""
+    body = code[2:2 + base]
+    if INTERVAL not in body:
+        return body
+    seen: list[int] = []
+    try:
+        try:
+            timers = _timer_table(code)
+        except (Unsupported, IndexError, struct.error):
+            timers = {}
+        _statements(code, 2, 2 + base, timers, 0, _locals(code), seen)
+    except (Unsupported, IndexError, struct.error, KeyError):
+        return body
+    out = bytearray(body)
+    for at in seen:
+        out[at - 2:at + 2] = bytes(4)
+    return bytes(out)
 
 
 def _walk_targets(stmts: list[Stmt], out: set[str]) -> None:
