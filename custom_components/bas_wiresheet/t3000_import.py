@@ -23,6 +23,7 @@ POINT, CONST = 0x9C, 0x9D
 GE, LE, POW, MOD, MUL, DIV, NEG, PLUS, MINUS, LT, GT, EQ, NE, XOR, AND, OR, NOT = (
     0x60, 0x61, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6B, 0x6C, 0x6D, 0x6E, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76)
 ABS, MAX, MIN, TIME_ON, TIME_OFF = 0x32, 0x37, 0x38, 0x3C, 0x3D
+INTERVAL, TIME_LITERAL = 0x3E, 0x3F  # INTERVAL( hh:mm:ss ): 1 once per period; a 4-byte countdown follows the operator
 POINT_KINDS = {1: "OUT", 2: "IN", 3: "VAR"}
 COMPARE = {GT: ">", GE: ">=", LT: "<", LE: "<=", EQ: "==", NE: "!="}
 BINARY = {PLUS: "add", MINUS: "subtract", MUL: "multiply", DIV: "divide"}
@@ -149,6 +150,8 @@ def _expr(code: bytes, pos: int, timers: dict[int, Any], local: dict[int, dict])
         elif op == CONST:
             stack.append(("const", struct.unpack("<i", code[pos + 1:pos + 5])[0] / 1000))
             pos += 5
+            if code[pos] == TIME_LITERAL:  # hh:mm:ss written as seconds; the marker only changes how T3000 lists it
+                pos += 1
         elif op in BINARY or op in COMPARE or op in (AND, OR):
             b, a = stack.pop(), stack.pop()
             stack.append(("bin", op, a, b))
@@ -161,6 +164,10 @@ def _expr(code: bytes, pos: int, timers: dict[int, Any], local: dict[int, dict])
             args = [stack.pop() for _ in range(n)][::-1]
             stack.append(("fn", op, args))
             pos += 2
+        elif op == INTERVAL:
+            # Reads only its own countdown in the program's code area: no point is written
+            stack.append(("interval", stack.pop()))
+            pos += 5
         elif op in (TIME_ON, TIME_OFF):
             off = struct.unpack("<h", code[pos + 1:pos + 3])[0]
             if off not in timers:
@@ -310,6 +317,8 @@ class _Graph:
             return self.const(e[1])
         if k == "timer":
             raise Unsupported("timer value used directly")
+        if k == "interval":
+            raise Unsupported("INTERVAL has no block")
         if k == "un":
             if e[1] == NOT:
                 b = self.block("not", "NOT")

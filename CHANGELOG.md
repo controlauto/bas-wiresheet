@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.3
+
+- Program edits: the write check now understands `INTERVAL( hh:mm:ss )` and time literals such as `00:05:00`.
+  A program that counts real seconds with `IF INTERVAL( 00:00:01 ) THEN ...` was refused with *Cannot verify what this
+  new line writes*. INTERVAL only reads its own countdown in the program's code area, so it writes no point; a point
+  written in its THEN branch is still checked like any other write. Sheets generated from a program still show such a
+  line as Unmapped Code.
+
 ## 0.13.2
 
 - Require Home Assistant administrator access to add or update a controller by IP.
