@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.4
+
+- A running program that uses `INTERVAL` could no longer be edited (*T3000's listing of this program does not compile
+  back to the same logic*), and Program Watch would report it as changed outside BAS Wire Sheet: the controller keeps
+  each INTERVAL's countdown in the program's own code and rewrites it while the program runs. The logic digest now
+  leaves those four bytes out, as it already did for timers and local values. Programs without INTERVAL keep the same
+  digest as before.
+
 ## 0.13.3
 
 - Program edits: the write check now understands `INTERVAL( hh:mm:ss )` and time literals such as `00:05:00`.
