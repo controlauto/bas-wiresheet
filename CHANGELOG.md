@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.13.5
+
+- **Auto-route on large sheets.** On programs with hundreds of blocks (imported T3000 programs) the router ran out of
+  search budget for about one wire in ten. Those wires fell back to a plain elbow that crossed blocks and lay on top
+  of other wires. The search now uses a weighted heuristic and retries once before giving up. On the four largest
+  sheets of a production site: no fallbacks (was 5–47 per sheet), no wires through blocks (was up to 42), overlap
+  between different wires down from up to 44 000 px to under 600 px, about half the bends, and routing about ten
+  times faster.
+- Lane sharing between different wires costs more, and the first and last horizontal runs stay on the exact pin row,
+  so wires no longer step onto the grid right next to a block.
+- **Documentation.** The diagram in *Documentation* now uses the same orthogonal auto-routing as the editor, whatever
+  wire style is on screen, and shows the port name at both ends of each wire. It was drawn with curves from the
+  middle of each block.
+
 ## 0.13.4
 
 - A running program that uses `INTERVAL` could no longer be edited (*T3000's listing of this program does not compile

@@ -2,6 +2,7 @@
 import { templateIssues, templateValue } from "./templates.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fmtTime } from "./model.js";
+import { roundedPath } from "./router.js";
 
 /* ---------------- History ---------------- */
 
@@ -219,15 +220,26 @@ export function TrendChart({ ws, entityId, title }) {
 
 const esc = (s) => String(s === undefined || s === null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-function diagramSvg(sheet, sizes) {
+function diagramSvg(sheet, sizes, layout) {
   const blocks = sheet.blocks || [];
   if (!blocks.length) return "<p>No blocks.</p>";
-  const box = (b) => ({ x: b.position.x, y: b.position.y, w: (sizes[b.id] && sizes[b.id].w) || 200, h: (sizes[b.id] && sizes[b.id].h) || 80 });
-  const all = blocks.map(box);
-  const minX = Math.min(...all.map((b) => b.x)) - 20, minY = Math.min(...all.map((b) => b.y)) - 20;
-  const maxX = Math.max(...all.map((b) => b.x + b.w)) + 20, maxY = Math.max(...all.map((b) => b.y + b.h)) + 20;
+  const placed = layout && layout.rects ? Object.fromEntries(layout.rects.map((r) => [r.id, r])) : {};
+  const box = (b) => placed[b.id] || { x: b.position.x, y: b.position.y, w: (sizes[b.id] && sizes[b.id].w) || 200, h: (sizes[b.id] && sizes[b.id].h) || 80 };
   const by = Object.fromEntries(blocks.map((b) => [b.id, box(b)]));
+  const routes = (layout && layout.routes) || {};
+  const xs = [], ys = [];
+  Object.values(by).forEach((r) => { xs.push(r.x, r.x + r.w); ys.push(r.y, r.y + r.h); });
+  Object.values(routes).forEach((pts) => pts.forEach(([x, y]) => { xs.push(x); ys.push(y); }));
+  const minX = Math.min(...xs) - 20, minY = Math.min(...ys) - 20, maxX = Math.max(...xs) + 20, maxY = Math.max(...ys) + 20;
+  const ports = [];
   const wires = (sheet.wires || []).map((w) => {
+    const pts = routes[w.id];
+    if (pts && pts.length > 1) {
+      // auto-routed like the editor: orthogonal, around blocks, separate lanes; port names at both ends
+      const [sx, sy] = pts[0], [tx, ty] = pts[pts.length - 1];
+      ports.push(`<text x="${sx - 4}" y="${sy + 3}" font-size="8" fill="#777" text-anchor="end">${esc(w.from.port)}</text>`, `<text x="${tx + 4}" y="${ty + 3}" font-size="8" fill="#777">${esc(w.to.port)}</text>`);
+      return `<path d="${roundedPath(pts)}" fill="none" stroke="#555" stroke-width="1.4"/><circle cx="${tx}" cy="${ty}" r="2" fill="#555"/>`;
+    }
     const a = by[w.from.block], c = by[w.to.block];
     if (!a || !c) return "";
     const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = c.x, y2 = c.y + c.h / 2, dx = Math.max(40, Math.abs(x2 - x1) / 2);
@@ -241,10 +253,11 @@ function diagramSvg(sheet, sizes) {
       + `<text x="${r.x + 8}" y="${r.y + 31}" font-size="12" font-weight="600">${esc(b.label || b.id)}</text>`
       + (sub ? `<text x="${r.x + 8}" y="${r.y + 46}" font-size="10" font-family="monospace" fill="#333">${esc(sub)}</text>` : "") + "</g>";
   }).join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${maxX - minX} ${maxY - minY}" width="100%" style="max-height:900px">${wires}${nodes}</svg>`;
+  // blocks first, wires and port names on top: a routed wire ends on the block edge
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${maxX - minX} ${maxY - minY}" width="100%" style="max-height:900px">${nodes}${wires}${ports.join("")}</svg>`;
 }
 
-export function buildDocument({ sheet, sizes, info, catalog, t3Build, t3Points, user, site }) {
+export function buildDocument({ sheet, sizes, layout, info, catalog, t3Build, t3Points, user, site }) {
   const blocks = sheet.blocks || [];
   const byId = Object.fromEntries(blocks.map((b) => [b.id, b]));
   const label = (id) => (byId[id] ? byId[id].label || id : id);
@@ -278,7 +291,7 @@ pre{background:#f4f4f4;border:1px solid #ccc;padding:8px;font-size:11px;white-sp
 <tr><th>Latest revision</th><td>${latest ? `r${latest}` : "None (draft only)"}</td></tr><tr><th>Draft saved</th><td>${info ? `${esc(fmtTime(Date.parse(info.draft_updated_at)))} by ${esc(info.draft_updated_by)}` : "—"}</td></tr>
 <tr><th>Blocks / wires</th><td>${blocks.length} / ${(sheet.wires || []).length}</td></tr></table>
 ${sheet.description ? `<p>${esc(sheet.description)}</p>` : ""}${equip ? `<p><b>Equipment status</b></p><ul>${equip}</ul>` : ""}
-<h2>Diagram</h2>${diagramSvg(sheet, sizes || {})}
+<h2>Diagram</h2>${diagramSvg(sheet, sizes || {}, layout)}
 <h2>Points</h2><table><tr><th>Block</th><th>Use</th><th>Entity / point</th><th>Home Assistant entity</th><th>Unit</th></tr>${points || '<tr><td colspan="5">None</td></tr>'}</table>
 ${t3Section}
 <h2>Blocks</h2><table><tr><th>Id</th><th>Type</th><th>Label</th><th>Parameters</th></tr>${blockRows}</table>

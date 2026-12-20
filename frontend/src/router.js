@@ -1,6 +1,8 @@
 // Orthogonal wire auto-routing (Visuino-like): wires leave outputs to the right, enter inputs from the left, run in
 // horizontal/vertical segments around blocks, avoid lanes already used by other wires and keep bends to a minimum.
 // Grid A* with direction in the state; obstacles are the block rectangles plus a margin.
+// The heuristic is weighted (opts.heuristicWeight, default 1.5): plain A* with bend and lane-sharing costs ran out of
+// search budget on large imported programs, and those wires fell back to straight elbows drawn over blocks and other wires.
 
 const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // E S W N
 
@@ -73,7 +75,7 @@ export function labelPoint(pts) {
  */
 export function routeAll(rects, wires, opts = {}) {
   const G = opts.grid || 10, M = opts.margin || 12, STUB = opts.stub || 16;
-  const BEND = opts.bendCost || 5, SHARE = opts.shareCost || 4, NEAR = opts.nearCost || 1;
+  const BEND = opts.bendCost || 5, SHARE = opts.shareCost || 8, NEAR = opts.nearCost || 1, HW = opts.heuristicWeight || 1.5;
   const out = {};
   if (!rects.length || !wires.length) return out;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -98,38 +100,44 @@ export function routeAll(rects, wires, opts = {}) {
   const dist = new Float64Array(W * H * 4), stamp = new Uint32Array(W * H * 4), prev = new Int32Array(W * H * 4);
   let gen = 0;
   for (const w of order) {
-    gen += 1;
     const me = srcKey(w);
     const si = cx(w.sx + STUB), sj = cy(w.sy), ti = cx(w.tx - STUB), tj = cy(w.ty);
     if (si < 0 || sj < 0 || ti < 0 || tj < 0 || si >= W || ti >= W || sj >= H || tj >= H) { out[w.id] = elbowPoints(w.sx, w.sy, w.tx, w.ty, STUB); continue; }
     // allow the stub cells even inside the margin of their own block
     const free = (i, j) => !blocked[j * W + i] || (j === sj && Math.abs(i - si) <= 1) || (j === tj && Math.abs(i - ti) <= 1);
-    const h = (i, j) => Math.abs(i - ti) + Math.abs(j - tj);
-    const heap = new Heap();
-    const start = (sj * W + si) * 4 + 0; // heading east
-    dist[start] = 0; stamp[start] = gen; prev[start] = -1;
-    heap.push([h(si, sj), start]);
-    let found = -1, expanded = 0;
-    const limit = opts.maxExpand || 60000;
-    while (heap.size && expanded < limit) {
-      const [f, s] = heap.pop();
-      const d = dist[s], cell = s >> 2, dir = s & 3, i = cell % W, j = (cell / W) | 0;
-      if (f - h(i, j) > d + 1e-9) continue;
-      expanded += 1;
-      if (i === ti && j === tj && dir === 0) { found = s; break; }
-      for (let nd = 0; nd < 4; nd++) {
-        if (nd === ((dir + 2) & 3)) continue; // no U-turn
-        const ni = i + DIRS[nd][0], nj = j + DIRS[nd][1];
-        if (ni < 0 || nj < 0 || ni >= W || nj >= H || !free(ni, nj)) continue;
-        const nc = nj * W + ni, axis = nd & 1;
-        // a lane already used by the same output is free (fan-out runs as one bus, like Visuino); other wires keep apart
-        const sameBus = owner[nc * 2 + axis] === me;
-        let cost = (sameBus ? 0.6 : 1) + (nd !== dir ? BEND : 0) + (sameBus ? 0 : used[nc * 2 + axis] * SHARE) + used[nc * 2 + (1 - axis)] * 0.3 + (near[nc] && !sameBus ? NEAR : 0);
-        if (ni === ti && nj === tj && nd !== 0) cost += BEND; // arrive heading east into the input
-        const ns = nc * 4 + nd, nd2 = d + cost;
-        if (stamp[ns] !== gen || nd2 < dist[ns]) { stamp[ns] = gen; dist[ns] = nd2; prev[ns] = s; heap.push([nd2 + h(ni, nj), ns]); }
+    const search = (weight) => {
+      gen += 1;
+      const h = (i, j) => weight * (Math.abs(i - ti) + Math.abs(j - tj));
+      const heap = new Heap();
+      const start = (sj * W + si) * 4 + 0; // heading east
+      dist[start] = 0; stamp[start] = gen; prev[start] = -1;
+      heap.push([h(si, sj), start]);
+      let found = -1, expanded = 0;
+      const limit = opts.maxExpand || 60000;
+      while (heap.size && expanded < limit) {
+        const [f, s] = heap.pop();
+        const d = dist[s], cell = s >> 2, dir = s & 3, i = cell % W, j = (cell / W) | 0;
+        if (f - h(i, j) > d + 1e-9) continue;
+        expanded += 1;
+        if (i === ti && j === tj && dir === 0) { found = s; break; }
+        for (let nd = 0; nd < 4; nd++) {
+          if (nd === ((dir + 2) & 3)) continue; // no U-turn
+          const ni = i + DIRS[nd][0], nj = j + DIRS[nd][1];
+          if (ni < 0 || nj < 0 || ni >= W || nj >= H || !free(ni, nj)) continue;
+          const nc = nj * W + ni, axis = nd & 1;
+          // a lane already used by the same output is free (fan-out runs as one bus, like Visuino); other wires keep apart
+          const sameBus = owner[nc * 2 + axis] === me;
+          let cost = (sameBus ? 0.6 : 1) + (nd !== dir ? BEND : 0) + (sameBus ? 0 : used[nc * 2 + axis] * SHARE) + used[nc * 2 + (1 - axis)] * 0.3 + (near[nc] && !sameBus ? NEAR : 0);
+          if (ni === ti && nj === tj && nd !== 0) cost += BEND; // arrive heading east into the input
+          const ns = nc * 4 + nd, nd2 = d + cost;
+          if (stamp[ns] !== gen || nd2 < dist[ns]) { stamp[ns] = gen; dist[ns] = nd2; prev[ns] = s; heap.push([nd2 + h(ni, nj), ns]); }
+        }
       }
-    }
+      return found;
+    };
+    const start = (sj * W + si) * 4 + 0; // heading east
+    let found = search(HW);
+    if (found < 0) found = search(HW * 2); // still out of budget: settle for a less tidy route rather than an elbow
     if (found < 0) { out[w.id] = elbowPoints(w.sx, w.sy, w.tx, w.ty, STUB); continue; }
     const cells = [];
     for (let s = found; s >= 0; s = prev[s]) { const cell = s >> 2; cells.push([cell % W, (cell / W) | 0, s & 3]); if (s === start) break; }
@@ -138,8 +146,10 @@ export function routeAll(rects, wires, opts = {}) {
     const pts = [[w.sx, w.sy], [px(si), w.sy]];
     for (const [i, j] of cells) pts.push([px(i), py(j)]);
     pts.push([px(ti), w.ty], [w.tx, w.ty]);
-    // snap the first/last grid points to the exact handle rows
-    pts[2] = [pts[2][0], w.sy]; pts[pts.length - 3] = [pts[pts.length - 3][0], w.ty];
+    // keep the first and last horizontal runs on the exact handle rows (handles are not on the grid): no small step
+    // next to the block, the offset is taken up by the first/last vertical segment
+    for (let k = 2; k < pts.length - 2 && pts[k][1] === py(sj); k++) pts[k] = [pts[k][0], w.sy];
+    for (let k = pts.length - 3; k > 1 && pts[k][1] === py(tj); k--) pts[k] = [pts[k][0], w.ty];
     out[w.id] = simplify(orthogonalize(pts));
   }
   return out;
