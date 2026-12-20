@@ -54,3 +54,46 @@ test("tidy layout puts each block right of its inputs", () => {
   assert.equal(pos.a.x, pos.d.x);
   assert.notEqual(pos.a.y, pos.d.y);
 });
+
+// A large imported program (hundreds of blocks and wires): plain A* with bend and lane costs ran out of search budget,
+// and those wires fell back to straight elbows drawn across blocks and on top of other wires.
+function bigSheet() {
+  const rects = [], wires = [];
+  let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  for (let c = 0; c < 14; c++) for (let r = 0; r < 12; r++) rects.push({ id: `b${c}_${r}`, x: c * 420, y: r * 220 + (c % 2) * 60, w: 200, h: 120 });
+  let n = 0; const taken = new Set(); // one wire per input, as on a real sheet
+  for (let c = 0; c < 13; c++) for (let r = 0; r < 12; r++) for (let k = 0; k < 2; k++) {
+    const a = rects[c * 12 + r];
+    for (let tries = 0; tries < 20; tries++) {
+      const tc = Math.min(13, c + 1 + Math.floor(rnd() * 4)), tr = Math.floor(rnd() * 12), port = Math.floor(rnd() * 3), b = rects[tc * 12 + tr];
+      if (taken.has(`${b.id}:${port}`)) continue;
+      taken.add(`${b.id}:${port}`);
+      wires.push({ id: `w${n++}`, sx: a.x + a.w, sy: a.y + 40 + 40 * k, tx: b.x, ty: b.y + 30 + 30 * port, source: `${a.id}:o${k}`, target: b.id });
+      break;
+    }
+  }
+  return { rects, wires };
+}
+const sameAsElbow = (p, w) => JSON.stringify(p) === JSON.stringify(elbowPoints(w.sx, w.sy, w.tx, w.ty, 16));
+function overlapPx(r, wires) {
+  const H = {}, V = {};
+  wires.forEach((w, wi) => { const p = r[w.id]; for (let i = 1; i < p.length; i++) { const [a, b] = [p[i - 1], p[i]];
+    if (a[1] === b[1] && a[0] !== b[0]) (H[a[1]] ||= []).push([Math.min(a[0], b[0]), Math.max(a[0], b[0]), wi]);
+    else if (a[0] === b[0] && a[1] !== b[1]) (V[a[0]] ||= []).push([Math.min(a[1], b[1]), Math.max(a[1], b[1]), wi]); } });
+  let tot = 0;
+  for (const L of [...Object.values(H), ...Object.values(V)]) for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
+    if (wires[L[i][2]].source === wires[L[j][2]].source) continue;
+    tot += Math.max(0, Math.min(L[i][1], L[j][1]) - Math.max(L[i][0], L[j][0]));
+  }
+  return tot;
+}
+
+test("large sheets: every wire is routed around blocks and wires barely overlap", () => {
+  const { rects, wires } = bigSheet();
+  const r = routeAll(rects, wires);
+  const elbows = wires.filter((w) => sameAsElbow(r[w.id], w)).length;
+  assert.equal(elbows, 0, `${elbows} of ${wires.length} wires fell back to elbows`);
+  for (const w of wires) { const p = r[w.id]; for (const rc of rects) for (let i = 2; i < p.length - 1; i++) assert.ok(!segCrosses(p[i - 1], p[i], rc), `${w.id} crosses ${rc.id}`); }
+  const ov = overlapPx(r, wires);
+  assert.ok(ov < wires.length * 3, `overlap ${ov} px for ${wires.length} wires`);
+});

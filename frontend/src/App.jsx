@@ -615,6 +615,28 @@ function Modal({ title, children, onClose, actions }) {
 }
 
 /* ======================= main editor ======================= */
+/** Block rectangles and handle-to-handle wires in flow coordinates, or null until React Flow has measured every node. */
+function wireGeometry(internals, edges) {
+  const rects = [], hb = {};
+  for (const n of internals) {
+    const w = n.measured && n.measured.width, h = n.measured && n.measured.height;
+    if (!w || !h || !n.internals.handleBounds) return null; // not measured yet
+    const p = n.internals.positionAbsolute;
+    rects.push({ id: n.id, x: p.x, y: p.y, w, h });
+    const pos = {};
+    (n.internals.handleBounds.source || []).forEach((b) => { pos["s:" + b.id] = [p.x + b.x + b.width, p.y + b.y + b.height / 2]; });
+    (n.internals.handleBounds.target || []).forEach((b) => { pos["t:" + b.id] = [p.x + b.x, p.y + b.y + b.height / 2]; });
+    hb[n.id] = pos;
+  }
+  const wires = [];
+  for (const e of edges) {
+    const a = hb[e.source] && hb[e.source]["s:" + e.sourceHandle], b = hb[e.target] && hb[e.target]["t:" + e.targetHandle];
+    if (a && b) wires.push({ id: e.id, sx: a[0], sy: a[1], tx: b[0], ty: b[1], source: e.source, target: e.target });
+  }
+  const key = JSON.stringify([rects.map((r) => [r.id, Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]), wires.map((w) => [w.id, Math.round(w.sx), Math.round(w.sy), Math.round(w.tx), Math.round(w.ty)])]);
+  return { rects, wires, key };
+}
+
 function Editor({ hass, boot, initialSheet }) {
   const { catalog, role, targets, production } = boot;
   const rf = useReactFlow();
@@ -1008,27 +1030,7 @@ function Editor({ hass, boot, initialSheet }) {
   const nodeIds = useMemo(() => nodes.map((n) => n.id), [nodes]);
   const internals = useInternalNodes(nodeIds);
   const dragging = nodes.some((n) => n.dragging);
-  const geometry = useMemo(() => {
-    if (wireStyle === "curved") return null;
-    const rects = [], hb = {};
-    for (const n of internals) {
-      const w = n.measured && n.measured.width, h = n.measured && n.measured.height;
-      if (!w || !h || !n.internals.handleBounds) return null; // not measured yet
-      const p = n.internals.positionAbsolute;
-      rects.push({ id: n.id, x: p.x, y: p.y, w, h });
-      const pos = {};
-      (n.internals.handleBounds.source || []).forEach((b) => { pos["s:" + b.id] = [p.x + b.x + b.width, p.y + b.y + b.height / 2]; });
-      (n.internals.handleBounds.target || []).forEach((b) => { pos["t:" + b.id] = [p.x + b.x, p.y + b.y + b.height / 2]; });
-      hb[n.id] = pos;
-    }
-    const wires = [];
-    for (const e of edges) {
-      const a = hb[e.source] && hb[e.source]["s:" + e.sourceHandle], b = hb[e.target] && hb[e.target]["t:" + e.targetHandle];
-      if (a && b) wires.push({ id: e.id, sx: a[0], sy: a[1], tx: b[0], ty: b[1], source: e.source, target: e.target });
-    }
-    const key = JSON.stringify([rects.map((r) => [r.id, Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]), wires.map((w) => [w.id, Math.round(w.sx), Math.round(w.sy), Math.round(w.tx), Math.round(w.ty)])]);
-    return { rects, wires, key };
-  }, [internals, edges, wireStyle]);
+  const geometry = useMemo(() => (wireStyle === "curved" ? null : wireGeometry(internals, edges)), [internals, edges, wireStyle]);
   const [routes, setRoutes] = useState({});
   const routeKey = useRef("");
   useEffect(() => {
@@ -1130,7 +1132,10 @@ function Editor({ hass, boot, initialSheet }) {
     const sizes = Object.fromEntries(nodes.map((n) => [n.id, { w: (n.measured && n.measured.width) || n.width || 200, h: (n.measured && n.measured.height) || n.height || 80 }]));
     let t3Build = null;
     if (sheet.mode === "t3000" && !(sheet.t3000 && sheet.t3000.imported)) { try { t3Build = await ws({ type: "bas_wiresheet/t3_compile", sheet }); } catch { t3Build = null; } }
-    const html = buildDocument({ sheet, sizes, info, catalog: catalog && catalog.blocks, t3Build, t3Points, user: hass.user && hass.user.name, site: hass.config && hass.config.location_name });
+    // the diagram uses the same orthogonal auto-routing as the editor, whichever wire style is on screen
+    const g = wireGeometry(internals, edges);
+    const layout = g ? { rects: g.rects, routes: routeAll(g.rects, g.wires) || {} } : null;
+    const html = buildDocument({ sheet, sizes, layout, info, catalog: catalog && catalog.blocks, t3Build, t3Points, user: hass.user && hass.user.name, site: hass.config && hass.config.location_name });
     const blob = new Blob([html], { type: "text/html" });
     const url = URL.createObjectURL(blob);
     const win = window.open(url, "_blank");
