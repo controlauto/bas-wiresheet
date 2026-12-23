@@ -111,6 +111,8 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
   with the position of the output's hardware Hand/Off/Auto switch. New T3000 sheets start with both faceplates, and
   sheets generated from a controller program draw physical inputs and outputs on them.
 - Orthogonal **auto-routed wires** (or curved), **Tidy Layout**, and blocks that show the point label.
+- **Constants on the inputs they feed** instead of full blocks, add-block palette (double-click or `/`), Find Block, and
+  compact blocks. `?` lists the shortcuts.
 - **T3000 sheets** compile to Control Basic and load to a controller program; generated code is checked to survive
   T3000's listing round trip. A sheet can also be **generated from an existing controller program**.
 - **Monitoring sheets** use Home Assistant entities: data freshness from `last_reported`, logic and alarms.

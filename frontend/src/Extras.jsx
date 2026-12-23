@@ -221,7 +221,9 @@ export function TrendChart({ ws, entityId, title }) {
 const esc = (s) => String(s === undefined || s === null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 function diagramSvg(sheet, sizes, layout) {
-  const blocks = sheet.blocks || [];
+  // constants shown on their inputs in the editor are drawn the same way here; the Blocks table lists every one
+  const hidden = (layout && layout.hidden) || new Set(), hiddenWires = (layout && layout.hiddenWires) || new Set();
+  const blocks = (sheet.blocks || []).filter((b) => !hidden.has(b.id));
   if (!blocks.length) return "<p>No blocks.</p>";
   const placed = layout && layout.rects ? Object.fromEntries(layout.rects.map((r) => [r.id, r])) : {};
   const box = (b) => placed[b.id] || { x: b.position.x, y: b.position.y, w: (sizes[b.id] && sizes[b.id].w) || 200, h: (sizes[b.id] && sizes[b.id].h) || 80 };
@@ -231,8 +233,8 @@ function diagramSvg(sheet, sizes, layout) {
   Object.values(by).forEach((r) => { xs.push(r.x, r.x + r.w); ys.push(r.y, r.y + r.h); });
   Object.values(routes).forEach((pts) => pts.forEach(([x, y]) => { xs.push(x); ys.push(y); }));
   const minX = Math.min(...xs) - 20, minY = Math.min(...ys) - 20, maxX = Math.max(...xs) + 20, maxY = Math.max(...ys) + 20;
-  const ports = [];
-  const wires = (sheet.wires || []).map((w) => {
+  const ports = ((layout && layout.values) || []).map((v) => `<text x="${v.at[0] + 4}" y="${v.at[1] + 3}" font-size="8" fill="#333">${esc(v.port)} = <tspan font-weight="700">${esc(v.text)}</tspan></text>`);
+  const wires = (sheet.wires || []).filter((w) => !hiddenWires.has(w.id)).map((w) => {
     const pts = routes[w.id];
     if (pts && pts.length > 1) {
       // auto-routed like the editor: orthogonal, around blocks, separate lanes; port names at both ends

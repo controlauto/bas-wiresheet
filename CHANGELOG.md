@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.14.0
+
+An easier wire sheet. Everything here is about how a sheet is shown and edited: the sheet format, the compiler and the
+programs already on controllers do not change, and no sheet has to be saved again.
+
+**Constants.** A constant looked like a function block and took as much room; in imported programs one block in four or
+five is a constant. It is now written on the input it feeds (`B 75`). *Constants* in the toolbar also offers small pills
+or the full block. A constant stays on the canvas when it has no wire, has a validation problem or feeds a controller
+faceplate. Click the value to select it, double-click to change it; `x3` means three inputs share it. Copy, delete and
+move take along the constants that belong only to those blocks.
+
+**Imported programs.** Sheets made from a controller program are packed by program line, so the constants leave no gaps
+and blocks no longer overlap. Nothing is saved until you change the sheet, and a sheet arranged by hand is left as it is.
+*Arrange > Program Layout* applies the same order at any time.
+
+**Reading a sheet**
+1. Compact blocks: port data types, category tags and "(opt)" moved to tooltips (*View > Compact Blocks*).
+2. A block without a name of its own no longer repeats its type as the title.
+3. Unused optional inputs fold behind *+n inputs*.
+4. Zoomed out, blocks show their name in large type; the zoom goes further out, so large programs fit.
+5. Selecting a block highlights its wires and neighbours and dims the other wires.
+6. The map uses the colour of each block family and can be hidden.
+7. *Find Block* (Ctrl+F) by name, point, value or type.
+
+**Building a sheet**
+
+8. Double-click the canvas (or `/`) to add a block by typing its name.
+9. Drop a wire on the empty canvas to add the next block already wired; drop it on a block to use its first free input.
+10. *= value* on an input without a wire sets a fixed value there.
+11. Right-click menu on blocks, wires and the canvas.
+12. Align, space evenly, snap to grid, and arrow keys to move the selection.
+13. The library lists only blocks this kind of sheet can use (search still finds the others, marked).
+14. Library categories collapse.
+15. Recently used blocks at the top of the library.
+
+**Around the canvas**
+
+16. One-row toolbar: occasional commands moved to the *Sheet*, *Revisions*, *Arrange* and *View* menus.
+17. The library and the inspector can be hidden (`[` and `]`).
+18. The validation button goes to the next problem and selects it.
+
+**Fixes**
+
+19. Changing sheet, view or page discarded unsaved changes without asking.
+20. Undo went back one keystroke at a time in text fields; typing in one field is now one step.
+
+- A sheet is fitted to the window after its blocks are measured; tall sheets opened with the top cut off.
+- *Documentation* draws the diagram like the editor. Its Blocks table still lists every constant.
+- Ctrl+S saves the draft; `?` lists the shortcuts. Display settings are kept per browser.
+- The user manual (PDF) describes the new toolbar, mouse and keyboard commands, with new screenshots.
+
 ## 0.13.5
 
 - **Auto-route on large sheets.** On programs with hundreds of blocks (imported T3000 programs) the router ran out of
