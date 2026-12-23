@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, BaseEdge, EdgeLabelRenderer,
-  getBezierPath, NodeChangeset, EdgeChangeset, useReactFlow, useInternalNodes,
+  getBezierPath, NodeChangeset, EdgeChangeset, useReactFlow, useInternalNodes, useViewportStore,
 } from "@xyflow/react";
 import { routeAll, roundedPath, elbowPoints, labelPoint, tidyLayout } from "./router.js";
 import RT from "../../custom_components/bas_wiresheet/runtime/runtime.js";
@@ -14,12 +14,19 @@ import { transferText, typedOk } from "./confirm.js";
 import { Approvals } from "./Approvals.jsx";
 import { Simulator } from "./Simulator.jsx";
 import { pollLoop } from "./poll.js";
+import {
+  loadView, saveView, inlineConstants, withOwnConstants, carryConstants, foldedInputs, compatiblePort, alignNodes, moveNodes,
+  findBlocks, neighbours, sameEdit, hasImportLayout, programLayout, placeNodes, pushRecent, constantText, constantName,
+} from "./view.js";
+import { Menu, ContextMenu, Palette, FindBar, InlineValue, SetValue, ConstantPill, SHORTCUTS } from "./Canvas.jsx";
 import { traceSignal } from "./trace.js";
 import { CompareDialog, DraftConflictDialog, ExposeDialog, FindSheetDialog, ReconcileDialog, isDraftConflict } from "./Ops.jsx";
 import SCENARIOS from "./scenarios.js";
 import Explorer from "./Explorer.jsx";
 import { History, TrendChart, buildDocument, SheetRuntime, TemplateDialog } from "./Extras.jsx";
 
+const unsaved = { current: false }; // changes not in the saved draft: asked about before another sheet or view replaces them
+const leaveOk = () => !unsaved.current || window.confirm("This sheet has changes that are not saved. Discard them?");
 const Ctx = createContext(null);
 const useCtx = () => useContext(Ctx);
 const CONTROLLER_TEXT = {
@@ -91,8 +98,15 @@ function BlockNode({ id, data, selected }) {
   const tr = c.trace;
   const tcls = !tr ? "" : tr.start.id === id && tr.start.kind !== "point" ? "trace-start" : tr.up.has(id) && tr.down.has(id) ? "trace-both"
     : tr.up.has(id) ? "trace-up" : tr.down.has(id) ? "trace-down" : "trace-dim";
+  const near = c.focus && !tr && c.focus.blocks.has(id) && !selected ? "near" : "";
+  if (b.type === "constant" && c.view.constants !== "full") {
+    return <ConstantPill id={id} block={b} selected={selected} issues={issues} cls={`${tcls} ${near}`} wired={c.wiredOut.has(`${id}:value`)} color={c.catalog.port_types[b.params.value_type || "number"]?.color} />;
+  }
+  const wireAt = (p) => c.wiredIn.has(`${id}:${p}`);
+  const folded = !c.view.compact || c.unfolded.has(id) ? [] : foldedInputs(def.inputs, (p) => wireAt(p) || issues.some((i) => i.port === p));
+  const canFold = c.view.compact && c.unfolded.has(id) && foldedInputs(def.inputs, wireAt).length > 0;
   return (
-    <div className={`${tcls} blk cat-${(def.category || "").replace(/\s+/g, "-").toLowerCase()} ${selected ? "sel" : ""} ${err ? "err" : warn ? "warn" : ""} ${disp && disp.value && disp.value.alarm ? "alarm-on" : ""}`}
+    <div className={`${tcls} ${near} blk cat-${(def.category || "").replace(/\s+/g, "-").toLowerCase()} ${selected ? "sel" : ""} ${err ? "err" : warn ? "warn" : ""} ${disp && disp.value && disp.value.alarm ? "alarm-on" : ""}`}
       style={{ "--cat": (CATEGORY_STYLE[def.category] || {}).color || "#8b97a8" }} data-testid={`block-${id}`}>
       <div className="blk-head">
         <span className="blk-icon" aria-hidden="true">{BLOCK_ICON[b.type] || "■"}</span>
@@ -100,7 +114,8 @@ function BlockNode({ id, data, selected }) {
         <span className="blk-cat">{(CATEGORY_STYLE[def.category] || {}).tag || def.category}</span>
         {eq && <span className="badge comm" title={`${b.params.equipment}: ${eq.status} since ${eq.since}`}>Commissioning Pending</span>}
       </div>
-      <div className={`blk-title ${title.none ? "muted" : ""}`} data-testid={`title-${id}`}>{title.text}</div>
+      <div className="blk-far" aria-hidden="true">{title.text}</div>
+      {title.text !== def.label && <div className={`blk-title ${title.none ? "muted" : ""}`} data-testid={`title-${id}`}>{title.text}</div>}
       {b.type === "entity_input" && <div className="blk-sub mono">{(b.params && b.params.entity_id) || "No entity selected"}</div>}
       {b.type === "data_freshness" && <div className="blk-sub">Stale after {b.params && b.params.stale_after_s} s</div>}
       {(b.type === "on_delay" || b.type === "off_delay") && (
@@ -135,25 +150,29 @@ function BlockNode({ id, data, selected }) {
       )}
       <div className="ports">
         <div className="ports-in">
-          {def.inputs.map((p) => {
+          {def.inputs.filter((p) => !folded.includes(p.id)).map((p) => {
             const t = resolvePortType(b, p, c.catalog);
+            const fixed = c.inline.at[`${id}:${p.id}`] && c.nodeById[c.inline.at[`${id}:${p.id}`].id];
             const bad = issues.some((i) => i.port === p.id);
             return (
-              <div key={p.id} className={`port in ${bad ? "bad" : ""}`}>
+              <div key={p.id} className={`port in ${bad ? "bad" : ""}`} title={`${p.label}: ${c.catalog.port_types[t]?.label || t}${p.required ? "" : ", optional"}`}>
                 <Handle type="target" position={Position.Left} id={p.id} style={{ background: c.catalog.port_types[t]?.color }} />
-                <span>{p.label}{p.required ? "" : " (opt)"}</span><em>{c.catalog.port_types[t]?.label}</em>
+                <span>{p.label}{p.required || c.view.compact ? "" : " (opt)"}</span>{!c.view.compact && <em>{c.catalog.port_types[t]?.label}</em>}
+                {fixed && <InlineValue constant={fixed} c={c} />}
+                {!c.readOnly && !wireAt(p.id) && (t === "number" || t === "boolean") && <SetValue id={id} port={p.id} type={t} c={c} />}
               </div>
             );
           })}
+          {(folded.length > 0 || canFold) && <button className="morein nodrag" onClick={(e) => { e.stopPropagation(); c.toggleFold(id); }} data-testid={`more-${id}`} title={folded.length ? "Show the optional inputs that are not used" : "Hide the optional inputs that are not used"}>{folded.length ? `+${folded.length} inputs` : "− inputs"}</button>}
         </div>
         <div className="ports-out">
           {def.outputs.map((p) => {
             const t = resolvePortType(b, p, c.catalog);
             const u = resolvePortUnit(b, p, c.hass);
             return (
-              <div key={p.id} className="port out">
+              <div key={p.id} className="port out" title={`${p.label}: ${c.catalog.port_types[t]?.label || t}`}>
                 {(() => { const pv = out && c.mode !== "Edit" && !c.wiredOut.has(`${id}:${p.id}`) ? fmtPortValue(out.outputs[p.id]) : null; return pv ? <b className={`pv ${pv.cls}`} data-testid={`pv-${id}-${p.id}`}>{pv.text}</b> : null; })()}
-                <em>{c.catalog.port_types[t]?.label}{u ? ` · ${u}` : ""}</em><span>{p.label}</span>
+                <em>{c.view.compact ? u : `${c.catalog.port_types[t]?.label}${u ? ` · ${u}` : ""}`}</em><span>{p.label}</span>
                 <Handle type="source" position={Position.Right} id={p.id} style={{ background: c.catalog.port_types[t]?.color }} />
               </div>
             );
@@ -233,7 +252,7 @@ function BasEdge(props) {
   const color = issues.some((i) => i.severity === "error") ? "var(--bad)" : c.wireColor(id);
   return (
     <>
-      <BaseEdge id={id} path={path} interactionWidth={18} style={traceStyle(c.trace, id, { stroke: color, strokeWidth: selected ? 3.5 : 2, strokeDasharray: issues.length ? "6 4" : undefined })} />
+      <BaseEdge id={id} path={path} interactionWidth={18} style={traceStyle(c.trace, id, { stroke: color, strokeWidth: selected || (c.focus && c.focus.wires.has(id)) ? 3.5 : 2, strokeDasharray: issues.length ? "6 4" : undefined, ...(c.focus && !c.trace && !issues.length && !c.focus.wires.has(id) ? { opacity: 0.3 } : {}) })} />
       {(v || issues.length > 0) && (
         <EdgeLabelRenderer>
           <div className={`edge-label ${issues.length ? "bad" : v && v.q !== "good" ? "dq" : ""}`} style={{ transform: `translate(-50%,-50%) translate(${lx}px,${ly}px)` }}>
@@ -252,6 +271,7 @@ function PanelNode({ id, data, selected }) {
 
 const nodeTypes = { bas: BlockNode, panel: PanelNode };
 const edgeTypes = { bas: BasEdge };
+const GRID = [10, 10];
 
 /* ======================= inspector ======================= */
 function ParamField({ def, value, onChange, readOnly, hass, error, options }) {
@@ -358,6 +378,12 @@ function BlockInspector({ node, onParam, onLabel, onDelete }) {
       {def.macro && c.t3Instance && def.params.some((p) => p.ha) && <div className="row">
         <button className="btn sm" disabled={ro} onClick={() => c.openExpose(node.id)} data-testid="expose-open">Expose to Home Assistant…</button>
         {b.expose && Object.keys(b.expose).length > 0 && <span className="chip ok small">{Object.keys(b.expose).length} exposed</span>}</div>}
+      {def.inputs.some((p) => c.inline.at[`${node.id}:${p.id}`]) && <div className="box" data-testid="fixed-values">
+        <div className="box-h">Fixed Values</div>
+        {def.inputs.filter((p) => c.inline.at[`${node.id}:${p.id}`]).map((p) => { const k = c.nodeById[c.inline.at[`${node.id}:${p.id}`].id]; return k && (
+          <div key={p.id} className="kv"><span>{p.label}{constantName(k.data.block) ? ` · ${constantName(k.data.block)}` : ""}</span><b><a href="#" onClick={(e) => { e.preventDefault(); c.selectNode(k.id); }} data-testid={`fixed-${p.id}`}>{constantText(k.data.block)}</a></b></div>); })}
+      </div>}
+      {b.type === "constant" && (c.constUses[node.id] || 0) > 1 && <div className="warn-txt small" data-testid="const-shared">Used by {c.constUses[node.id]} inputs: a change applies to all of them.</div>}
       {def.params.filter((p) => !(p.id.startsWith("ha_") && c.t3Instance)).map((p) => ( // publishing to HA: monitoring sheets only
         <ParamField key={p.id} def={p} value={b.params[p.id]} readOnly={ro} hass={c.hass} error={errFor(p.id)} onChange={(v) => onParam(p.id, v)}
           options={p.id === "point" && (b.type === "t3_read" || b.type === "t3_write") ? pointOptions(c.t3Points, b.type) : undefined} />
@@ -615,6 +641,9 @@ function Modal({ title, children, onClose, actions }) {
 }
 
 /* ======================= main editor ======================= */
+const positionsOf = (ns) => ns.map((n) => `${n.id}:${n.position.x},${n.position.y}`).join("|");
+const readList = (k) => { try { const v = JSON.parse(localStorage.getItem(`bas_wiresheet.${k}`)); return Array.isArray(v) ? v.filter((x) => typeof x === "string") : []; } catch { return []; } };
+const writeList = (k, v) => { try { localStorage.setItem(`bas_wiresheet.${k}`, JSON.stringify(v)); } catch { /* ignore */ } return v; };
 /** Block rectangles and handle-to-handle wires in flow coordinates, or null until React Flow has measured every node. */
 function wireGeometry(internals, edges) {
   const rects = [], hb = {};
@@ -634,7 +663,7 @@ function wireGeometry(internals, edges) {
     if (a && b) wires.push({ id: e.id, sx: a[0], sy: a[1], tx: b[0], ty: b[1], source: e.source, target: e.target });
   }
   const key = JSON.stringify([rects.map((r) => [r.id, Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]), wires.map((w) => [w.id, Math.round(w.sx), Math.round(w.sy), Math.round(w.tx), Math.round(w.ty)])]);
-  return { rects, wires, key };
+  return { rects, wires, key, ports: hb };
 }
 
 function Editor({ hass, boot, initialSheet }) {
@@ -658,6 +687,34 @@ function Editor({ hass, boot, initialSheet }) {
   const [dirty, setDirty] = useState(false);
   const [traceStart, setTraceStart] = useState(null); // Trace Signal: read only, never part of the sheet
   const hist = useRef({ past: [], future: [] });
+  // ---- display settings: kept in this browser, never part of the sheet ----
+  const [view, setViewState] = useState(() => { try { return loadView(window.localStorage); } catch { return loadView(null); } });
+  const setView = (k, v) => setViewState((o) => { const n = { ...o, [k]: v }; try { saveView(window.localStorage, n); } catch { /* storage blocked */ } return n; });
+  const [closedCats, setClosedCats] = useState(() => readList("closed_categories"));
+  const [recent, setRecent] = useState(() => readList("recent_blocks"));
+  const [unfolded, setUnfolded] = useState(() => new Set());
+  const [menu, setMenu] = useState(null); // right-click menu
+  const [palette, setPalette] = useState(null); // add-block palette
+  const [finding, setFinding] = useState(false);
+  const pointer = useRef(null); // last pointer position over the canvas
+  const constClick = useRef(0); // a value on an input was clicked (read by onNodeClick)
+  const fileInput = useRef(null);
+  const packed = useRef(null); // positions given by the last automatic program layout (null: the blocks are where the sheet has them)
+  // Every sheet opened gets a number. Pending layouts name the one they are for: an effect of the previous sheet that
+  // runs late (slow browser) must never place its blocks in the sheet that is open now.
+  const loads = useRef(0);
+  const [opened, setOpened] = useState(0);
+  const fitPending = useRef(0); // fit that sheet once its blocks have been measured
+  const issueAt = useRef(-1);
+  const packPending = useRef(0); // lay out that generated sheet once its blocks have been measured
+  const far = useViewportStore((st) => st.transform[2] < 0.42);
+  useEffect(() => { unsaved.current = dirty; return () => { unsaved.current = false; }; }, [dirty]);
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const h = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [dirty]);
   const sheetLocked = !!(info && info.can_edit === false);
   const readOnly = role !== "editor" || mode !== MODE.EDIT || sheetLocked;
   const wrapper = useRef(null);
@@ -671,13 +728,15 @@ function Editor({ hass, boot, initialSheet }) {
   const refreshList = useCallback(async () => { const r = await ws({ type: "bas_wiresheet/list" }); setSheets(r.sheets); return r.sheets; }, [ws]);
 
   const loadSheet = useCallback(async (id, sheetObj) => {
+    const n = ++loads.current;
     const d = await ws({ type: "bas_wiresheet/get", sheet_id: id });
+    if (n !== loads.current) return; // another sheet was opened meanwhile
     const s = sheetObj || d.draft;
     const { blocks, wires, ...m } = s;
     const f = sheetToFlow(s);
-    setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setDirty(false); setTraceStart(null);
+    setOpened(n); setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setDirty(false); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); issueAt.current = -1; packed.current = null; packPending.current = hasImportLayout(f.nodes) ? n : 0; fitPending.current = 0;
     hist.current = { past: [], future: [] };
-    setTimeout(() => { if (s.t3000 && s.t3000.imported) rf.setViewport({ x: 10, y: 10, zoom: 0.8 }); else if (f.nodes.length) rf.fitView({ padding: 0.15, maxZoom: 1 }); else rf.setViewport({ x: 0, y: 0, zoom: 1 }); }, 80);
+    setTimeout(() => { if (n !== loads.current || packPending.current) return; if (s.t3000 && s.t3000.imported) rf.setViewport({ x: 10, y: 10, zoom: 0.8 }); else if (f.nodes.length) fitPending.current = n; else rf.setViewport({ x: 0, y: 0, zoom: 1 }); }, 80);
   }, [ws, rf]);
 
   useEffect(() => { refreshList().then((l) => { if (l.length) loadSheet(initialSheet && l.some((x) => x.id === initialSheet) ? initialSheet : l[0].id); }); }, []); // eslint-disable-line
@@ -823,16 +882,17 @@ function Editor({ hass, boot, initialSheet }) {
 
   // ---- history ----
   const snapshotState = () => ({ nodes, edges, meta });
-  const pushHist = () => { hist.current.past.push(snapshotState()); if (hist.current.past.length > 100) hist.current.past.shift(); hist.current.future = []; setDirty(true); };
-  const undo = () => { const h = hist.current; if (!h.past.length) return; h.future.push(snapshotState()); const p = h.past.pop(); setNodes(p.nodes); setEdges(p.edges); setMeta(p.meta); setDirty(true); };
-  const redo = () => { const h = hist.current; if (!h.future.length) return; h.past.push(snapshotState()); const p = h.future.pop(); setNodes(p.nodes); setEdges(p.edges); setMeta(p.meta); setDirty(true); };
+  // key: edits with the same key in quick succession (typing in one field) are one undo step
+  const pushHist = (key) => { const t = Date.now(), same = sameEdit(hist.current.last, key, t); hist.current.last = key ? { key, at: t } : null; if (same) { setDirty(true); return; } hist.current.past.push(snapshotState()); if (hist.current.past.length > 100) hist.current.past.shift(); hist.current.future = []; setDirty(true); };
+  const undo = () => { const h = hist.current; h.last = null; if (!h.past.length) return; h.future.push(snapshotState()); const p = h.past.pop(); setNodes(p.nodes); setEdges(p.edges); setMeta(p.meta); setDirty(true); };
+  const redo = () => { const h = hist.current; h.last = null; if (!h.future.length) return; h.past.push(snapshotState()); const p = h.future.pop(); setNodes(p.nodes); setEdges(p.edges); setMeta(p.meta); setDirty(true); };
 
   const clipboard = useRef(null);
   const selectedNodes = nodes.filter((n) => n.selected);
   const copySelected = () => {
     if (!selectedNodes.length) return false;
-    const ids = new Set(selectedNodes.map((n) => n.id));
-    clipboard.current = { nodes: JSON.parse(JSON.stringify(selectedNodes)), edges: JSON.parse(JSON.stringify(edges.filter((e) => ids.has(e.source) && ids.has(e.target)))) };
+    const ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
+    clipboard.current = { nodes: JSON.parse(JSON.stringify(nodes.filter((n) => ids.has(n.id)))), edges: JSON.parse(JSON.stringify(edges.filter((e) => ids.has(e.source) && ids.has(e.target)))) };
     notify(`${selectedNodes.length} block(s) copied`);
     return true;
   };
@@ -851,7 +911,7 @@ function Editor({ hass, boot, initialSheet }) {
     if (readOnly) return;
     const multi = selectedNodes.length > 1 || edges.filter((e) => e.selected).length > 1 || (selectedNodes.length === 1 && !selection);
     if (multi) {
-      const ids = new Set(selectedNodes.map((n) => n.id));
+      const ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
       pushHist();
       setNodes((n) => n.filter((x) => !ids.has(x.id)));
       setEdges((e) => e.filter((x) => !x.selected && !ids.has(x.source) && !ids.has(x.target)));
@@ -860,7 +920,7 @@ function Editor({ hass, boot, initialSheet }) {
     }
     if (!selection) return;
     pushHist();
-    if (selection.kind === "node") { setNodes((n) => n.filter((x) => x.id !== selection.id)); setEdges((e) => e.filter((x) => x.source !== selection.id && x.target !== selection.id)); }
+    if (selection.kind === "node") { const ids = withOwnConstants(new Set([selection.id]), edges, inline.hidden); setNodes((n) => n.filter((x) => !ids.has(x.id))); setEdges((e) => e.filter((x) => !ids.has(x.source) && !ids.has(x.target))); }
     else setEdges((e) => e.filter((x) => x.id !== selection.id));
     setSelection(null);
   };
@@ -871,7 +931,21 @@ function Editor({ hass, boot, initialSheet }) {
       const path = e.composedPath ? e.composedPath() : [e.target];
       if (path.some((el) => el && el.tagName && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
       if (!wrapper.current || !path.includes(wrapper.current.getRootNode().host || wrapper.current)) { /* event from elsewhere in HA */ }
-      const k = e.key.toLowerCase();
+      if (dialog || palette) return;
+      const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+      const take = () => { e.preventDefault(); e.stopImmediatePropagation(); }; // Home Assistant has single-key shortcuts of its own
+      const step = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] }[k];
+      if (step && !mod && !e.altKey && selectedNodes.length && !readOnly) { take(); const d = e.shiftKey ? 1 : 10; arrange((ns) => moveNodes(ns, new Set(selectedNodes.map((n) => n.id)), step[0] * d, step[1] * d), "nudge"); return; }
+      if (mod && k === "f") { take(); setFinding(true); return; }
+      if (mod && k === "s") { take(); if (sheet && mode === MODE.EDIT && !sheetLocked && role === "editor") saveDraft().catch((x) => notify(x.message, "bad")); return; }
+      if (!mod && !e.altKey) {
+        if (k === "escape") { if (menu) setMenu(null); else if (finding) setFinding(false); else if (traceStart) setTraceStart(null); else clearSelection(); return; }
+        if (k === "/" && !readOnly) { take(); openPalette(); return; }
+        if (k === "?") { take(); setDialog({ kind: "shortcuts" }); return; }
+        if (k === "[") { take(); setView("library", !view.library); return; }
+        if (k === "]") { take(); setView("inspector", !view.inspector); return; }
+        if (k === "f") { take(); rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }); return; }
+      }
       if ((e.ctrlKey || e.metaKey) && k === "z" && !e.shiftKey) { e.preventDefault(); if (!readOnly) undo(); }
       else if ((e.ctrlKey || e.metaKey) && (k === "y" || (k === "z" && e.shiftKey))) { e.preventDefault(); if (!readOnly) redo(); }
       else if ((e.ctrlKey || e.metaKey) && k === "c") { if (copySelected()) e.preventDefault(); }
@@ -898,6 +972,8 @@ function Editor({ hass, boot, initialSheet }) {
     const onUp = (e) => {
       const d = down; down = null;
       if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) return;
+      const val = e.composedPath().find((x) => x.getAttribute && x.getAttribute("data-const"));
+      if (val) { constClick.current = Date.now(); selectNode(val.getAttribute("data-const")); return; }
       const add = e.shiftKey || e.ctrlKey || e.metaKey;
       setNodes((ns) => ns.map((n) => (n.id === d.id ? { ...n, selected: true } : add ? n : { ...n, selected: false })));
       if (!add) setEdges((es) => es.map((x) => ({ ...x, selected: false })));
@@ -907,6 +983,9 @@ function Editor({ hass, boot, initialSheet }) {
     el.addEventListener("pointerup", onUp, true);
     return () => { el.removeEventListener("pointerdown", onDown, true); el.removeEventListener("pointerup", onUp, true); };
   }, []);
+
+  const selectNode = (id) => { setNodes((ns) => ns.map((n) => (n.selected === (n.id === id) ? n : { ...n, selected: n.id === id }))); setEdges((es) => es.map((x) => (x.selected ? { ...x, selected: false } : x))); setSelection({ kind: "node", id }); };
+  const clearSelection = () => { setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setEdges((es) => es.map((x) => (x.selected ? { ...x, selected: false } : x))); setSelection(null); };
 
   // ---- flow handlers ----
   const dragStart = useRef(null);
@@ -920,6 +999,35 @@ function Editor({ hass, boot, initialSheet }) {
     const arr = cs.toArray ? cs.toArray() : cs;
     const set = new EdgeChangeset(arr.filter((c) => c.type === "select"));
     setEdges((e) => set.applyTo(e));
+  };
+  const typeAt = (n, port) => { const b = n.data.block; return PANEL_TYPES[b.type] ? ((b.params.pins || {})[port] || "number") : resolvePortType(b, [...catalog.blocks[b.type].inputs, ...catalog.blocks[b.type].outputs].find((p) => p.id === port) || {}, catalog); };
+  /** Port of a block type for a wire of type t; a port whose type is a setting of the block takes the wire's type. */
+  const portFor = (block, dir, t, isFree) => {
+    const d = catalog.blocks[block.type], ports = dir === "target" ? d.inputs : d.outputs;
+    if (t === "number" || t === "boolean") {
+      const p = ports.find((x) => x.type && x.type.param && isFree(x) && ((d.params.find((q) => q.id === x.type.param) || {}).options || []).includes(t));
+      if (p && !edges.some((e) => e.source === block.id || e.target === block.id)) return { port: p.id, params: { [p.type.param]: t, ...(block.type === "constant" ? { value: t === "boolean" ? false : 0 } : {}) } };
+    }
+    const p = compatiblePort(ports, t, (x) => resolvePortType(block, x, catalog), dir, isFree);
+    return p && { port: p.id, params: {} };
+  };
+  // a wire dropped on a block uses its first free input that fits; dropped on the empty canvas it asks for the next block
+  const onConnectEnd = (ev, st) => {
+    if (readOnly || !st || !st.fromNode || !st.fromHandle || st.toHandle) return;
+    const src = nodeById[st.fromNode.id]; if (!src) return;
+    const pt = ev.changedTouches ? ev.changedTouches[0] : ev;
+    const root = wrapper.current.getRootNode(), hit = (root.elementFromPoint ? root : document).elementFromPoint(pt.clientX, pt.clientY);
+    if (!hit) return;
+    const dir = st.fromHandle.type === "source" ? "target" : "source", t = typeAt(src, st.fromHandle.id);
+    const over = hit.closest(".react-flow__node"), from = { node: src.id, port: st.fromHandle.id, dir, type: t };
+    if (over) {
+      const dst = nodeById[over.getAttribute("data-id")];
+      if (!dst || dst.id === src.id || dst.type === "panel") return;
+      const f = portFor(dst.data.block, dir, t, (p) => dir === "source" || !wiredIn.has(`${dst.id}:${p.id}`));
+      if (!f) { notify(`No free ${dir === "target" ? "input" : "output"} of this type on ${dst.data.block.label || dst.id}`, "warn"); return; }
+      onConnect(dir === "target" ? { source: src.id, sourceHandle: from.port, target: dst.id, targetHandle: f.port } : { source: dst.id, sourceHandle: f.port, target: src.id, targetHandle: from.port });
+      if (Object.keys(f.params).length) setNodes((ns) => ns.map((n) => (n.id === dst.id ? { ...n, data: { block: { ...n.data.block, params: { ...n.data.block.params, ...f.params } } } } : n)));
+    } else if (hit.closest(".react-flow__pane")) openPalette({ x: pt.clientX, y: pt.clientY }, from);
   };
   const onConnect = (c) => {
     if (readOnly) return;
@@ -946,15 +1054,35 @@ function Editor({ hass, boot, initialSheet }) {
     if (!type || readOnly) return;
     addBlock(type, rf.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
   };
-  const addBlock = (type, pos) => {
+  const addBlock = (type, pos, from) => {
     pushHist();
     const taken = new Set(nodes.map((n) => n.id));
     const id = newId(type.replace(/_/g, ""), taken);
     const block = { id, type, label: catalog.blocks[type].label, params: defaultParams(catalog, type), position: pos };
-    setNodes((n) => [...n, { id, type: nodeTypeOf(type), position: pos, data: { block }, selected: true }]);
+    const f = from && nodeTypeOf(type) !== "panel" ? portFor(block, from.dir, from.type, () => true) : null;
+    if (f) Object.assign(block.params, f.params);
+    setNodes((n) => [...n.map((x) => (x.selected ? { ...x, selected: false } : x)), { id, type: nodeTypeOf(type), position: pos, data: { block }, selected: true }]);
+    if (f) {
+      const w = { id: newId("w", new Set(edges.map((e) => e.id))), type: "bas", ...(from.dir === "target" ? { source: from.node, sourceHandle: from.port, target: id, targetHandle: f.port } : { source: id, sourceHandle: f.port, target: from.node, targetHandle: from.port }) };
+      setEdges((e) => [...e.filter((x) => !(x.target === w.target && x.targetHandle === w.targetHandle)), w]);
+    }
     setSelection({ kind: "node", id });
+    setRecent((l) => writeList("recent_blocks", pushRecent(l, type)));
   };
-  const updateBlock = (id, fn) => { pushHist(); setNodes((n) => n.map((x) => (x.id === id ? { ...x, data: { block: fn({ ...x.data.block, params: { ...x.data.block.params } }) } } : x))); };
+  const addConstantFor = (nid, port, t, value) => { // "= value" on an input
+    if (readOnly) return;
+    const dst = nodeById[nid]; if (!dst) return;
+    pushHist();
+    const id = newId("constant", new Set(nodes.map((n) => n.id)));
+    const row = Math.max(0, catalog.blocks[dst.data.block.type].inputs.findIndex((p) => p.id === port));
+    const position = { x: dst.position.x - 130, y: dst.position.y + 40 + row * 30 };
+    setNodes((n) => [...n, { id, type: "bas", position, data: { block: { id, type: "constant", label: "Constant", params: { ...defaultParams(catalog, "constant"), value_type: t, value }, position } } }]);
+    setEdges((e) => [...e.filter((x) => !(x.target === nid && x.targetHandle === port)), { id: newId("w", new Set(e.map((x) => x.id))), source: id, sourceHandle: "value", target: nid, targetHandle: port, type: "bas" }]);
+  };
+  const openPalette = (at, from) => { if (readOnly) return; const box = wrapper.current.querySelector(".canvas").getBoundingClientRect(); setMenu(null); setPalette({ at: at || pointer.current || { x: box.left + box.width / 2, y: box.top + box.height / 3 }, from }); };
+  /** Move blocks as one undoable change; hidden constants go with the blocks that use them. */
+  const arrange = (fn, key) => { pushHist(key); setNodes((ns) => carryConstants(ns, fn(ns), edges, inline.hidden)); };
+  const updateBlock = (id, fn, key) => { pushHist(key); setNodes((n) => n.map((x) => (x.id === id ? { ...x, data: { block: fn({ ...x.data.block, params: { ...x.data.block.params } }) } } : x))); };
 
   // ---- persistence ----
   // every save names the draft version it was edited from: a draft changed meanwhile (other tab or operator) is not
@@ -972,17 +1100,18 @@ function Editor({ hass, boot, initialSheet }) {
     notify(r.valid ? "Draft saved" : `Draft saved with ${r.issues.filter((i) => i.severity === "error").length} validation error(s)`, r.valid ? "ok" : "warn");
   };
   // select a block or wire of the open sheet and bring it into view (Compare Revisions, Trace Signal)
+  const shownAs = (id) => (inline.hidden.has(id) ? edges.filter((e) => e.source === id).map((e) => ({ id: e.target })) : [{ id }]);
   const locateOnCanvas = (kind, id) => {
     if (kind === "block") {
       if (!nodes.some((n) => n.id === id)) return false;
-      setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id }))); setSelection({ kind: "node", id });
-      rf.fitView({ nodes: [{ id }], padding: 0.6, maxZoom: 1.2, duration: 300 });
+      selectNode(id);
+      rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 });
       return true;
     }
     const e = edges.find((x) => x.id === id);
     if (!e) return false;
     setSelection({ kind: "edge", id });
-    rf.fitView({ nodes: [{ id: e.source }, { id: e.target }], padding: 0.4, maxZoom: 1.2, duration: 300 });
+    rf.fitView({ nodes: [...shownAs(e.source), { id: e.target }], padding: 0.4, maxZoom: 1.2, duration: 300 });
     return true;
   };
   const saveAsCopy = async (id, name) => {
@@ -1024,13 +1153,36 @@ function Editor({ hass, boot, initialSheet }) {
   const issuesByBlock = useMemo(() => { const m = {}; issues.forEach((i) => { if (i.block && !i.wire) (m[i.block] = m[i.block] || []).push(i); if (i.block && i.port && i.wire) (m[i.block] = m[i.block] || []).push(i); }); return m; }, [issues]);
   const issuesByWire = useMemo(() => { const m = {}; issues.forEach((i) => { if (i.wire) (m[i.wire] = m[i.wire] || []).push(i); }); return m; }, [issues]);
   const nodeById = useMemo(() => Object.fromEntries(nodes.map((n) => [n.id, n])), [nodes]);
+  // ---- what the canvas shows: constants are drawn on the inputs they feed unless chosen otherwise ----
+  const inline = useMemo(() => inlineConstants(nodes, edges, view.constants, (kind, id) => !!((kind === "wire" ? issuesByWire : issuesByBlock)[id] || []).length), [nodes, edges, view.constants, issuesByBlock, issuesByWire]);
+  const shownNodes = useMemo(() => (inline.hidden.size ? nodes.filter((n) => !inline.hidden.has(n.id)) : nodes), [nodes, inline]);
+  const shownEdges = useMemo(() => (inline.wires.size ? edges.filter((e) => !inline.wires.has(e.id)) : edges), [edges, inline]);
+  const constUses = useMemo(() => { const m = {}; edges.forEach((e) => { m[e.source] = (m[e.source] || 0) + 1; }); return m; }, [edges]);
+  const wiredIn = useMemo(() => new Set(edges.map((e) => `${e.target}:${e.targetHandle}`)), [edges]);
   // ---- wire auto-routing (orthogonal, around blocks, separated lanes) ----
   const [wireStyle, setWireStyle] = useState(() => { try { return localStorage.getItem("bas_wiresheet.wire_style") || "routed"; } catch { return "routed"; } });
   useEffect(() => { try { localStorage.setItem("bas_wiresheet.wire_style", wireStyle); } catch { /* ignore */ } }, [wireStyle]);
-  const nodeIds = useMemo(() => nodes.map((n) => n.id), [nodes]);
+  const nodeIds = useMemo(() => shownNodes.map((n) => n.id), [shownNodes]);
   const internals = useInternalNodes(nodeIds);
+  useEffect(() => {
+    const fit = fitPending.current === opened, pack = packPending.current === opened;
+    if (!opened || !(fit || pack) || !internals.length || internals.length !== shownNodes.length) return;
+    // measured, and measured as blocks of this sheet: two sheets can use the same block ids
+    if (!internals.every((n, i) => n.measured && n.measured.width && n.data.block === shownNodes[i].data.block)) return;
+    if (pack) {
+      // a generated sheet nobody has arranged: close the gaps of its raster. Positions only, and not an unsaved change
+      const first = !packed.current;
+      packPending.current = 0; fitPending.current = 0;
+      const next = placeNodes(nodes, edges, inline.hidden, programLayout(internals, shownEdges));
+      packed.current = positionsOf(next); setNodes(next);
+      if (first) rf.setViewport({ x: 10, y: 10, zoom: 0.8 });
+      return;
+    }
+    fitPending.current = 0;
+    rf.fitView({ padding: 0.1, maxZoom: 1 });
+  });
   const dragging = nodes.some((n) => n.dragging);
-  const geometry = useMemo(() => (wireStyle === "curved" ? null : wireGeometry(internals, edges)), [internals, edges, wireStyle]);
+  const geometry = useMemo(() => (wireStyle === "curved" ? null : wireGeometry(internals, shownEdges)), [internals, shownEdges, wireStyle]);
   const [routes, setRoutes] = useState({});
   const routeKey = useRef("");
   useEffect(() => {
@@ -1042,13 +1194,15 @@ function Editor({ hass, boot, initialSheet }) {
     }, 30);
     return () => clearTimeout(t);
   }, [geometry, dragging]);
+  // Constants drawn another way take another room: lay the sheet out again, unless blocks were moved since the last time
+  const constantsAs = (v) => { if (packed.current && packed.current === positionsOf(nodes)) packPending.current = opened; setView("constants", v); };
+  const hasLines = nodes.some((n) => Array.isArray(n.data.block.seq));
+  const programOrder = () => { if (readOnly || !hasLines) return; const pos = programLayout(shownNodes, shownEdges); arrange(() => placeNodes(nodes, edges, inline.hidden, pos)); setTimeout(() => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }), 350); };
   const tidy = () => {
     if (readOnly || !nodes.length) return;
-    const pos = tidyLayout(nodes, edges);
-    const minY = Math.min(...nodes.map((n) => n.position.y)), minX = Math.min(...nodes.map((n) => n.position.x));
-    hist.current.past.push(snapshotState()); hist.current.future = [];
-    setNodes((ns) => ns.map((n) => (pos[n.id] ? { ...n, position: { x: Math.round(minX + pos[n.id].x), y: Math.round(minY + pos[n.id].y) } } : n)));
-    setDirty(true);
+    const pos = tidyLayout(shownNodes, shownEdges);
+    const minY = Math.min(...shownNodes.map((n) => n.position.y)), minX = Math.min(...shownNodes.map((n) => n.position.x));
+    arrange((ns) => ns.map((n) => (pos[n.id] ? { ...n, position: { x: Math.round(minX + pos[n.id].x), y: Math.round(minY + pos[n.id].y) } } : n)));
     setTimeout(() => rf.fitView({ padding: 0.15, maxZoom: 1, duration: 300 }), 350);
   };
   const equipment = useMemo(() => Object.fromEntries(((meta && meta.equipment) || []).map((e) => [e.tag, e])), [meta]);
@@ -1114,7 +1268,11 @@ function Editor({ hass, boot, initialSheet }) {
     const live = (ctlRows || []).find((r) => `${r.category}${r.index}` === pt);
     return live ? own2(live.label) : null;
   }, [t3Points, t3Table, ctlRows]);
-  const ctx = { pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
+  const selectedId = selection && selection.kind === "node" ? selection.id : null;
+  const focus = useMemo(() => (view.highlight && selectedId ? neighbours(selectedId, edges) : null), [view.highlight, selectedId, edges]);
+  const setConstant = (id, v) => updateBlock(id, (b) => { b.params.value = v; return b; });
+  const toggleFold = (id) => setUnfolded((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n; });
+  const ctx = { view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
 
   const selNode = selection && selection.kind === "node" && nodeById[selection.id];
   const trendEntity = (() => {
@@ -1133,8 +1291,9 @@ function Editor({ hass, boot, initialSheet }) {
     let t3Build = null;
     if (sheet.mode === "t3000" && !(sheet.t3000 && sheet.t3000.imported)) { try { t3Build = await ws({ type: "bas_wiresheet/t3_compile", sheet }); } catch { t3Build = null; } }
     // the diagram uses the same orthogonal auto-routing as the editor, whichever wire style is on screen
-    const g = wireGeometry(internals, edges);
-    const layout = g ? { rects: g.rects, routes: routeAll(g.rects, g.wires) || {} } : null;
+    const g = wireGeometry(internals, shownEdges);
+    const values = g ? edges.filter((e) => inline.wires.has(e.id)).map((e) => ({ at: g.ports[e.target] && g.ports[e.target]["t:" + e.targetHandle], port: e.targetHandle, text: constantText(nodeById[e.source].data.block) })).filter((v) => v.at) : [];
+    const layout = g ? { rects: g.rects, routes: routeAll(g.rects, g.wires) || {}, hidden: inline.hidden, hiddenWires: inline.wires, values } : null;
     const html = buildDocument({ sheet, sizes, layout, info, catalog: catalog && catalog.blocks, t3Build, t3Points, user: hass.user && hass.user.name, site: hass.config && hass.config.location_name });
     const blob = new Blob([html], { type: "text/html" });
     const url = URL.createObjectURL(blob);
@@ -1152,9 +1311,49 @@ function Editor({ hass, boot, initialSheet }) {
   const latestRev = info && info.revisions.length ? info.revisions[info.revisions.length - 1].rev : null;
   const lastDeploy = info && [...info.deployments].reverse().find((d) => d.target === "test");
 
+  const paletteEntries = () => Object.entries(catalog.blocks).filter(([t]) => !libOnly(t, meta && meta.mode)).filter(([t]) => {
+    if (!palette || !palette.from) return true;
+    return nodeTypeOf(t) !== "panel" && !!portFor({ id: "", type: t, params: defaultParams(catalog, t) }, palette.from.dir, palette.from.type, () => true);
+  }).sort(([a], [b]) => (recent.includes(b) ? recent.length - recent.indexOf(b) : 0) - (recent.includes(a) ? recent.length - recent.indexOf(a) : 0))
+    .map(([type, d]) => ({ type, label: d.label, description: d.description, category: d.category, icon: BLOCK_ICON[type] || "■", color: (CATEGORY_STYLE[d.category] || {}).color }));
+  const describe = (b) => { const d = catalog.blocks[b.type]; return d ? `${d.label} ${blockTitle(b, d, ctx, b.id).text}` : b.type; };
+  const search = (q) => findBlocks(nodes, q, describe).map((n) => { const b = n.data.block, d = catalog.blocks[b.type], t = d ? blockTitle(b, d, ctx, b.id).text : b.type;
+    return { id: n.id, title: b.type === "constant" ? constantText(b) : t, detail: [d && d.label !== t ? d.label : "", b.params && (b.params.point || b.params.entity_id)].filter(Boolean).join(" · ") }; });
+  const nextIssue = () => { const l = errors.length ? errors : issues; if (!l.length) { clearSelection(); return; } issueAt.current = (issueAt.current + 1) % l.length; pickIssue(l[issueAt.current]); if (!l[issueAt.current].block && !l[issueAt.current].wire) clearSelection(); };
+  const openMenu = (ev, kind, id) => {
+    ev.preventDefault();
+    const at = { x: ev.clientX, y: ev.clientY };
+    const edit = !readOnly;
+    let items;
+    if (kind === "node") {
+      const val = ev.target.closest && ev.target.closest("[data-const]");
+      const nid = val ? val.getAttribute("data-const") : id, b = nodeById[nid].data.block, many = selectedNodes.length > 1 && selectedNodes.some((n) => n.id === nid);
+      if (!many) selectNode(nid);
+      items = [{ head: many ? `${selectedNodes.length} blocks` : blockTitle(b, catalog.blocks[b.type] || { label: b.type }, ctx, nid).text },
+        !many && { label: "Trace Signal", onClick: () => setTraceStart({ kind: "block", id: nid }), testid: "ctx-trace" },
+        !many && edit && { label: "Rename…", onClick: () => { setView("inspector", true); setTimeout(() => { const f = wrapper.current && wrapper.current.querySelector('[data-testid="insp-block-name"]'); if (f) { f.focus(); f.select(); } }, 60); } },
+        ...(edit ? ["-", { label: "Duplicate", keys: "Ctrl+D", onClick: () => runSelected.current.duplicate(), testid: "ctx-duplicate" }, { label: "Copy", keys: "Ctrl+C", onClick: () => runSelected.current.copy() },
+          ...(many ? alignItems() : []), "-", { label: "Delete", keys: "Del", danger: true, onClick: () => runSelected.current.remove(), testid: "ctx-delete" }] : [])];
+    } else if (kind === "edge") {
+      setSelection({ kind: "edge", id }); setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setEdges((es) => es.map((x) => ({ ...x, selected: x.id === id })));
+      const e = edges.find((x) => x.id === id);
+      items = [{ head: "Wire" }, { label: "Go to Source", onClick: () => locateOnCanvas("block", e.source) }, { label: "Go to Destination", onClick: () => locateOnCanvas("block", e.target) },
+        edit && { label: "Delete Wire", keys: "Del", danger: true, onClick: () => runSelected.current.remove(), testid: "ctx-delete" }];
+    } else {
+      items = [edit && { label: "Add Block…", keys: "/", onClick: () => openPalette(at), testid: "ctx-add" }, edit && { label: "Paste", keys: "Ctrl+V", disabled: !clipboard.current, onClick: pasteClipboard },
+        { label: "Find on Sheet…", keys: "Ctrl+F", onClick: () => setFinding(true) }, { label: "Fit to Window", keys: "F", onClick: () => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }) }];
+    }
+    setPalette(null); setMenu({ at, items });
+  };
+  // the menu is built before the right-clicked block is selected: its commands use the selection of the latest render
+  const runSelected = useRef({});
+  runSelected.current = { copy: copySelected, remove: deleteSelection, duplicate: () => { if (copySelected()) pasteClipboard(); } };
+  const alignItems = () => [{ head: "Align" }, ...[["left", "Left Edges"], ["right", "Right Edges"], ["top", "Top Edges"], ["column", "Space Evenly, Vertical"], ["row", "Space Evenly, Horizontal"]]
+    .map(([how, label]) => ({ label, disabled: readOnly || selectedNodes.length < 2, title: selectedNodes.length < 2 ? "Select two or more blocks first" : "", testid: `align-${how}`, onClick: () => { const ids = new Set(selectedNodes.map((n) => n.id)); arrange((ns) => alignNodes(ns, ids, how)); } }))];
+  const constantsHidden = nodes.filter((n) => n.data.block.type === "constant").length;
   const pickIssue = (i) => {
-    if (i.wire) { setSelection({ kind: "edge", id: i.wire }); setEdges((e) => e.map((x) => ({ ...x, selected: x.id === i.wire }))); }
-    else if (i.block) { setSelection({ kind: "node", id: i.block }); const n = nodeById[i.block]; if (n) rf.setCenter(n.position.x + 120, n.position.y + 60, { zoom: 1.1, duration: 300 }); }
+    if (i.wire) { clearSelection(); setEdges((e) => e.map((x) => (x.id === i.wire ? { ...x, selected: true } : x))); locateOnCanvas("wire", i.wire); }
+    else if (i.block) locateOnCanvas("block", i.block);
   };
 
   return (
@@ -1162,7 +1361,7 @@ function Editor({ hass, boot, initialSheet }) {
       <div className="app" ref={wrapper}>
         <header className="top">
           <div className="brand">BAS Wire Sheet</div>
-          <select value={sheetId || ""} onChange={(e) => loadSheet(e.target.value)} data-testid="sheet-select">
+          <select value={sheetId || ""} onChange={(e) => { if (leaveOk()) loadSheet(e.target.value); }} data-testid="sheet-select">
             {sheets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
           <button className="btn sm" onClick={() => setDialog({ kind: "find" })} data-testid="find-sheet" title="Search sheets by name, BACnet instance or program">Find…</button>
@@ -1176,82 +1375,121 @@ function Editor({ hass, boot, initialSheet }) {
           <span className={`badge role ${role}`}>{role === "editor" ? "Editor" : "Operator · View Only"}</span>
         </header>
         <div className="toolbar">
+          <Menu label="Sheet" testid="menu-sheet" items={[
+            role === "editor" && { label: "New Sheet…", onClick: () => leaveOk() && setDialog({ kind: "new" }), testid: "new-sheet" },
+            role === "editor" && { label: "New from Template…", onClick: () => leaveOk() && setDialog({ kind: "template" }), testid: "new-from-template" },
+            role === "editor" && { label: "Import…", onClick: () => leaveOk() && fileInput.current.click(), testid: "import-sheet" },
+            role === "editor" && "-",
+            { label: "Export", disabled: !sheet, onClick: exportSheet, testid: "export-sheet" },
+            { label: "Documentation", disabled: !sheet, onClick: exportDocument, testid: "export-doc" },
+            role === "editor" && "-",
+            role === "editor" && { label: "Delete Sheet…", danger: true, disabled: !sheet || sheetLocked || activeTargets.length > 0, testid: "delete-sheet",
+              title: activeTargets.length ? `Still active on ${activeTargets.join(", ")}. Use Remove from Controller, or Reconcile if another sheet owns the slot.` : "Delete this sheet and its revisions", onClick: () => setDialog({ kind: "delete" }) },
+          ]} />
+          <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importSheet(f); }} data-testid="import-file" />
           {role === "editor" && <>
-            <button className="btn" onClick={() => setDialog({ kind: "new" })}>New Sheet</button>
-            <button className="btn" onClick={() => setDialog({ kind: "template" })} data-testid="new-from-template">New from Template</button>
-            <button className="btn" disabled={mode !== MODE.EDIT || !hist.current.past.length} onClick={undo} title="Ctrl+Z">Undo</button>
-            <button className="btn" disabled={mode !== MODE.EDIT || !hist.current.future.length} onClick={redo} title="Ctrl+Shift+Z">Redo</button>
-            <button className="btn primary" disabled={!sheet || mode !== MODE.EDIT || sheetLocked} onClick={saveDraft} data-testid="save-draft">Save Draft{dirty ? " *" : ""}</button>
+            <button className="btn primary" disabled={!sheet || mode !== MODE.EDIT || sheetLocked} onClick={saveDraft} title="Ctrl+S" data-testid="save-draft">Save Draft{dirty ? " *" : ""}</button>
             <button className="btn" disabled={!sheet || errors.length > 0 || sheetLocked} onClick={() => setDialog({ kind: "commit" })} title={errors.length ? "Fix validation errors first" : ""} data-testid="save-revision">Save Revision</button>
-            <label className="btn">Import<input type="file" accept="application/json,.json" hidden onChange={(e) => e.target.files[0] && importSheet(e.target.files[0])} /></label>
           </>}
-          <button className="btn" disabled={!sheet} onClick={exportSheet}>Export</button>
-          <button className="btn" disabled={!sheet} onClick={exportDocument} data-testid="export-doc">Document</button>
-          <button className="btn" disabled={!sheet} onClick={() => setWireStyle(wireStyle === "curved" ? "routed" : "curved")} title="Orthogonal auto-routed wires or curved wires" data-testid="wire-style">Wires: {wireStyle === "curved" ? "Curved" : "Auto-route"}</button>
-          {trace && <button className="btn trace-clear" onClick={() => setTraceStart(null)} data-testid="trace-clear">Clear Trace</button>}
-          {role === "editor" && <button className="btn" disabled={!sheet || readOnly || imported} onClick={tidy} title={imported ? "Generated sheets keep the program layout" : "Arrange blocks left to right by signal flow (undo with Ctrl+Z)"} data-testid="tidy-layout">Tidy Layout</button>}
-          <button className="btn" disabled={!info} onClick={() => setDialog({ kind: "revisions" })}>Revisions{latestRev ? ` (r${latestRev})` : ""}</button>
+          <Menu label={`Revisions${latestRev ? ` (r${latestRev})` : ""}`} testid="menu-revisions" items={[
+            { label: "Revisions and Deployments…", disabled: !info, onClick: () => setDialog({ kind: "revisions" }), testid: "revisions" },
+            ...(role === "editor" ? ["-", { head: "Node-RED" },
+              { label: "Deploy to Test…", disabled: !latestRev || !targets.length || !!(sheet && sheet.mode === "t3000") || sheetLocked, onClick: () => setDialog({ kind: "deploy", rev: latestRev }), testid: "deploy" },
+              { label: "Rollback Test…", disabled: !lastDeploy || sheetLocked, onClick: () => setDialog({ kind: "rollback" }), testid: "rollback" },
+              { label: "Publish to Production", disabled: true, title: production.reason, onClick: () => {} }] : []),
+          ]} />
+          <span className="sep" />
           {role === "editor" && <>
+            <button className="btn icon" disabled={mode !== MODE.EDIT || !hist.current.past.length} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="undo">↶</button>
+            <button className="btn icon" disabled={mode !== MODE.EDIT || !hist.current.future.length} onClick={redo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="redo">↷</button>
+            <Menu label="Arrange" testid="menu-arrange" items={[
+              { label: "Tidy Layout", disabled: !sheet || readOnly || imported, onClick: tidy, testid: "tidy-layout", title: imported ? "Generated sheets keep the program layout" : "Arrange blocks left to right by signal flow (undo with Ctrl+Z)" },
+              hasLines && { label: "Program Layout", disabled: !sheet || readOnly, onClick: programOrder, testid: "program-layout", title: "Program lines from top to bottom, without empty space (undo with Ctrl+Z)" },
+              { label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" }, "-", ...alignItems()]} />
+          </>}
+          <Menu label="View" testid="menu-view" items={[
+            { label: "Compact Blocks", checked: view.compact, onClick: () => setView("compact", !view.compact), testid: "view-compact", title: "Less text on each block; the details are in tooltips and in the inspector" },
+            { label: "Highlight Connections", checked: view.highlight, onClick: () => setView("highlight", !view.highlight), testid: "view-highlight" },
+            { label: "Auto-route Wires", checked: wireStyle !== "curved", onClick: () => setWireStyle(wireStyle === "curved" ? "routed" : "curved"), testid: "wire-style", title: "Orthogonal auto-routed wires, or curved wires" }, "-",
+            { label: "Block Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" },
+            { label: "Inspector", keys: "]", checked: view.inspector, onClick: () => setView("inspector", !view.inspector), testid: "view-inspector" },
+            { label: "Map", checked: view.minimap, onClick: () => setView("minimap", !view.minimap), testid: "view-minimap" }, "-",
+            { label: "Fit to Window", keys: "F", onClick: () => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }) },
+            { label: "Shortcuts…", keys: "?", onClick: () => setDialog({ kind: "shortcuts" }), testid: "shortcuts" }]} />
+          <label className="tb-field" title="How constants are drawn. The sheet and the program stay the same.">Constants{constantsHidden ? ` (${constantsHidden})` : ""}
+            <select value={view.constants} onChange={(e) => constantsAs(e.target.value)} data-testid="view-constants"><option value="inline">On the input</option><option value="small">Small</option><option value="full">Full block</option></select></label>
+          <button className="btn" disabled={!sheet} onClick={() => setFinding(!finding)} title="Find a block on this sheet (Ctrl+F)" data-testid="find-block">Find Block</button>
+          {trace && <button className="btn trace-clear" onClick={() => setTraceStart(null)} title="Esc" data-testid="trace-clear">Clear Trace</button>}
+          {role === "editor" && sheet && sheet.mode === "t3000" && <>
             <span className="sep" />
-            <button className="btn" disabled={!latestRev || !targets.length || (sheet && sheet.mode === "t3000") || sheetLocked} onClick={() => setDialog({ kind: "deploy", rev: latestRev })} data-testid="deploy">Deploy to Test</button>
-            <button className="btn" disabled={!lastDeploy || sheetLocked} onClick={() => setDialog({ kind: "rollback" })}>Rollback Test</button>
-            <button className="btn" disabled title={production.reason}>Publish to Production</button>
-            {sheet && sheet.mode === "t3000" && imported && role === "editor" && <button className="btn primary" onClick={() => setDialog({ kind: "editable" })} title="Make an editable copy of this generated sheet that can be sent to the controller" data-testid="make-editable">Make Editable</button>}
-            {sheet && sheet.mode === "t3000" && <button className="btn" disabled={imported} title={imported ? "Generated from a controller program: documentation only" : ""} onClick={() => setDialog({ kind: "t3compile" })} data-testid="t3-compile">Compile T3000</button>}
-            {sheet && sheet.mode === "t3000" && <button className="btn primary send" disabled={imported || sheetLocked || mode !== MODE.EDIT || errors.length > 0} title={imported ? "Generated from a controller program: documentation only" : errors.length ? "Fix validation errors first" : "Save, compile and load this sheet to its controller in one step"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller</button>}
-            {sheet && sheet.mode === "t3000" && <button className="btn" disabled={sheetLocked || !t3Instance} title="Program status on the controller: start, stop, remove, send" onClick={() => setDialog({ kind: "t3upload" })} data-testid="t3-upload">Controller…</button>}
-            <button className="btn" disabled={!sheet || sheetLocked || activeTargets.length > 0}
-              title={activeTargets.length ? `Still active on ${activeTargets.join(", ")}. Use Remove from Controller, or Reconcile if another sheet owns the slot.` : "Delete this sheet and its revisions"}
-              onClick={() => setDialog({ kind: "delete" })} data-testid="delete-sheet">Delete Sheet</button>
+            {imported && <button className="btn primary" onClick={() => leaveOk() && setDialog({ kind: "editable" })} title="Make an editable copy of this generated sheet that can be sent to the controller" data-testid="make-editable">Make Editable</button>}
+            {!imported && <button className="btn" onClick={() => setDialog({ kind: "t3compile" })} data-testid="t3-compile">Compile T3000</button>}
+            {!imported && <button className="btn primary send" disabled={sheetLocked || mode !== MODE.EDIT || errors.length > 0} title={errors.length ? "Fix validation errors first" : "Save, compile and load this sheet to its controller in one step"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller</button>}
+            <button className="btn" disabled={sheetLocked || !t3Instance} title="Program status on the controller: start, stop, remove, send" onClick={() => setDialog({ kind: "t3upload" })} data-testid="t3-upload">Controller…</button>
           </>}
           <span className="grow" />
-          <span className={`vstate ${errors.length ? "bad" : "ok"}`} onClick={() => setSelection(null)}>{errors.length ? `${errors.length} Validation Error(s)` : "Validation Passed"}</span>
           {lastDeploy && <span className="muted small">Test: r{lastDeploy.rev ?? "—"} {lastDeploy.status}</span>}
+          <button className={`vstate ${errors.length ? "bad" : issues.length ? "warn" : "ok"}`} onClick={nextIssue} title={issues.length ? "Go to the next problem" : ""} data-testid="validation">{errors.length ? `${errors.length} Validation Error(s) ›` : issues.length ? `${issues.length} Warning(s) ›` : "Validation Passed"}</button>
         </div>
-        <div className="main">
-          <aside className="lib">
-            <div className="pane-h">Block Library</div>
+        <div className={`main ${view.library ? "" : "no-lib"} ${view.inspector ? "" : "no-insp"}`}>
+          {view.library && <aside className="lib">
+            <div className="pane-h">Block Library<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
             <input className="lib-search" placeholder="Search blocks" value={libFilter} onChange={(e) => setLibFilter(e.target.value)} data-testid="lib-search" />
-            {catalog.categories.map((cat) => {
-              // every block is always listed; one that cannot run on this kind of sheet is dimmed and says why
-              const items = Object.entries(catalog.blocks).filter(([t, d]) => d.category === cat
-                && (!libFilter || `${d.label} ${d.description} ${cat}`.toLowerCase().includes(libFilter.toLowerCase())));
-              if (!items.length) return null;
-              return (
-              <div key={cat} className="lib-cat" style={{ "--cat": (CATEGORY_STYLE[cat] || {}).color }}>
-                <div className="lib-cat-h"><span className="lib-dot" />{cat}</div>
-                {items.map(([t, d]) => { const only = libOnly(t, meta && meta.mode); return (
-                  <div key={t} className={`lib-item ${readOnly ? "dis" : ""} ${only ? "elsewhere" : ""}`} draggable={!readOnly} title={only ? `${only}. ${d.description}` : d.description}
-                    onDragStart={(e) => { e.dataTransfer.setData("application/x-bas-block", t); e.dataTransfer.effectAllowed = "move"; }}
-                    onDoubleClick={() => !readOnly && addBlock(t, rf.screenToFlowPosition({ x: 500, y: 300 }))} data-testid={`lib-${t}`}>
-                    <span className="lib-icon">{BLOCK_ICON[t] || "■"}</span><span className="lib-label">{d.label}</span>
-                    {only && <span className="lib-only" data-testid={`lib-only-${t}`}>{only}</span>}
-                    <span className="lib-desc">{d.description}</span>
-                  </div>
-                ); })}
-              </div>
-              );
-            })}
+            {(() => {
+              const q = libFilter.trim().toLowerCase();
+              const item = ([t, d], tag = "") => { const only = libOnly(t, meta && meta.mode); return (
+                <div key={t} className={`lib-item ${readOnly ? "dis" : ""} ${only ? "elsewhere" : ""}`} style={{ "--cat": (CATEGORY_STYLE[d.category] || {}).color }} draggable={!readOnly} title={only ? `${only}. ${d.description}` : d.description}
+                  onDragStart={(e) => { e.dataTransfer.setData("application/x-bas-block", t); e.dataTransfer.effectAllowed = "move"; }}
+                  onDoubleClick={() => { const r = wrapper.current.querySelector(".canvas").getBoundingClientRect(); if (!readOnly) addBlock(t, rf.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 3 })); }} data-testid={`${tag}lib-${t}`}>
+                  <span className="lib-icon">{BLOCK_ICON[t] || "■"}</span><span className="lib-label">{d.label}</span>
+                  {only && <span className="lib-only" data-testid={`lib-only-${t}`}>{only}</span>}
+                  {q && <span className="lib-desc">{d.description}</span>}
+                </div>); };
+              // a block that cannot run on this kind of sheet is listed only on request or when searched for, and says why
+              const usable = ([t]) => q || view.otherBlocks || !libOnly(t, meta && meta.mode);
+              const last = recent.filter((t) => catalog.blocks[t] && !libOnly(t, meta && meta.mode));
+              return <>
+                {!q && last.length > 0 && <div className="lib-cat"><div className="lib-cat-h plain">Recent</div>{last.map((t) => item([t, catalog.blocks[t]], "recent-"))}</div>}
+                {catalog.categories.map((cat) => {
+                  const items = Object.entries(catalog.blocks).filter(([t, d]) => d.category === cat && usable([t]) && (!q || `${d.label} ${d.description} ${cat}`.toLowerCase().includes(q)));
+                  if (!items.length) return null;
+                  const shut = !q && closedCats.includes(cat);
+                  return (
+                    <div key={cat} className="lib-cat" style={{ "--cat": (CATEGORY_STYLE[cat] || {}).color }}>
+                      <button className="lib-cat-h" aria-expanded={!shut} data-testid={`cat-${cat}`} onClick={() => setClosedCats((l) => writeList("closed_categories", l.includes(cat) ? l.filter((x) => x !== cat) : [...l, cat]))}>
+                        <span className="lib-dot" />{cat}<span className="grow" /><span className="muted">{shut ? `${items.length} ▸` : "▾"}</span></button>
+                      {!shut && items.map((x) => item(x))}
+                    </div>);
+                })}
+                <label className="lib-other muted small"><input type="checkbox" checked={view.otherBlocks} onChange={(e) => setView("otherBlocks", e.target.checked)} data-testid="lib-other" /> Show blocks for other sheet types</label>
+              </>;
+            })()}
             {readOnly && <div className="muted small pad">{role === "editor" ? "Switch to Edit mode to change the sheet." : "View only. Editing requires editor permission."}</div>}
-          </aside>
-          <section className="canvas" onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }} onDrop={onDrop}>
+          </aside>}
+          <section className={`canvas ${far ? "far" : ""} ${view.compact ? "compact" : ""}`} onPointerMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }} onPointerLeave={() => { pointer.current = null; }}
+            onDoubleClick={(e) => { if (e.target.classList && e.target.classList.contains("react-flow__pane")) openPalette({ x: e.clientX, y: e.clientY }); }} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }} onDrop={onDrop}>
             {mode !== MODE.EDIT && <div className={`canvas-mode ${mode === MODE.SIM ? "sim" : "live"}`}>{mode === MODE.SIM ? "SIMULATION · values are simulated" : liveOk ? (liveSnap.controller ? `LIVE MONITORING · ${CONTROLLER_TEXT[liveSnap.controller] || liveSnap.controller}` : (liveSnap.runtime && liveSnap.runtime.host === "home-assistant" ? `LIVE MONITORING · running in Home Assistant · r${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago` : liveSnap.browser ? `LIVE MONITORING · calculated in this browser from Home Assistant states · timers started ${fmtAge(now - liveSnap.started_at)} ago` : `LIVE MONITORING · runtime rev ${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago`)) : "LIVE MONITORING · No live telemetry from the runtime"}</div>}
-            <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
-              onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
+            {!view.library && <button className="pane-tab left" onClick={() => setView("library", true)} title="Block Library ( [ )" data-testid="show-library">Library ›</button>}
+            {!view.inspector && <button className="pane-tab right" onClick={() => setView("inspector", true)} title="Inspector ( ] )" data-testid="show-inspector">‹ Inspector</button>}
+            {finding && <FindBar search={search} onGo={(id) => locateOnCanvas("block", id)} onClose={() => setFinding(false)} />}
+            <ReactFlow nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+              onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} onConnectEnd={onConnectEnd}
+              onNodeContextMenu={(ev, n) => openMenu(ev, "node", n.id)} onEdgeContextMenu={(ev, e) => openMenu(ev, "edge", e.id)} onPaneContextMenu={(ev) => openMenu(ev, "pane")}
+              snapToGrid={view.snap} snapGrid={GRID} zoomOnDoubleClick={false} disableKeyboardA11y
               onNodeDragStart={() => { dragStart.current = snapshotState(); }}
-              onNodeDragStop={() => { if (dragStart.current) { hist.current.past.push(dragStart.current); hist.current.future = []; dragStart.current = null; setDirty(true); } }}
-              onNodeClick={(ev, n) => { const pk = pinClick.current; pinClick.current = null; setSelection({ kind: "node", id: n.id, ...(pk && pk.id === n.id && Date.now() - pk.at < 1000 ? { pin: pk.pin } : {}) }); }}
+              onNodeDragStop={() => { const was = dragStart.current; if (was) { hist.current.past.push(was); hist.current.future = []; hist.current.last = null; dragStart.current = null; setDirty(true); setNodes((ns) => carryConstants(was.nodes, ns, edges, inline.hidden)); } }}
+              onNodeClick={(ev, n) => { if (Date.now() - constClick.current < 500) return; const pk = pinClick.current; pinClick.current = null; setSelection({ kind: "node", id: n.id, ...(pk && pk.id === n.id && Date.now() - pk.at < 1000 ? { pin: pk.pin } : {}) }); }}
               onEdgeClick={(_, e) => setSelection({ kind: "edge", id: e.id })}
               onPaneClick={(ev) => { const path = ev.nativeEvent && ev.nativeEvent.composedPath ? ev.nativeEvent.composedPath() : []; if (path.some((el) => el.classList && (el.classList.contains("react-flow__node") || el.classList.contains("react-flow__edge")))) return; setSelection(null); }}
               nodesDraggable={!readOnly} nodesConnectable={!readOnly} elementsSelectable deleteKeyCode={null}
-              minZoom={0.2} maxZoom={2.5} proOptions={{ hideAttribution: true }} fitView fitViewOptions={{ maxZoom: 1 }} colorMode="dark">
+              minZoom={0.1} maxZoom={2.5} proOptions={{ hideAttribution: true }} fitView fitViewOptions={{ maxZoom: 1 }} colorMode="dark">
               <Background gap={20} size={1} color="#243041" />
               <Controls showInteractive={false} />
-              <MiniMap pannable zoomable nodeColor={(n) => ((issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : "#3b4a5e")} maskColor="rgba(10,14,20,.7)" />
+              {view.minimap && <MiniMap pannable zoomable nodeColor={(n) => ((issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : (CATEGORY_STYLE[(catalog.blocks[n.data.block.type] || {}).category] || {}).color || "#3b4a5e")} maskColor="rgba(10,14,20,.7)" />}
             </ReactFlow>
           </section>
-          <aside className="insp-pane">
-            <div className="pane-h">Inspector</div>
+          {view.inspector && <aside className="insp-pane">
+            <div className="pane-h">Inspector<button className="pane-x" onClick={() => setView("inspector", false)} title="Hide ( ] )" aria-label="Hide the inspector" data-testid="hide-inspector">›</button></div>
             {selNode ? (
               <>
               <TraceControls node={selNode} pin={selection.pin && PANEL_TYPES[selNode.data.block.type] ? selection.pin : null} />
@@ -1261,8 +1499,8 @@ function Editor({ hass, boot, initialSheet }) {
                   onReloadTable={() => setTableTick((x) => x + 1)} />
               )}
               <BlockInspector node={selNode}
-                onParam={(k, v) => updateBlock(selNode.id, (b) => { b.params[k] = v; return b; })}
-                onLabel={(v) => updateBlock(selNode.id, (b) => { b.label = v; return b; })}
+                onParam={(k, v) => updateBlock(selNode.id, (b) => { b.params[k] = v; return b; }, `${selNode.id}.${k}`)}
+                onLabel={(v) => updateBlock(selNode.id, (b) => { b.label = v; return b; }, `${selNode.id}#label`)}
                 onDelete={deleteSelection} />
               {trendEntity && <div className="insp"><TrendChart key={trendEntity} ws={ws} entityId={trendEntity} title={selNode.data.block.label || trendEntity} /></div>}
               </>
@@ -1271,10 +1509,10 @@ function Editor({ hass, boot, initialSheet }) {
             ) : meta ? (
               <div className="insp">
                 <h3>Sheet</h3>
-                <label className="field"><span>Name</span><input value={meta.name} disabled={readOnly} onChange={(e) => { pushHist(); setMeta({ ...meta, name: e.target.value }); }} /></label>
-                <label className="field"><span>Description</span><textarea rows={4} value={meta.description || ""} disabled={readOnly} onChange={(e) => { pushHist(); setMeta({ ...meta, description: e.target.value }); }} /></label>
+                <label className="field"><span>Name</span><input value={meta.name} disabled={readOnly} onChange={(e) => { pushHist("meta.name"); setMeta({ ...meta, name: e.target.value }); }} /></label>
+                <label className="field"><span>Description</span><textarea rows={4} value={meta.description || ""} disabled={readOnly} onChange={(e) => { pushHist("meta.description"); setMeta({ ...meta, description: e.target.value }); }} /></label>
                 <div className="kv"><span>Mode</span><b>{sheet && sheet.mode === "t3000" ? "T3000 Program" : "Monitoring Only"}</b></div>
-                {meta.mode === "t3000" && <T3Fields value={meta.t3000} disabled={readOnly} onChange={(t) => { pushHist(); setMeta({ ...meta, t3000: t }); }} />}
+                {meta.mode === "t3000" && <T3Fields value={meta.t3000} disabled={readOnly} onChange={(t) => { pushHist("meta.t3000"); setMeta({ ...meta, t3000: t }); }} />}
                 <div className="kv"><span>Draft Saved</span><b>{info ? `${fmtTime(Date.parse(info.draft_updated_at))} by ${info.draft_updated_by}` : "—"}</b></div>
                 <div className="kv"><span>Latest Revision</span><b>{latestRev ? `r${latestRev}` : "None"}</b></div>
                 {info && <SheetRuntime ws={ws} sheetId={sheetId} info={info} role={role} latestRev={latestRev} mode={meta.mode} onChanged={async () => setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId }))} />}
@@ -1284,7 +1522,7 @@ function Editor({ hass, boot, initialSheet }) {
                 {issues.length ? <IssueList issues={issues} onPick={pickIssue} /> : <div className="ok-txt">No issues. The sheet can be simulated and saved as a revision.</div>}
               </div>
             ) : <div className="muted pad">No sheet loaded.</div>}
-          </aside>
+          </aside>}
         </div>
         {sheet && mode !== MODE.EDIT && (
           <div className="bottom">
@@ -1295,6 +1533,10 @@ function Editor({ hass, boot, initialSheet }) {
           </div>
         )}
         {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
+        {menu && <ContextMenu at={menu.at} items={menu.items} onClose={() => setMenu(null)} />}
+        {palette && <Palette at={palette.at} title={palette.from ? "Add and connect…" : "Add a block…"} entries={paletteEntries()} onClose={() => setPalette(null)}
+          onPick={(t) => { const p = rf.screenToFlowPosition(palette.at); addBlock(t, view.snap ? { x: Math.round(p.x / 10) * 10, y: Math.round(p.y / 10) * 10 } : p, palette.from); setPalette(null); }} />}
+        {dialog && dialog.kind === "shortcuts" && <Modal title="Shortcuts" onClose={() => setDialog(null)}><table className="simtab" data-testid="shortcut-list"><tbody>{SHORTCUTS.map(([what, how]) => <tr key={what}><td>{what}</td><td><b>{how}</b></td></tr>)}</tbody></table></Modal>}
         {dialog && dialog.kind === "template" && <TemplateDialog ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (req) => {
           const wanted = req.template ? req.ids : req.sheets.map((s) => s.id);
           const taken = wanted.filter((i) => sheets.some((x) => x.id === i));
@@ -1329,7 +1571,7 @@ function Editor({ hass, boot, initialSheet }) {
         {dialog && dialog.kind === "compare" && info && <CompareDialog ws={ws} Modal={Modal} sheetId={sheetId} revisions={info.revisions}
           onClose={() => setDialog(null)} onLocate={locateOnCanvas} />}
         {dialog && dialog.kind === "find" && <FindSheetDialog ws={ws} Modal={Modal} onClose={() => setDialog(null)}
-          onOpen={async (id) => { setDialog(null); if (dirty && !window.confirm("Discard unsaved changes on this sheet?")) return; await loadSheet(id); }}
+          onOpen={async (id) => { setDialog(null); if (!leaveOk()) return; await loadSheet(id); }}
           onReconcile={(tgt) => { const [, i, p] = tgt.split(":"); setDialog({ kind: "reconcile", instance: Number(i), slot: Number(p) }); }} />}
         {dialog && dialog.kind === "reconcile" && <ReconcileDialog ws={ws} Modal={Modal} instance={dialog.instance} slot={dialog.slot} onClose={() => setDialog(null)}
           onDone={async () => { await refreshList(); if (sheetId) setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); }} />}
@@ -1337,7 +1579,7 @@ function Editor({ hass, boot, initialSheet }) {
           onReload={async () => { setDialog(null); await loadSheet(sheetId); notify("Reloaded the saved draft"); }} onSaveCopy={saveAsCopy} />}
         {dialog && dialog.kind === "delete" && <DeleteDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)} onDone={async () => { setDialog(null); const r = await ws({ type: "bas_wiresheet/list" }); await refreshList(); if (r.sheets.length) await loadSheet(r.sheets[0].id); else window.location.reload(); notify("Sheet deleted"); }} />}
         {dialog && dialog.kind === "editable" && <EditableDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)}
-          onPick={(bid) => { setDialog(null); setSelection({ kind: "node", id: bid }); const n = nodeById[bid]; if (n) rf.setCenter(n.position.x + 120, n.position.y + 60, { zoom: 1.1, duration: 300 }); }}
+          onPick={(bid) => { setDialog(null); locateOnCanvas("block", bid); }}
           onOpen={async (id) => { setDialog(null); await refreshList(); await loadSheet(id); setMode(MODE.EDIT); notify(`Opened ${id}: editable copy`); }} />}
         {dialog && dialog.kind === "t3compile" && <T3CompileDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)} />}
         {dialog && dialog.kind === "deploy" && <DeployDialog ws={ws} sheetId={sheetId} rev={dialog.rev} onClose={() => setDialog(null)} onDone={async (r) => { setDialog(null); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); notify(r.status === "deployed" ? `Revision ${r.rev} deployed to test Node-RED and verified` : `Revision ${r.rev}: ${r.status === "not_applied" ? "nothing was changed" : r.status === "uncertain" ? "NOT verified, check Node-RED" : "verification failed"}${r.detail ? `: ${r.detail}` : ""}`, r.status === "deployed" ? "ok" : "bad"); }} />}
@@ -1635,7 +1877,8 @@ export default function App({ hass }) {
 }
 
 function Shell({ hass, boot }) {
-  const [view, setView] = useState("sheets");
+  const [view, setViewNow] = useState("sheets");
+  const setView = (v) => { if (v !== view && leaveOk()) setViewNow(v); }; // leaving the editor closes the open sheet
   const [openSheet, setOpenSheet] = useState(null);
   const policy = boot.access_policy || {};
   const broad = [policy.unrestricted && "unrestricted", policy.full_access_all_devices && "full_access_all_devices"].filter(Boolean);
