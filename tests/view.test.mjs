@@ -86,7 +86,7 @@ test("stored display settings are checked", () => {
   const st = (v) => ({ getItem: () => v });
   assert.deepEqual(V.loadView(st(null)), V.VIEW_DEFAULTS);
   assert.deepEqual(V.loadView(st("not json")), V.VIEW_DEFAULTS);
-  assert.equal(V.loadView(st('{"constants":"weird","minimap":"yes","compact":false}')).constants, "inline");
+  assert.equal(V.loadView(st('{"constants":"weird","minimap":"yes","compact":false}')).constants, V.VIEW_DEFAULTS.constants);
   assert.equal(V.loadView(st('{"constants":"small","minimap":"yes","compact":false}')).minimap, true);
   assert.equal(V.loadView(st('{"compact":false}')).compact, false);
   assert.deepEqual(V.pushRecent(["and", "or"], "or"), ["or", "and"]);
@@ -109,4 +109,12 @@ test("hidden constants follow the block they feed; nothing else is touched", () 
   assert.ok(k.position.x < pos.cmp.x && pos.cmp.x - k.position.x < 100 && Math.abs(k.position.y - pos.cmp.y) < 60);
   assert.deepEqual(out.map((x) => x.data), n.map((x) => x.data)); assert.deepEqual(n[1].position, { x: 0, y: 165 }, "input not changed");
   const loose = [node("z", "constant", 7, 7)]; assert.equal(V.placeNodes(loose, [], new Set(), {})[0], loose[0]);
+});
+
+test("columns of a generated sheet move apart, in order, and keep their heights", () => {
+  const ns = [...Array(12)].map((_, i) => node(`r${i}`, "t3_read", 0, i * 165)).concat(node("a", "and", 270, 0), node("b", "and", 540, 40));
+  const es = ns.slice(0, 12).map((n, i) => ({ source: n.id, sourceHandle: "value", target: "a", targetHandle: `in${i}` })).concat({ source: "a", sourceHandle: "out", target: "b", targetHandle: "in1" });
+  const out = V.spreadColumns(ns, es), x = (id) => out.find((n) => n.id === id).position.x;
+  assert.equal(x("r0"), 0); assert.equal(x("a"), 350); assert.equal(x("b"), 620);
+  assert.deepEqual(out.map((n) => n.position.y), ns.map((n) => n.position.y));
 });

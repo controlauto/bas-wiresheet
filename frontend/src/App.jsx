@@ -16,7 +16,7 @@ import { Simulator } from "./Simulator.jsx";
 import { pollLoop } from "./poll.js";
 import {
   loadView, saveView, inlineConstants, withOwnConstants, carryConstants, foldedInputs, compatiblePort, alignNodes, moveNodes,
-  findBlocks, neighbours, sameEdit, hasImportLayout, programLayout, placeNodes, pushRecent, constantText, constantName,
+  findBlocks, neighbours, sameEdit, hasImportLayout, spreadColumns, programLayout, placeNodes, pushRecent, constantText, constantName,
 } from "./view.js";
 import { Menu, ContextMenu, Palette, FindBar, InlineValue, SetValue, ConstantPill, SHORTCUTS } from "./Canvas.jsx";
 import { buildSteps, pointKey, commonPrefix, cardText, OP_TEXT } from "./steps.js";
@@ -720,7 +720,7 @@ function Editor({ hass, boot, initialSheet }) {
     const s = sheetObj || d.draft;
     const { blocks, wires, ...m } = s;
     const f = sheetToFlow(s);
-    setOpened(n); setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setOpenFn(null); setTrail([]); setPeek(null); setDirty(false); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); issueAt.current = -1; packed.current = null; packPending.current = hasImportLayout(f.nodes) ? n : 0; fitPending.current = n;
+    setOpened(n); setMeta(m); setNodes(hasImportLayout(f.nodes) ? spreadColumns(f.nodes, f.edges) : f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setOpenFn(null); setTrail([]); setPeek(null); setDirty(false); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); issueAt.current = -1; packed.current = null; packPending.current = 0; fitPending.current = n;
     hist.current = { past: [], future: [] };
     if (!f.nodes.length) rf.setViewport({ x: 0, y: 0, zoom: 1 });
   }, [ws, rf]);
@@ -948,7 +948,7 @@ function Editor({ hass, boot, initialSheet }) {
         if (k === "b" && back) { take(); goBack(); return; }
         if (k === "/" && !readOnly) { take(); openPalette(); return; }
         if (k === "?") { take(); setDialog({ kind: "shortcuts" }); return; }
-        if (k === "v" && sheet) { take(); if (hasFolders) showFolders(!view.folders); return; }
+        
         if (k === "[") { take(); setView("library", !view.library); return; }
         if (k === "]") { take(); setView("inspector", !view.inspector); return; }
         if (k === "t") { take(); tidy(); return; }
@@ -1237,7 +1237,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     nodes.forEach((n) => { const b = n.data.block, g = m.get(n.id); if (!g || inline.hidden.has(n.id)) return; count.set(g, (count.get(g) || 0) + 1); add(g, sets, b.assign && !/^L:/.test(b.assign) ? b.assign : null); if (/^t3_(read|write)$/.test(b.type)) add(g, b.type === "t3_read" ? reads : sets, pointKey(b)); });
     const own = [...new Set(nodes.map((n) => n.data.block.group).filter((g) => g && !byName.has(g)))];
     const list = [...sections, ...own.map((g) => ({ key: g, name: g, own: true }))].filter((f) => count.has(f.key)).map((f) => ({ ...f, count: count.get(f.key), sets: [...(sets.get(f.key) || [])], reads: [...(reads.get(f.key) || [])].filter((p) => !(sets.get(f.key) || new Set()).has(p)) }));
-    return { of: (id) => m.get(id) || null, names: own, list, get: (g) => list.find((f) => f.key === g) };
+    return { of: () => null, names: [], list: [], get: () => undefined }; // one flat sheet
   }, [blockKey, steps, sections, inline]); // eslint-disable-line
   const folderList = groups.list, hasFolders = folderList.length > 0;
   const foldersOn = hasFolders && view.folders && !exporting;
@@ -1308,17 +1308,17 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   });
   const [moving, setMoving] = useState(false), dragging = moving || nodes.some((n) => n.dragging);
   const geometry = useMemo(() => (wireStyle === "curved" ? null : wireGeometry(internals, shownEdges)), [internals, shownEdges, wireStyle]);
-  const [{ routes, named }, setPlan] = useState({ routes: {}, named: new Set() }), byName = view.byName ? named : NONE, joints = useMemo(() => junctions(routes, shownEdges.filter((e) => !byName.has(e.id))), [routes, shownEdges, byName]);
+  const [{ routes, named }, setPlan] = useState({ routes: {}, named: new Set() }), byName = named, joints = useMemo(() => junctions(routes, shownEdges.filter((e) => !byName.has(e.id))), [routes, shownEdges, byName]);
   const routeKey = useRef(""), titleRef = useRef(() => "");
   useEffect(() => {
-    if (!geometry || dragging || routeKey.current === `${view.byName}${geometry.key}`) return;
+    if (!geometry || dragging || routeKey.current === geometry.key) return;
     const t = setTimeout(() => {
-      routeKey.current = `${view.byName}${geometry.key}`;
-      const r = view.byName ? planRoutes(geometry.rects, geometry.wires, { keep: new Set(shownEdges.filter((e) => { const { node } = realEnd(e.source, e.sourceHandle), b = nodeById[node] && nodeById[node].data.block; return b && b.type !== "compare" && titleRef.current(b) === (catalog.blocks[b.type] || {}).label; }).map((e) => e.id)) }) : { routes: routeAll(geometry.rects, geometry.wires), named: NONE };
+      routeKey.current = geometry.key;
+      const r = planRoutes(geometry.rects, geometry.wires, { limit: Infinity, maxCells: 1500000 });
       setPlan(r && r.routes ? r : { routes: {}, named: NONE });
     }, 30);
     return () => clearTimeout(t);
-  }, [geometry, dragging, view.byName]);
+  }, [geometry, dragging]);
   // Constants drawn another way take another room: lay the sheet out again, unless blocks were moved since the last time
   const constantsAs = (v) => { if (packed.current && packed.current === positionsOf(nodes)) packPending.current = opened; setView("constants", v); };
   /** The whole sheet: every folder laid out on its own, one after another; hand-drawn sheets from left to right by signal flow. */
@@ -1435,7 +1435,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const showFolders = (on) => { if (on === foldersOn) return; mark(); setPeek(null); setMenu(null); setPalette(null); setOpenFn(null); clearSelection(); setView("folders", on); fitPending.current = opened; };
   const frames = useMemo(() => (hasFolders && !foldersOn && !exporting ? framesOf(shownNodes.filter((n) => n.type !== "panel").map((n) => ({ ...boxOf(n), ...n.position, folder: groups.of(n.id) }))).map((f) => ({ id: `frame|${f.folder}`, type: "frame", position: { x: f.x, y: f.y }, width: f.w, height: f.h, measured: { width: f.w, height: f.h }, zIndex: -1, selectable: false, draggable: false, connectable: false, focusable: false, data: { key: f.folder, name: (groups.get(f.folder) || {}).name } })) : []), [shownNodes, hasFolders, foldersOn, exporting, glyphs, groups]); // eslint-disable-line
   // a folder made by hand is a name on its blocks; the logic and the wires stay the same
-  const canGroup = !readOnly && selectedNodes.length > 1;
+  const canGroup = false;
   const makeFolder = () => {
     let k = 1; while (groups.list.some((f) => f.name === `Folder ${k}`)) k++;
     const g = `Folder ${k}`, ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
@@ -1563,45 +1563,33 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
           <span className={`badge role ${role}`}>{role === "editor" ? "Editor" : "Operator · View Only"}</span>
         </header>
         <div className="toolbar">
-          <Menu label="Sheet" testid="menu-sheet" items={[
-            role === "editor" && { label: "New Sheet…", onClick: () => leaveOk() && setDialog({ kind: "new" }), testid: "new-sheet" },
-            role === "editor" && { label: "New from Template…", onClick: () => leaveOk() && setDialog({ kind: "template" }), testid: "new-from-template" },
-            role === "editor" && { label: "Import…", onClick: () => leaveOk() && fileInput.current.click(), testid: "import-sheet" },
-            role === "editor" && "-",
-            { label: "Export", disabled: !sheet, onClick: exportSheet, testid: "export-sheet" },
-            { label: "Documentation", disabled: !sheet, onClick: exportDocument, testid: "export-doc" },
-            role === "editor" && "-",
-            role === "editor" && { label: "Delete Sheet…", danger: true, disabled: !sheet || sheetLocked || activeTargets.length > 0, testid: "delete-sheet",
-              title: activeTargets.length ? `Still active on ${activeTargets.join(", ")}. Use Remove from Controller, or Reconcile if another sheet owns the slot.` : "Delete this sheet and its revisions", onClick: () => setDialog({ kind: "delete" }) },
-          ]} />
+          {role === "editor" && <>
+            <button className="btn" onClick={() => leaveOk() && setDialog({ kind: "new" })} data-testid="new-sheet">New Sheet</button>
+            <button className="btn" onClick={() => leaveOk() && setDialog({ kind: "template" })} data-testid="new-from-template">New from Template</button>
+            <button className="btn" disabled={mode !== MODE.EDIT || !hist.current.past.length} onClick={undo} title="Ctrl+Z" data-testid="undo">Undo</button>
+            <button className="btn" disabled={mode !== MODE.EDIT || !hist.current.future.length} onClick={redo} title="Ctrl+Shift+Z" data-testid="redo">Redo</button>
+          </>}
           <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importSheet(f); }} data-testid="import-file" />
           {role === "editor" && <>
             <button className={`btn ${dirty ? "primary" : ""}`} disabled={!sheet || mode !== MODE.EDIT || sheetLocked} onClick={saveDraft} title="Ctrl+S" data-testid="save-draft">Save Draft{dirty ? " *" : ""}</button>
             <button className="btn" disabled={!sheet || errors.length > 0 || sheetLocked} onClick={() => setDialog({ kind: "commit" })} title={errors.length ? "Fix validation errors first" : ""} data-testid="save-revision">Save Revision</button>
           </>}
-          <Menu label={`Revisions${latestRev ? ` (r${latestRev})` : ""}`} testid="menu-revisions" items={[
-            { label: "Revisions and Deployments…", disabled: !info, onClick: () => setDialog({ kind: "revisions" }), testid: "revisions" },
-            ...(role === "editor" ? ["-", { head: "Node-RED" },
-              { label: "Deploy to Test…", disabled: !latestRev || !targets.length || !!(sheet && sheet.mode === "t3000") || sheetLocked, onClick: () => setDialog({ kind: "deploy", rev: latestRev }), testid: "deploy" },
-              { label: "Rollback Test…", disabled: !lastDeploy || sheetLocked, onClick: () => setDialog({ kind: "rollback" }), testid: "rollback" },
-              { label: "Publish to Production", disabled: true, title: production.reason, onClick: () => {} }] : []),
-          ]} />
-          <span className="sep" />
-          {hasFolders && <div className="seg vw" role="group" aria-label="Folders">
-            <button className={`seg-b ${foldersOn ? "on" : ""}`} onClick={() => showFolders(true)} title="Each folder of the sheet as one block (V)" data-testid="view-folders">Folders</button>
-            <button className={`seg-b ${foldersOn ? "" : "on"}`} onClick={() => showFolders(false)} title="Every block of the sheet at once (V)" data-testid="view-all">All Blocks</button></div>}
-          {role === "editor" && <>
-            <button className="btn icon" disabled={(mode !== MODE.EDIT && !localPos) || !hist.current.past.length} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="undo">↶</button>
-            <button className="btn icon" disabled={(mode !== MODE.EDIT && !localPos) || !hist.current.future.length} onClick={redo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="redo">↷</button>
-            <Menu label="Arrange" testid="menu-arrange" items={[
-              { label: "Tidy Layout", keys: "T", disabled: !sheet || (readOnly && !localPos), onClick: tidy, testid: "tidy-layout", title: localPos ? "Place the blocks of this view again. The sheet does not change" : "Arrange blocks left to right by signal flow (undo with Ctrl+Z)" },
-              { label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" }, "-", { label: "Make Folder", keys: "Ctrl+G", disabled: !canGroup, title: canGroup ? "Close the selected blocks into one box with a name" : "Select two or more blocks first", onClick: makeFolder, testid: "make-function" }, "-", ...alignItems()]} />
+          {role === "editor" && <button className="btn" onClick={() => leaveOk() && fileInput.current.click()} data-testid="import-sheet">Import</button>}
+          <button className="btn" disabled={!sheet} onClick={exportSheet} data-testid="export-sheet">Export</button>
+          <button className="btn" disabled={!sheet} onClick={exportDocument} title="Printable documentation of this sheet" data-testid="export-doc">Document</button>
+          <button className="btn" disabled={!sheet} onClick={() => setWireStyle(wireStyle === "curved" ? "routed" : "curved")} title="Orthogonal auto-routed wires or curved wires" data-testid="wire-style">Wires: {wireStyle === "curved" ? "Curved" : "Auto-route"}</button>
+          {role === "editor" && <button className="btn" disabled={!sheet || readOnly || imported} onClick={tidy} title={imported ? "Generated sheets keep the program layout" : "Arrange blocks left to right by signal flow (undo with Ctrl+Z)"} data-testid="tidy-layout">Tidy Layout</button>}
+          <button className="btn" disabled={!info} onClick={() => setDialog({ kind: "revisions" })} data-testid="revisions">Revisions{latestRev ? ` (r${latestRev})` : ""}</button>
+          {role === "editor" && !(sheet && sheet.mode === "t3000") && <>
+            <span className="sep" />
+            <button className="btn" disabled={!latestRev || !targets.length || sheetLocked} onClick={() => setDialog({ kind: "deploy", rev: latestRev })} title="Node-RED test instance" data-testid="deploy">Deploy to Test</button>
+            <button className="btn" disabled={!lastDeploy || sheetLocked} onClick={() => setDialog({ kind: "rollback" })} data-testid="rollback">Rollback Test</button>
+            <button className="btn" disabled title={production.reason}>Publish to Production</button>
           </>}
           <Menu label="View" testid="menu-view" items={[
             { label: "Compact Blocks", checked: view.compact, onClick: () => setView("compact", !view.compact), testid: "view-compact", title: "Less text on each block; the details are in tooltips and in the inspector" },
             { label: "Highlight Connections", checked: view.highlight, onClick: () => setView("highlight", !view.highlight), testid: "view-highlight" },
-            { label: "Crossing Wires by Name", checked: view.byName, onClick: () => setView("byName", !view.byName), testid: "wire-names", title: "A wire that would cross several others is shown by its name; point at a block to see its wires" },
-            { label: "Auto-route Wires", checked: wireStyle !== "curved", onClick: () => setWireStyle(wireStyle === "curved" ? "routed" : "curved"), testid: "wire-style", title: "Orthogonal auto-routed wires, or curved wires" },
+            ...(role === "editor" ? [{ label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" }] : []),
             hasLines && { label: "Only Used Terminals", checked: view.usedTerminals, onClick: () => setView("usedTerminals", !view.usedTerminals), testid: "view-terminals", title: "Controller faceplates of generated sheets show only the terminals the program uses" }, "-",
             { label: "Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" },
             { label: "Inspector", keys: "]", checked: view.inspector, onClick: () => setView("inspector", !view.inspector), testid: "view-inspector" },
@@ -1619,18 +1607,15 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
             {!imported && <button className="btn primary send" disabled={sheetLocked || mode !== MODE.EDIT || errors.length > 0} title={errors.length ? "Fix validation errors first" : "Save, compile and load this sheet to its controller in one step"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller</button>}
             <button className="btn" disabled={sheetLocked || !t3Instance} title="Program status on the controller: start, stop, remove, send" onClick={() => setDialog({ kind: "t3upload" })} data-testid="t3-upload">Controller…</button>
           </>}
+          {role === "editor" && <button className="btn" disabled={!sheet || sheetLocked || activeTargets.length > 0} onClick={() => setDialog({ kind: "delete" })} title={activeTargets.length ? `Still active on ${activeTargets.join(", ")}. Use Remove from Controller, or Reconcile if another sheet owns the slot.` : "Delete this sheet and its revisions"} data-testid="delete-sheet">Delete Sheet</button>}
           <span className="grow" />
           {lastDeploy && <span className="muted small">Test: r{lastDeploy.rev ?? "—"} {lastDeploy.status}</span>}
           <button className={`vstate ${errors.length ? "bad" : issues.length ? "warn" : "ok"}`} onClick={nextIssue} title={issues.length ? "Go to the next problem" : ""} data-testid="validation">{errors.length ? `${errors.length} Validation Error(s) ›` : issues.length ? `${issues.length} Warning(s) ›` : "Validation Passed"}</button>
         </div>
         <div className={`main ${view.library ? "" : "no-lib"} ${view.inspector ? "" : "no-insp"}`}>
           {view.library && <aside className="lib">
-            <div className="pane-h">{{ blocks: "Block Library", templates: "Templates", functions: "Navigator" }[libTab]}<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
-            <div className="lib-tabs" role="tablist">{[["blocks", "Blocks"], ["templates", "Templates"], ["functions", "Navigator"]].map(([k, l]) => <button key={k} role="tab" aria-selected={libTab === k} className={libTab === k ? "on" : ""} onClick={() => setLibTab(k)} data-testid={`lib-tab-${k}`}>{l}</button>)}</div>
-            {libTab === "functions" && <Navigator name={meta && meta.name} folders={folderList} groupOf={groups.of} open={openFn} selected={selection && (selection.kind === "fn" ? `g|${selection.id}` : selection.id)}
-              blocks={plainNodes.map((n) => ({ id: n.id, type: n.data.block.type, title: n.data.block.type === "compare" ? valueName(n.id) : titleOf(n.data.block), color: colorOf(n.data.block.type, catalog.blocks[n.data.block.type]) }))} peek={peek} onFolder={pointAtFolder} onBlock={pointAt} onOpenFolder={(g) => goFolder(g)} onOpenBlock={(id) => locateOnCanvas("block", id)} />}
-            {libTab !== "functions" && <input className="lib-search" placeholder={libTab === "blocks" ? "Search blocks" : "Search templates"} value={libFilter} onChange={(e) => setLibFilter(e.target.value)} data-testid="lib-search" />}
-            {libTab === "templates" && <TemplateList list={templates.list} error={templates.error} q={libFilter.trim().toLowerCase()} disabled={role !== "editor"} onPick={(id) => leaveOk() && setDialog({ kind: "template", id })} />}
+            <div className="pane-h">Block Library<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
+            <input className="lib-search" placeholder="Search blocks" value={libFilter} onChange={(e) => setLibFilter(e.target.value)} data-testid="lib-search" />
             {libTab === "blocks" && (() => {
               const q = libFilter.trim().toLowerCase();
               const item = ([t, d], tag = "") => { const only = libOnly(t, meta && meta.mode); return (

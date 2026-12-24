@@ -2,13 +2,13 @@
 // the browser, and a sheet saved with constants hidden is the same JSON as one saved with constants shown.
 
 export const VIEW_DEFAULTS = {
-  constants: "inline", // inline: the value is written on the input it feeds · small: a pill · full: a normal block
+  constants: "small", // inline: the value is written on the input it feeds · small: a pill · full: a normal block
   compact: true, minimap: true, highlight: true, snap: true, library: true, inspector: true, otherBlocks: false,
-  folders: true, // folders closed into one block each, or every block of the sheet
+  folders: false, // folders closed into one block each, or every block of the sheet
   usedTerminals: true,
-  byName: true, // a wire that would cross several others is shown by its name
+  byName: false, // a wire that would cross several others is shown by its name
 };
-const VIEW_KEY = "bas_wiresheet.view";
+const VIEW_KEY = "bas_wiresheet.view2";
 export function loadView(storage) {
   try {
     const v = JSON.parse(storage.getItem(VIEW_KEY) || "{}"), out = { ...VIEW_DEFAULTS };
@@ -187,4 +187,19 @@ export function closesLoop(nodes, edges, c) {
   const seen = new Set(), q = [c.target];
   while (q.length) { const n = q.pop(); if (n === c.source) return true; if (seen.has(n) || memory.has(n)) continue; seen.add(n); q.push(...(next.get(n) || [])); }
   return false;
+}
+
+/**
+ * A generated sheet with its columns moved apart until its wires fit between them: every block stays in its column and
+ * at its height. A column gets one lane for each signal that arrives in it or passes over it.
+ */
+export function spreadColumns(nodes, edges, lane = 10) {
+  const xs = [...new Set(nodes.map((n) => n.position.x))].sort((a, b) => a - b), at = new Map(xs.map((x, i) => [x, i]));
+  const col = new Map(nodes.map((n) => [n.id, at.get(n.position.x)])), into = xs.map(() => new Set());
+  edges.forEach((e) => {
+    const a = col.get(e.source), b = col.get(e.target); if (a === undefined || b === undefined) return;
+    into[b].add(`${e.source}:${e.sourceHandle}`); if (a + 1 < xs.length && a + 1 !== b) into[a + 1].add(`${e.source}:${e.sourceHandle}`);
+  });
+  let add = 0; const shift = into.map((s, i) => (add += i ? Math.max(0, s.size - 4) * lane : 0));
+  return nodes.map((n) => ({ ...n, position: { ...n.position, x: n.position.x + shift[col.get(n.id)] } }));
 }

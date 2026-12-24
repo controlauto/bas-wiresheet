@@ -175,5 +175,5 @@ export const SHORTCUTS = [
   ["Add a block here", "Double-click the canvas, or /"], ["Add the next block, already wired", "Drag a wire onto the empty canvas"], ["Connect to the first free input", "Drop a wire on a block"],
   ["Fixed value on an input", "Point at the block, then “set”"], ["Change a fixed value", "Double-click the value"], ["Find on this sheet", "Ctrl+F"],
   ["Move the selection", "Arrow keys (Shift: 1 px)"], ["Select several blocks", "Shift+drag, or Ctrl+click"], ["Copy, paste, duplicate", "Ctrl+C, Ctrl+V, Ctrl+D"], ["Undo, redo", "Ctrl+Z, Ctrl+Shift+Z"],
-  ["Save Draft", "Ctrl+S"], ["Library, inspector", "[ and ]"], ["Fit the sheet to the window", "F"], ["Tidy layout", "T"], ["Folders, or all blocks", "V"], ["Back to the place you came from", "B"], ["Make a folder of the selected blocks", "Ctrl+G"], ["Clear trace, then selection, then leave the folder", "Esc"], ["Block and wire commands", "Right-click"],
+  ["Save Draft", "Ctrl+S"], ["Library, inspector", "[ and ]"], ["Fit the sheet to the window", "F"], ["Tidy layout", "T"], ["Back to the place you came from", "B"], ["Clear trace, then selection", "Esc"], ["Block and wire commands", "Right-click"],
 ];

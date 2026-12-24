@@ -230,7 +230,7 @@ export function planRoutes(rects, wires, { limit = 1, keep = NOTHING, ...opts } 
       if (!worst) break;
       named.add(worst); hit[worst].forEach((o) => hit[o].delete(worst)); hit[worst].clear(); on[worst].forEach((o) => on[o].delete(worst)); on[worst].clear();
     }
-    if (named.size === before) break;
+    if (named.size === before || limit === Infinity) break; // no limit: only wires without a lane are named, the rest are in place
     routes = routeAll(rects, wires, { ...opts, late: named }) || routes; // with fewer wires in the way the others run straighter
   }
   return { routes, named };
