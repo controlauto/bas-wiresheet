@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 // router.js is an ES module bundled by esbuild; the repository has no "type": "module", so load it from source
 const src = readFileSync(new URL("../frontend/src/router.js", import.meta.url), "utf8");
-const { routeAll, simplify, junctions, elbowPoints } = await import("data:text/javascript," + encodeURIComponent(src));
+const { routeAll, simplify, junctions, crossings, overlaps, planRoutes, elbowPoints } = await import("data:text/javascript," + encodeURIComponent(src));
 
 const inside = (p, r, m = 2) => p[0] > r.x + m && p[0] < r.x + r.w - m && p[1] > r.y + m && p[1] < r.y + r.h - m;
 function segCrosses(a, b, r) {
@@ -95,4 +95,29 @@ test("large sheets: every wire is routed around blocks and wires barely overlap"
   for (const w of wires) { const p = r[w.id]; for (const rc of rects) for (let i = 2; i < p.length - 1; i++) assert.ok(!segCrosses(p[i - 1], p[i], rc), `${w.id} crosses ${rc.id}`); }
   const ov = overlapPx(r, wires);
   assert.ok(ov < wires.length * 3, `overlap ${ov} px for ${wires.length} wires`);
+});
+
+// Eight outputs in reverse order of their inputs: drawn, every wire crosses all the others.
+const fan = () => { const rects = [{ id: "a", x: 0, y: 0, w: 100, h: 200 }, { id: "b", x: 400, y: 0, w: 100, h: 200 }]; return { rects, wires: Array.from({ length: 8 }, (_, i) => ({ id: `w${i}`, source: "a", target: "b", sx: 100, sy: 20 + i * 20, tx: 400, ty: 160 - i * 20 })) }; };
+test("wires that cross many others are shown by name, and those left can be followed", () => {
+  const { rects, wires } = fan(), all = crossings(routeAll(rects, wires), wires), sum = (h) => Object.values(h).reduce((t, x) => t + x.size, 0);
+  const { routes, named } = planRoutes(rects, wires), left = wires.filter((w) => !named.has(w.id)), hit = crossings(routes, left);
+  assert.ok(named.size > 0 && left.length > 0); assert.ok(sum(hit) < sum(all) / 4); left.forEach((w) => assert.ok(hit[w.id].size <= 1, w.id));
+  assert.deepEqual(Object.keys(routes).sort(), wires.map((w) => w.id).sort(), "a wire shown by name still has a route, for when it is pointed at");
+});
+test("wires that cross nothing are all drawn, and wires of one output do not count as crossing", () => {
+  const { rects } = fan(), wires = Array.from({ length: 6 }, (_, i) => ({ id: `w${i}`, source: "a", target: "b", sx: 100, sy: 20 + i * 20, tx: 400, ty: 20 + i * 20 }));
+  assert.equal(planRoutes(rects, wires).named.size, 0);
+  const bus = wires.map((w) => ({ ...w, sy: 100 })); assert.equal(planRoutes(rects, bus).named.size, 0);
+});
+test("two outputs never share a lane while there is room", () => {
+  const { rects, wires } = fan(), routes = routeAll(rects, wires), seen = new Map();
+  wires.forEach((w) => { const p = routes[w.id]; for (let k = 1; k < p.length; k++) { const [a, b] = [p[k - 1], p[k]]; if (a[0] !== b[0]) continue; for (let y = Math.min(a[1], b[1]); y < Math.max(a[1], b[1]); y += 10) { const c = `${a[0]}|${y}`; assert.ok(!seen.has(c) || seen.get(c) === w.id, c); seen.set(c, w.id); } } });
+});
+
+test("blocks too close for the lanes: what would lie on another wire is shown by name", () => {
+  const rects = [{ id: "a", x: 0, y: 0, w: 100, h: 400 }, { id: "b", x: 140, y: 0, w: 100, h: 400 }];
+  const wires = Array.from({ length: 8 }, (_, i) => ({ id: `w${i}`, source: "a", target: "b", sx: 100, sy: 20 + i * 20, tx: 140, ty: 180 + i * 20 }));
+  const p = planRoutes(rects, wires, { keep: new Set(wires.map((w) => w.id)) }), left = wires.filter((w) => !p.named.has(w.id));
+  assert.ok(Object.values(overlaps(p.routes, left)).every((s) => !s.size));
 });

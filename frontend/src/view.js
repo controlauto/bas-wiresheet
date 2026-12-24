@@ -6,6 +6,7 @@ export const VIEW_DEFAULTS = {
   compact: true, minimap: true, highlight: true, snap: true, library: true, inspector: true, otherBlocks: false,
   folders: true, // folders closed into one block each, or every block of the sheet
   usedTerminals: true,
+  byName: true, // a wire that would cross several others is shown by its name
 };
 const VIEW_KEY = "bas_wiresheet.view";
 export function loadView(storage) {

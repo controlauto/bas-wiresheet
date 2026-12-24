@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.1
+
+Moving around a sheet without getting lost.
+
+- **Back** (`B`): after any jump, a button at the top left names the place you came from and returns to it with the same zoom.
+- **Navigator**: one click on a block of another folder no longer leaves the open level. It says which folder the block is in,
+  marks that folder, and offers *Go there*. A double-click goes there.
+- A jump (tag, *Find*, *Go there*) ends with its block in the middle of the window, large enough to read, and the block flashes.
+
+**Wires that can be followed.** A wire that would cross several others, or lie on top of one, is no longer drawn across the
+sheet: both ends get a short mark, and the input says where the value comes from. Point at a block, or select it, to see all
+its wires. *View > Crossing Wires by Name* turns this off. Wires of different outputs keep to lanes of their own, also at corners.
+
 ## 0.17.0
 
 One wire sheet, in the manner of professional BAS tools. The separate Flow view of 0.16.0 is gone: it was a second drawing of

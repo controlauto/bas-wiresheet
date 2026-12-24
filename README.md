@@ -111,13 +111,15 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
   with the position of the output's hardware Hand/Off/Auto switch. New T3000 sheets start with both faceplates, and
   sheets generated from a controller program draw physical inputs and outputs on them.
 - One **wire sheet** for everything. Each block has a title and one row per slot, with the live value on the row. Wires are
-  orthogonal and **auto-routed** around blocks (or curved), with a dot where they part. **Tidy Layout** (`T`), alignment,
+  orthogonal and **auto-routed** around blocks (or curved), with a dot where they part. A wire that would
+  cross several others is shown by its name at both ends; point at a block to see it. **Tidy Layout** (`T`), alignment,
   map and signal trace work at every level.
 - **Folders**: a sheet made from a controller program has one folder per section (from the program's comments), between the
   controller's inputs and outputs. Open a folder to work on its blocks; tags name the other end of the wires that leave it.
   *All Blocks* (`V`) shows the whole program at once, with a frame around each folder. On any sheet, select blocks and
   choose *Make Folder* (Ctrl+G).
 - **Library** with every block and the templates, and a **Navigator** with the folders and blocks of the open sheet.
+  One click in the Navigator shows where a block is, a double-click goes there, and **Back** (`B`) returns after any jump.
 - **Same as controller?** The header says whether the controller still runs the program a sheet shows (read only).
 - **Feedback loops** through the *Last Scan Value* block.
 - **Constants on the inputs they feed** instead of full blocks, add-block palette (double-click or `/`), Find Block, and

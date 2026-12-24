@@ -339,7 +339,7 @@ button.lib-cat-h { width: 100%; background: none; border: 0; font-family: inheri
 .fold-cols { display: grid; grid-template-columns: 1fr 1fr; } .fold-cols > div { min-width: 0; } .fold-cols > div + div { box-shadow: -1px 0 0 #343f4a; } .fold-cols .slot.out { background: none; } .fold-cols .sv { max-width: 74px; } .slot.pt > span:first-of-type { color: #93a1af; }
 .tag { box-sizing: border-box; position: relative; width: 200px; height: 20px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 9px; background: #2b3036; border-radius: 2px; box-shadow: 0 0 0 1px #8a7440; color: #d9d2c0; font: 11.5px/20px "Inter", "Segoe UI", system-ui, sans-serif; white-space: nowrap; } .tag > span { overflow: hidden; text-overflow: ellipsis; }
 .frame { width: 100%; height: 100%; box-sizing: border-box; border: 1px solid #3c4753; border-radius: 4px; background: rgba(120,140,160,.045); } .frame span { display: block; padding: 6px 12px; font: 600 15px/20px "Inter", "Segoe UI", system-ui, sans-serif; color: #c9b27a; } .react-flow__node-frame { pointer-events: none !important; }
-.crumbs { position: absolute; z-index: 6; left: 12px; top: 10px; display: flex; align-items: center; gap: 8px; background: #1f262e; border-radius: 3px; box-shadow: 0 0 0 1px #46525f; padding: 5px 12px; font-size: 13px; } .crumbs button { background: none; border: 0; padding: 0; color: #9ccdf5; font: inherit; cursor: pointer; } .crumbs button:hover { text-decoration: underline; } .crumbs i { font-style: normal; color: #7d8b9a; }
+.crumbs { display: flex; align-items: center; gap: 8px; background: #1f262e; border-radius: 3px; box-shadow: 0 0 0 1px #46525f; padding: 5px 12px; font-size: 13px; } .crumbs button { background: none; border: 0; padding: 0; color: #9ccdf5; font: inherit; cursor: pointer; } .crumbs button:hover { text-decoration: underline; } .crumbs i { font-style: normal; color: #7d8b9a; }
 
 /* from afar: only the name, on the same block */
 .blk-far { display: none; }
@@ -357,3 +357,11 @@ button.lib-item { width: 100%; text-align: left; font-family: inherit; cursor: p
 .nav-row:hover { background: #26313d; } .nav-row.on { background: #3a3521; color: #fff; } .nav-row.root { padding-left: 8px; font-weight: 600; } .nav-row.deep { padding-left: 44px; } .nav-row.fold { padding: 0 8px 0 4px; } .nav-x, .nav-go { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; } .nav-x { width: 16px; color: #93a1af; } .nav-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; text-align: left; } .nav-go em { font-style: normal; color: #93a1af; font-size: 11px; }
 .react-flow__minimap { border: 1px solid #343f4a; border-radius: 3px; background: #14191f !important; transform: scale(.72); transform-origin: bottom right; opacity: .94; }
 .canvas-mode { left: auto; right: 12px; transform: none; }
+.where { position: absolute; z-index: 6; left: 12px; top: 10px; display: flex; flex-wrap: wrap; gap: 8px; max-width: calc(100% - 24px); }
+.where-back, .where-peek { background: #1f262e; border: 0; border-radius: 3px; box-shadow: 0 0 0 1px #46525f; padding: 5px 12px; font: 13px/1.4 system-ui, sans-serif; color: #e6ebf0; }
+.where-back { cursor: pointer; font-weight: 600; box-shadow: 0 0 0 1px var(--accent); color: var(--accent); } .where-back:hover { background: #2a333d; }
+.where-peek { display: flex; gap: 12px; align-items: center; } .where-peek button { background: none; border: 0; padding: 0; font: inherit; color: #9ccdf5; cursor: pointer; } .where-peek button:hover { text-decoration: underline; }
+.blk.arrived { animation: arrived 0.6s ease-in-out 4 alternate; } @keyframes arrived { to { box-shadow: 0 0 0 6px var(--accent); } }
+@media (prefers-reduced-motion: reduce) { .blk.arrived { animation: none; box-shadow: 0 0 0 5px var(--accent); } }
+.where.shift { left: 104px; max-width: calc(100% - 116px); }
+.slot .ref { font: 400 11px/16px system-ui, sans-serif; color: #8fb6d6; min-width: 0; max-width: 100px; overflow: hidden; text-overflow: ellipsis; } .slot.in > span:first-of-type { flex: 0 1 auto; }
