@@ -70,6 +70,9 @@ def make_sheet(rng: random.Random) -> dict:
     nums.append(("k1", "value"))
     add("kb", "constant", {"value_type": "boolean", "value": rng.choice([True, False])})
     bools.append(("kb", "value"))
+    for n, vt, pool in (("pv1", "number", nums), ("pv2", "number", nums), ("pvb", "boolean", bools)):  # loops through Last Scan Value
+        add(n, "previous_scan", {"value_type": vt})
+        pool.append((n, "out"))
     for j in range(rng.randint(4, 9)):
         bid = f"b{j}"
         if rng.random() < 0.55:
@@ -113,6 +116,9 @@ def make_sheet(rng: random.Random) -> dict:
         if rng.random() < 0.5 and blocks[-1]["type"] != "alarm":
             add(f"d{j}", "status_display", {"label": f"D{j}"})
             wire(bid, "out", f"d{j}", "in")
+    for n, pool in (("pv1", nums), ("pv2", nums), ("pvb", bools)):
+        s = rng.choice(pool[-4:])
+        wire(s[0], s[1], n, "in")
     return {"schema": "bas-wiresheet/1", "id": "parity", "name": "parity", "mode": "monitoring", "revision": 1, "blocks": blocks, "wires": wires}
 
 

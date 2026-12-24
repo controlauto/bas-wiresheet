@@ -24,7 +24,7 @@ POINT_LIMITS = {"IN": 64, "OUT": 64, "VAR": 128}
 COMPARE_OPS = {">": ">", ">=": ">=", "<": "<", "<=": "<=", "==": "=", "!=": "<>"}
 LOCAL_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,19}$")
 T3000_BLOCKS = {"t3_read", "t3_write", "edge", "counter", "alarm", "cb_local_read", "cb_local_write", "modbus_read", "modbus_write", "constant", "compare", "and", "or", "not", "on_delay", "off_delay", "status_display", "xor", "latch", "range_check",
-                "add", "subtract", "multiply", "divide", "minimum", "maximum", "absolute", "limit", "scale", "hysteresis", "select", "pi", "trim_respond", "toggle", "heartbeat", "activity_monitor"}
+                "add", "subtract", "multiply", "divide", "minimum", "maximum", "absolute", "limit", "scale", "hysteresis", "select", "pi", "trim_respond", "toggle", "heartbeat", "activity_monitor", "previous_scan"}
 # Modbus RTU points of any device on the controller's RS-485 port in Modbus Master mode. Control Basic remote point
 # syntax <panel>.<slave id>.<type><register> (T3000 CM5 point type names; compiled and listed back by T3000's own code).
 MODBUS_TYPES = {
@@ -106,6 +106,11 @@ def rx_ref(name: str):
     return re.compile(rf"(?<![A-Z0-9_.]){re.escape(name)}(?![A-Z0-9_])")
 
 
+def _whole(expr: str) -> str:
+    """Pattern of an expression as a whole: VAR1 is not part of VAR10."""
+    return rf"(?<![A-Z0-9_.]){re.escape(expr)}(?![A-Z0-9_])"
+
+
 class _Gen:
     def __init__(self, sheet: dict, guard: Guard) -> None:
         self.sheet, self.guard = sheet, guard
@@ -147,6 +152,7 @@ class _Gen:
         # sheets with HVAC application blocks: a result read by several blocks is worked out once (code size limit)
         self.compact = False
         self.activity_vars: dict[str, tuple] = {}
+        self.previous: dict[str, str] = {}  # Last Scan Value blocks in use -> their variable
         self.holder: dict[str, str] = {}
 
     def err(self, code: str, message: str, block: str | None = None, param: str | None = None) -> None:
@@ -457,6 +463,13 @@ class _Gen:
                 self.emit(f"IF {self.input(bid, 'reset')} THEN {wn} = 0")
             self.state_map[bid] = {"kind": "var_num", "var": wn}
             return wn
+        if t == "previous_scan":
+            # the variable still holds what the end of the scan before left in it (see store_previous)
+            w = self.take_work(bid)
+            flag = p.get("value_type") == "boolean"
+            self.state_map[bid] = {"kind": "var_bool" if flag else "var_num", "var": w}
+            self.previous[bid] = w
+            return f"( {w} > 0 )" if flag else w
         if t == "heartbeat":
             w = self.take_work(bid)
             self.state_map[bid] = {"kind": "var_num", "var": w}
@@ -623,6 +636,8 @@ class _Gen:
         if self._node_stack:
             line = (self.blocks[self._node_stack[0]].get("seq") or [None])[0]
         for dst in self.readers.get(key, ()):
+            if (self.blocks.get(dst) or {}).get("type") == "previous_scan":
+                return True  # read once more on the last lines of the program
             if dst in self.done or dst in self._node_stack or any(k[0] == dst for k in self.memo):
                 continue
             d = self.blocks.get(dst) or {}
@@ -655,10 +670,11 @@ class _Gen:
                         new = w
                 self.memo[key] = new
                 if new != expr:
-                    text = text.replace(expr, new)  # this line reads the same values: use the stored copy too
+                    # this line reads the same values: use the stored copy too (never in place of the point it assigns)
+                    text = re.sub(rf"(?:(?:^|(?<=THEN )|(?<=ELSE )){re.escape(name)} = )|{_whole(expr)}", lambda m: m[0] if m[0].endswith(" = ") else new, text)
                 for k2, e2 in self.memo.items():
-                    if k2 != key and expr in e2 and len(e2) > len(expr):
-                        self.memo[k2] = e2.replace(expr, new)
+                    if k2 != key and len(e2) > len(expr):
+                        self.memo[k2] = re.sub(_whole(expr), lambda _: new, e2)
             for expr in [e for e, h in self.holder.items() if h == name or rx.search(e)]:
                 del self.holder[expr]
         self.emit(text)
@@ -890,6 +906,7 @@ class _Gen:
             order = sorted([("a", b) for b in roots] + [("w", b) for b, _ in targets], key=lambda x: (*seq(x[1]), x[0] == "w"))
             names = dict((b["id"], n) for b, n in targets)
             targets = []
+            self.hold_read_points()
             pending_rems = list(getattr(self, "rems", []))
             for kind, b in order:
                 while pending_rems and tuple(pending_rems[0].get("seq") or (0, 0)) <= seq(b):
@@ -901,9 +918,59 @@ class _Gen:
                     self.emit_write(b, names[b["id"]])
             for r in pending_rems:
                 self.emit(_rem_text(r.get("text", "")))
+            self.store_previous({})
             return
+        # what Last Scan Value blocks remember is worked out before the writes: a write may change a point it reads
+        sources: dict[str, str] = {}
+        if any(b.get("type") == "previous_scan" for b in self.blocks.values()):
+            for b, _ in targets:
+                self.input(b["id"], "in")  # finds the blocks in use
+            self.previous_sources(sources)
+            written = {n for _, n in targets if n}
+            for bid, src in list(sources.items()):
+                if any(rx_ref(n).search(src) for n in written):
+                    sources[bid] = self.put_aside(bid, src)
         for b, name in targets:
             self.emit_write(b, name)
+        self.store_previous(sources)
+
+    def hold_read_points(self) -> None:
+        """Editable copies assign points in place. A read block gives the value from the start of the scan, wherever its
+        readers are written: noted as read before any assignment, assign() keeps that value while someone still needs it."""
+        for b in self.blocks.values():
+            if b.get("type") == "t3_read" and self.readers.get((b["id"], "value")) and parse_point((b.get("params") or {}).get("point")):
+                self.output(b["id"], "value")
+
+    def previous_sources(self, sources: dict[str, str]) -> None:
+        """Work out what every Last Scan Value block has to remember; one of them may feed another."""
+        while True:
+            todo = [bid for bid in self.previous if bid not in sources]
+            if not todo:
+                return
+            for bid in todo:
+                sources[bid] = self.input(bid, "in")
+
+    def store_previous(self, sources: dict[str, str]) -> None:
+        """Last lines of the program: remember this scan's values for the next one. A value that reads a variable this
+        step (or a write) changes was put aside before."""
+        self.previous_sources(sources)
+        own = set(self.previous.values())
+        for bid in list(self.previous):
+            if any(rx_ref(w).search(sources[bid]) for w in own if w != self.previous[bid]):
+                sources[bid] = self.put_aside(bid, sources[bid])
+        for bid, w in self.previous.items():
+            self._store(bid, w, sources[bid])
+
+    def _store(self, bid: str, w: str, source: str) -> None:
+        if (self.blocks[bid].get("params") or {}).get("value_type") == "boolean":
+            self.emit(f"IF {source} THEN {w} = 1 ELSE {w} = 0")
+        elif source != w:
+            self.emit(f"{w} = {source}")
+
+    def put_aside(self, bid: str, source: str) -> str:
+        t = self.take_work(bid)
+        self._store(bid, t, source)
+        return f"( {t} > 0 )" if (self.blocks[bid].get("params") or {}).get("value_type") == "boolean" else t
 
     def emit_write(self, b: dict, name: str | None) -> None:
         if True:

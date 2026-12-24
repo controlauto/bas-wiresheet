@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.15.0
+
+Programs that can be read, a check against the controller, and feedback loops. The sheet format does not change and
+no sheet has to be saved again.
+
+**Fixed: a lost assignment in edited copies.** In an editable copy of a controller program, when an added block used the
+value a point had *before* the program assigned it, the compiled program assigned a work variable instead of the point
+(`WK1 = VAR101` in place of `VAR11 = VAR101`). Copies that were not changed in that way compile exactly as before. If
+such a copy was sent to a controller with an earlier version, open it again and compare it with *Send to Controller*.
+
+**Steps view.** *Steps | Blocks* in the toolbar (or `V`). Steps shows what the program does as numbered steps in words
+instead of blocks and wires; sheets made from a controller program open in it. It is a view only: the sheet, its blocks
+and their positions stay as they are.
+1. One step per program line or group of lines, in program order: "When ... / if ... / otherwise".
+2. Assignments with the same condition share one step.
+3. "Reached" and "IF ->" are gone: every step says its condition.
+4. A long condition used by several steps gets a name (Condition A, line 420) and its own step; a single comparison is
+   always written out, with the line where it was checked.
+5. Comparisons read as `=`, `≠`, `≤`, with NOT folded in and repeated conditions removed.
+6. The inspector says when a point keeps its value.
+7. Point names come without the equipment name they all share; the point number is always shown.
+8. The program's comments are section titles.
+9. An outline with sections, steps and a filter replaces the block library.
+10. No wires until a step is selected.
+11. Selecting a step shows what feeds it (blue) and what uses it (amber).
+12. Simulation and Live Monitoring show values in the text, a dot for each condition, and dim the steps that do not run.
+13. Click a point or value to inspect it; double-click a fixed value to change it.
+14. Programs open at a readable size on the first step.
+
+**Everywhere**
+
+15. *In Words*: the inspector explains the selected block in one sentence. Block ID and tracing moved below.
+16. Controller faceplates of generated sheets show only the terminals the program uses (*View > Only Used Terminals*).
+17. Plain block names on generated sheets ("Set VAR29", "Line 30 runs when") and `≠`, `≤`, `≥` on Compare.
+18. *Save Draft* is highlighted only when there is something to save.
+19. The sheet list is grouped by controller, in program order.
+20. A short note explains how to read the steps; the simulator lists points with their names; the documentation export
+    has the program in words.
+
+**Same as controller?** Opening a T3000 sheet reads its program from the controller, once and read only, and the header
+says whether it is the program the sheet shows: same, stopped, different, not on the controller, or not read. Click it
+for the details, to check again, or to open the current program as a new sheet.
+
+**Last Scan Value** (Logic). A wire can now lead back to a block that feeds it, through this block: it gives the value
+from the scan before (0 or Off on the first scan). Use it for seal-ins, counting, or comparing with the previous value.
+Drawing a wire that closes a loop adds the block by itself. It works in the panel, Home Assistant, Node-RED and on
+T3000 controllers, where it takes one work variable (a local variable in editable copies). Loops without it are still
+an error.
+
 ## 0.14.0
 
 An easier wire sheet. Everything here is about how a sheet is shown and edited: the sheet format, the compiler and the

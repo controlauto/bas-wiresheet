@@ -19,6 +19,10 @@ import {
   findBlocks, neighbours, sameEdit, hasImportLayout, programLayout, placeNodes, pushRecent, constantText, constantName,
 } from "./view.js";
 import { Menu, ContextMenu, Palette, FindBar, InlineValue, SetValue, ConstantPill, SHORTCUTS } from "./Canvas.jsx";
+import { buildSteps, stepsLayout, commonPrefix, cardText, OP_TEXT } from "./steps.js";
+import { StepCard, StepLink, Frames, Outline, InWords } from "./Steps.jsx";
+import { sheetGroups, plainLabel, closesLoop } from "./view.js";
+import { ControllerMatch, MatchDialog, useControllerMatch } from "./Match.jsx";
 import { traceSignal } from "./trace.js";
 import { CompareDialog, DraftConflictDialog, ExposeDialog, FindSheetDialog, ReconcileDialog, isDraftConflict } from "./Ops.jsx";
 import SCENARIOS from "./scenarios.js";
@@ -52,7 +56,7 @@ export const CATEGORY_STYLE = {
 export const BLOCK_ICON = {
   entity_input: "⇢", constant: "#", compare: "≷", and: "&", or: "≥1", not: "¬", xor: "=1", latch: "SR", edge: "↑⎍",
   on_delay: "T→", off_delay: "→T", data_freshness: "◷", status_display: "▣", alarm: "⚠", range_check: "⟦ ⟧",
-  t3_read: "⇥", t3_write: "⇤", t3_panel_in: "▥⇥", t3_panel_out: "⇤▥", modbus_read: "MB⇥", modbus_write: "MB⇤", cb_unmapped: "?", cb_local_read: "L⇥", cb_local_write: "L⇤",
+  previous_scan: "z⁻¹", t3_read: "⇥", t3_write: "⇤", t3_panel_in: "▥⇥", t3_panel_out: "⇤▥", modbus_read: "MB⇥", modbus_write: "MB⇤", cb_unmapped: "?", cb_local_read: "L⇥", cb_local_write: "L⇤",
   add: "+", subtract: "−", multiply: "×", divide: "÷", minimum: "min", maximum: "max", absolute: "|x|",
   limit: "⊓", scale: "⤢", hysteresis: "⌇", select: "⇋", pi: "PI", counter: "Σn", average: "x̄", rate: "Δ/t", ramp: "⟋",
   vav_reheat: "▥", duct_static_reset: "⇅P", sat_reset: "⇅T", hydronic_dp_reset: "⇅dP", pump_dp_control: "⟳P", filter_dp_alarm: "▤!",
@@ -122,7 +126,7 @@ function BlockNode({ id, data, selected }) {
         <div className="blk-sub">Delay {b.params && b.params.delay_s} s{out && out.state.remaining_s != null ? ` · ${Math.ceil(out.state.remaining_s)} s left` : ""}</div>
       )}
       {b.type === "constant" && <div className="blk-sub mono">{String(b.params && b.params.value)} {b.params && b.params.unit}</div>}
-      {b.type === "compare" && <div className="blk-sub mono">A {b.params && b.params.op} B</div>}
+      {b.type === "compare" && <div className="blk-sub mono">A {OP_TEXT[b.params && b.params.op] || ">"} B</div>}
       {(b.type === "t3_read" || b.type === "t3_write") && <div className="blk-sub mono" data-testid={`pt-number-${id}`}>{b.params && b.params.point ? String(b.params.point).toUpperCase() : "No point selected"}</div>}
       {(b.type === "modbus_read" || b.type === "modbus_write") && <div className="blk-sub mono" data-testid={`mb-${id}`}>ID {b.params.slave} · {MB_SHORT[b.params.register_type] || b.params.register_type} {b.params.address}{b.params.scale !== undefined && Number(b.params.scale) !== 1 ? ` · ×${b.params.scale}` : ""}</div>}
       {b.type === "cb_unmapped" && <div className="blk-sub mono" style={{ whiteSpace: "pre-wrap", maxWidth: 260 }}>{b.params.code}</div>}
@@ -269,8 +273,8 @@ function PanelNode({ id, data, selected }) {
   return <Faceplate id={id} block={data.block} selected={selected} c={c} />;
 }
 
-const nodeTypes = { bas: BlockNode, panel: PanelNode };
-const edgeTypes = { bas: BasEdge };
+const nodeTypes = { bas: BlockNode, panel: PanelNode, step: StepCard };
+const edgeTypes = { bas: BasEdge, link: StepLink };
 const GRID = [10, 10];
 
 /* ======================= inspector ======================= */
@@ -340,7 +344,7 @@ function blockTitle(b, def, c, id) {
   // the summary shown below the title (A > B, Delay 60 s, 0 to 100...) never doubles as the title
   const summary = { compare: `A ${p.op} B`, on_delay: `Delay ${p.delay_s} s`, off_delay: `Delay ${p.delay_s} s`, limit: `${p.low} to ${p.high}`,
     hysteresis: `On ≥ ${p.on_above} · Off ≤ ${p.off_below}`, range_check: `${p.low} … ${p.high}`, cb_unmapped: p.code }[b.type];
-  return { text: own(b.label, [summary]) || own(p.label, [summary]) || def.label || id };
+  return { text: own(plainLabel(b), [summary]) || own(p.label, [summary]) || def.label || id };
 }
 
 function pointName(points, point) {
@@ -373,8 +377,7 @@ function BlockInspector({ node, onParam, onLabel, onDelete }) {
     <div className="insp">
       <h3>{def.label}</h3>
       <div className="muted small">{def.description}</div>
-      <div className="kv"><span>Block ID</span><b className="mono">{node.id}</b></div>
-      <label className="field"><span>Block Name</span><input value={b.label || ""} disabled={ro} onChange={(e) => onLabel(e.target.value)} data-testid="insp-block-name" /></label>
+      <label className="field"><span>Block Name</span><input value={plainLabel(b) || ""} disabled={ro} onChange={(e) => onLabel(e.target.value)} data-testid="insp-block-name" /></label>
       {def.macro && c.t3Instance && def.params.some((p) => p.ha) && <div className="row">
         <button className="btn sm" disabled={ro} onClick={() => c.openExpose(node.id)} data-testid="expose-open">Expose to Home Assistant…</button>
         {b.expose && Object.keys(b.expose).length > 0 && <span className="chip ok small">{Object.keys(b.expose).length} exposed</span>}</div>}
@@ -414,7 +417,8 @@ function BlockInspector({ node, onParam, onLabel, onDelete }) {
         </div>
       )}
       {issues.length > 0 && <IssueList issues={issues} />}
-      {!ro && <button className="btn danger" onClick={onDelete}>Delete Block</button>}
+      {!ro && onDelete && <button className="btn danger" onClick={onDelete}>Delete Block</button>}
+      <div className="kv small"><span>Block ID</span><b className="mono">{node.id}</b></div>
     </div>
   );
 }
@@ -541,7 +545,7 @@ function useSimulation(sheet, active) {
   return api;
 }
 
-function SimPanel({ sim, sheet }) {
+function SimPanel({ sim, sheet, label }) {
   const s = sim.state;
   const [manual, setManual] = useState({});
   if (!s) return null;
@@ -569,7 +573,7 @@ function SimPanel({ sim, sheet }) {
       {s.scenario && <div className="muted small">{s.scenario.description}</div>}
       {sheet.mode === "t3000" && <table className="simtab" data-testid="sim-t3-points"><thead><tr><th>Controller Point</th><th>Simulated Value</th></tr></thead>
         <tbody>{[...new Set([...RT.expandPanels(sheet).sheet.blocks.filter((b) => b.type === "t3_read" && b.params.point).map((b) => b.params.point.toUpperCase()), ...sheet.blocks.filter((b) => b.type === "modbus_read").map((b) => RT.modbusKey(b.params))])].map((pt) => (
-          <tr key={pt}><td className="mono">{pt}</td><td><input type="number" step="any" className="mono" key={`${pt}:${(s.points || {})[pt] ?? 0}`} defaultValue={(s.points || {})[pt] ?? 0} onChange={(ev) => { if (ev.target.value !== "") sim.point(pt, Number(ev.target.value)); }} data-testid={`sim-point-${pt}`} /></td></tr>
+          <tr key={pt}><td><span className="mono">{pt}</span> <span className="muted">{label(pt)}</span></td><td><input type="number" step="any" className="mono" key={`${pt}:${(s.points || {})[pt] ?? 0}`} defaultValue={(s.points || {})[pt] ?? 0} onChange={(ev) => { if (ev.target.value !== "") sim.point(pt, Number(ev.target.value)); }} data-testid={`sim-point-${pt}`} /></td></tr>
         ))}</tbody></table>}
       <table className="simtab">
         <thead><tr><th>Entity</th><th>Write Mode</th><th>Omit last_reported</th><th>Current</th><th>Manual State</th><th></th></tr></thead>
@@ -641,6 +645,7 @@ function Modal({ title, children, onClose, actions }) {
 }
 
 /* ======================= main editor ======================= */
+const STEP_W = 400;
 const positionsOf = (ns) => ns.map((n) => `${n.id}:${n.position.x},${n.position.y}`).join("|");
 const readList = (k) => { try { const v = JSON.parse(localStorage.getItem(`bas_wiresheet.${k}`)); return Array.isArray(v) ? v.filter((x) => typeof x === "string") : []; } catch { return []; } };
 const writeList = (k, v) => { try { localStorage.setItem(`bas_wiresheet.${k}`, JSON.stringify(v)); } catch { /* ignore */ } return v; };
@@ -838,6 +843,8 @@ function Editor({ hass, boot, initialSheet }) {
     if (mode !== MODE.LIVE || !sheet || !meta || meta.mode !== "t3000" || t3Imported) { setT3Build(null); return; }
     ws({ type: "bas_wiresheet/t3_compile", sheet }).then((r) => setT3Build(r)).catch(() => setT3Build(null));
   }, [mode, sheetId, t3Imported]); // eslint-disable-line
+  // Does the controller run what this sheet shows? One read when the sheet is opened or saved (read only)
+  const match = useControllerMatch({ ws, sheet, meta, imported: t3Imported, version: info && info.id === sheetId ? info.draft_version : null, opened, dirty });
   // Live values of points that have no Home Assistant entity (for example a controller added by IP): read straight
   // from the controller every 5 s (read only) and used like the entity values
   const sheetPoints = useMemo(() => {
@@ -887,8 +894,11 @@ function Editor({ hass, boot, initialSheet }) {
   const undo = () => { const h = hist.current; h.last = null; if (!h.past.length) return; h.future.push(snapshotState()); const p = h.past.pop(); setNodes(p.nodes); setEdges(p.edges); setMeta(p.meta); setDirty(true); };
   const redo = () => { const h = hist.current; h.last = null; if (!h.future.length) return; h.past.push(snapshotState()); const p = h.future.pop(); setNodes(p.nodes); setEdges(p.edges); setMeta(p.meta); setDirty(true); };
 
+  const hasLines = nodes.some((n) => Array.isArray(n.data.block.seq)); // made from a controller program
   const clipboard = useRef(null);
   const selectedNodes = nodes.filter((n) => n.selected);
+  const stepsOn = !!(meta && (hasLines ? view.steps : view.stepsOwn));
+  const fixed = readOnly || stepsOn; // blocks are added, moved and wired in the Blocks view
   const copySelected = () => {
     if (!selectedNodes.length) return false;
     const ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
@@ -898,7 +908,7 @@ function Editor({ hass, boot, initialSheet }) {
   };
   const pasteClipboard = () => {
     const c = clipboard.current;
-    if (readOnly || !c) return false;
+    if (fixed || !c) return false;
     pushHist();
     const copy = cloneSelection(c.nodes, c.edges, new Set(nodes.map((n) => n.id)), new Set(edges.map((e) => e.id)));
     setNodes((n) => [...n.map((x) => ({ ...x, selected: false })), ...copy.nodes]);
@@ -908,7 +918,7 @@ function Editor({ hass, boot, initialSheet }) {
     return true;
   };
   const deleteSelection = () => {
-    if (readOnly) return;
+    if (fixed) return;
     const multi = selectedNodes.length > 1 || edges.filter((e) => e.selected).length > 1 || (selectedNodes.length === 1 && !selection);
     if (multi) {
       const ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
@@ -935,24 +945,25 @@ function Editor({ hass, boot, initialSheet }) {
       const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
       const take = () => { e.preventDefault(); e.stopImmediatePropagation(); }; // Home Assistant has single-key shortcuts of its own
       const step = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] }[k];
-      if (step && !mod && !e.altKey && selectedNodes.length && !readOnly) { take(); const d = e.shiftKey ? 1 : 10; arrange((ns) => moveNodes(ns, new Set(selectedNodes.map((n) => n.id)), step[0] * d, step[1] * d), "nudge"); return; }
+      if (step && !mod && !e.altKey && selectedNodes.length && !fixed) { take(); const d = e.shiftKey ? 1 : 10; arrange((ns) => moveNodes(ns, new Set(selectedNodes.map((n) => n.id)), step[0] * d, step[1] * d), "nudge"); return; }
       if (mod && k === "f") { take(); setFinding(true); return; }
       if (mod && k === "s") { take(); if (sheet && mode === MODE.EDIT && !sheetLocked && role === "editor") saveDraft().catch((x) => notify(x.message, "bad")); return; }
       if (!mod && !e.altKey) {
         if (k === "escape") { if (menu) setMenu(null); else if (finding) setFinding(false); else if (traceStart) setTraceStart(null); else clearSelection(); return; }
         if (k === "/" && !readOnly) { take(); openPalette(); return; }
         if (k === "?") { take(); setDialog({ kind: "shortcuts" }); return; }
+        if (k === "v" && sheet) { take(); showSteps(!stepsOn); return; }
         if (k === "[") { take(); setView("library", !view.library); return; }
         if (k === "]") { take(); setView("inspector", !view.inspector); return; }
         if (k === "f") { take(); rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }); return; }
       }
       if ((e.ctrlKey || e.metaKey) && k === "z" && !e.shiftKey) { e.preventDefault(); if (!readOnly) undo(); }
       else if ((e.ctrlKey || e.metaKey) && (k === "y" || (k === "z" && e.shiftKey))) { e.preventDefault(); if (!readOnly) redo(); }
-      else if ((e.ctrlKey || e.metaKey) && k === "c") { if (copySelected()) e.preventDefault(); }
+      else if ((e.ctrlKey || e.metaKey) && k === "c") { if (!stepsOn && copySelected()) e.preventDefault(); }
       else if ((e.ctrlKey || e.metaKey) && k === "v") { if (pasteClipboard()) e.preventDefault(); }
-      else if ((e.ctrlKey || e.metaKey) && k === "d") { if (!readOnly && copySelected()) { e.preventDefault(); pasteClipboard(); } }
-      else if ((e.ctrlKey || e.metaKey) && k === "a") { if (nodes.length) { e.preventDefault(); setNodes((n) => n.map((x) => ({ ...x, selected: true }))); setSelection(null); } }
-      else if (k === "delete" || k === "backspace") { if ((selection || selectedNodes.length) && !readOnly) { e.preventDefault(); deleteSelection(); } }
+      else if ((e.ctrlKey || e.metaKey) && k === "d") { if (!fixed && copySelected()) { e.preventDefault(); pasteClipboard(); } }
+      else if ((e.ctrlKey || e.metaKey) && k === "a") { if (nodes.length && !stepsOn) { e.preventDefault(); setNodes((n) => n.map((x) => ({ ...x, selected: true }))); setSelection(null); } }
+      else if (k === "delete" || k === "backspace") { if ((selection || selectedNodes.length) && !fixed) { e.preventDefault(); deleteSelection(); } }
     };
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
@@ -967,7 +978,7 @@ function Editor({ hass, boot, initialSheet }) {
     const onDown = (e) => {
       const path = e.composedPath();
       const n = e.button === 0 && !path.some((x) => x.classList && x.classList.contains("react-flow__handle")) ? nodeIn(path) : null;
-      down = n ? { id: n.getAttribute("data-id"), x: e.clientX, y: e.clientY } : null;
+      down = n ? { id: n.getAttribute("data-id").split("#")[0], x: e.clientX, y: e.clientY } : null;
     };
     const onUp = (e) => {
       const d = down; down = null;
@@ -991,11 +1002,17 @@ function Editor({ hass, boot, initialSheet }) {
   const dragStart = useRef(null);
   const onNodesChange = (cs) => {
     const arr = cs.toArray ? cs.toArray() : cs;
+    if (stepsOn) { // cards are measured by React Flow; their sizes belong to this view only
+      const dim = arr.filter((c) => c.type === "dimensions" && c.dimensions);
+      if (dim.length) setStepSizes((o) => ({ of: opened, m: { ...(o.of === opened ? o.m : {}), ...Object.fromEntries(dim.map((c) => [c.id, c.dimensions])) } }));
+      return;
+    }
     const filtered = readOnly ? arr.filter((c) => c.type === "select" || c.type === "dimensions") : arr.filter((c) => c.type !== "remove");
     const set = new NodeChangeset(filtered);
     setNodes((n) => set.applyTo(n));
   };
   const onEdgesChange = (cs) => {
+    if (stepsOn) return;
     const arr = cs.toArray ? cs.toArray() : cs;
     const set = new EdgeChangeset(arr.filter((c) => c.type === "select"));
     setEdges((e) => set.applyTo(e));
@@ -1033,6 +1050,7 @@ function Editor({ hass, boot, initialSheet }) {
     if (readOnly) return;
     pushHist();
     const taken = new Set(edges.map((e) => e.id));
+    if (closesLoop(nodes, edges, c)) { connectLoop(c, taken); return; }
     // a faceplate terminal carries the value type of the block it is wired to (number or boolean)
     const portType = (nid, handle, dir) => {
       const n = nodeById[nid]; if (!n) return null;
@@ -1047,6 +1065,15 @@ function Editor({ hass, boot, initialSheet }) {
     if (src && src.data.block.type === "t3_panel_in") pinSet(c.source, c.sourceHandle, portType(c.target, c.targetHandle, "inputs"));
     // an input accepts one wire: replace the existing one
     setEdges((e) => [...e.filter((x) => !(x.target === c.target && x.targetHandle === c.targetHandle)), { ...c, id: newId("w", taken), type: "bas" }]);
+  };
+  /** A wire back to a block that feeds this one: the loop needs the value from the scan before, so that block goes in between. */
+  const connectLoop = (c, taken) => {
+    const a = nodeById[c.source], b = nodeById[c.target], t = typeAt(a, c.sourceHandle) === "boolean" ? "boolean" : "number";
+    const id = newId("previous", new Set(nodes.map((n) => n.id))), position = { x: Math.round((a.position.x + b.position.x) / 20) * 10, y: Math.round((Math.max(a.position.y, b.position.y) + 140) / 10) * 10 };
+    const w1 = newId("w", taken); taken.add(w1);
+    setNodes((ns) => [...ns, { id, type: "bas", position, data: { block: { id, type: "previous_scan", label: catalog.blocks.previous_scan.label, params: { ...defaultParams(catalog, "previous_scan"), value_type: t }, position } } }]);
+    setEdges((e) => [...e.filter((x) => !(x.target === c.target && x.targetHandle === c.targetHandle)), { id: w1, source: c.source, sourceHandle: c.sourceHandle, target: id, targetHandle: "in", type: "bas" }, { id: newId("w", taken), source: id, sourceHandle: "out", target: c.target, targetHandle: c.targetHandle, type: "bas" }]);
+    notify("This wire closes a loop: a Last Scan Value block was added in it", "warn");
   };
   const onDrop = (e) => {
     e.preventDefault();
@@ -1079,7 +1106,7 @@ function Editor({ hass, boot, initialSheet }) {
     setNodes((n) => [...n, { id, type: "bas", position, data: { block: { id, type: "constant", label: "Constant", params: { ...defaultParams(catalog, "constant"), value_type: t, value }, position } } }]);
     setEdges((e) => [...e.filter((x) => !(x.target === nid && x.targetHandle === port)), { id: newId("w", new Set(e.map((x) => x.id))), source: id, sourceHandle: "value", target: nid, targetHandle: port, type: "bas" }]);
   };
-  const openPalette = (at, from) => { if (readOnly) return; const box = wrapper.current.querySelector(".canvas").getBoundingClientRect(); setMenu(null); setPalette({ at: at || pointer.current || { x: box.left + box.width / 2, y: box.top + box.height / 3 }, from }); };
+  const openPalette = (at, from) => { if (readOnly) return; if (stepsOn) { showSteps(false); notify("Blocks view: double-click the canvas to add a block"); return; } const box = wrapper.current.querySelector(".canvas").getBoundingClientRect(); setMenu(null); setPalette({ at: at || pointer.current || { x: box.left + box.width / 2, y: box.top + box.height / 3 }, from }); };
   /** Move blocks as one undoable change; hidden constants go with the blocks that use them. */
   const arrange = (fn, key) => { pushHist(key); setNodes((ns) => carryConstants(ns, fn(ns), edges, inline.hidden)); };
   const updateBlock = (id, fn, key) => { pushHist(key); setNodes((n) => n.map((x) => (x.id === id ? { ...x, data: { block: fn({ ...x.data.block, params: { ...x.data.block.params } }) } } : x))); };
@@ -1105,12 +1132,13 @@ function Editor({ hass, boot, initialSheet }) {
     if (kind === "block") {
       if (!nodes.some((n) => n.id === id)) return false;
       selectNode(id);
-      rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 });
+      if (stepsOn) goStep(steps.host.get(id)); else rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 });
       return true;
     }
     const e = edges.find((x) => x.id === id);
     if (!e) return false;
     setSelection({ kind: "edge", id });
+    if (stepsOn) { goStep(steps.host.get(e.target) || steps.host.get(e.source)); return true; }
     rf.fitView({ nodes: [...shownAs(e.source), { id: e.target }], padding: 0.4, maxZoom: 1.2, duration: 300 });
     return true;
   };
@@ -1162,11 +1190,11 @@ function Editor({ hass, boot, initialSheet }) {
   // ---- wire auto-routing (orthogonal, around blocks, separated lanes) ----
   const [wireStyle, setWireStyle] = useState(() => { try { return localStorage.getItem("bas_wiresheet.wire_style") || "routed"; } catch { return "routed"; } });
   useEffect(() => { try { localStorage.setItem("bas_wiresheet.wire_style", wireStyle); } catch { /* ignore */ } }, [wireStyle]);
-  const nodeIds = useMemo(() => shownNodes.map((n) => n.id), [shownNodes]);
+  const nodeIds = useMemo(() => (stepsOn ? [] : shownNodes.map((n) => n.id)), [shownNodes, stepsOn]);
   const internals = useInternalNodes(nodeIds);
   useEffect(() => {
     const fit = fitPending.current === opened, pack = packPending.current === opened;
-    if (!opened || !(fit || pack) || !internals.length || internals.length !== shownNodes.length) return;
+    if (stepsOn || !opened || !(fit || pack) || !internals.length || internals.length !== shownNodes.length) return;
     // measured, and measured as blocks of this sheet: two sheets can use the same block ids
     if (!internals.every((n, i) => n.measured && n.measured.width && n.data.block === shownNodes[i].data.block)) return;
     if (pack) {
@@ -1182,7 +1210,7 @@ function Editor({ hass, boot, initialSheet }) {
     rf.fitView({ padding: 0.1, maxZoom: 1 });
   });
   const dragging = nodes.some((n) => n.dragging);
-  const geometry = useMemo(() => (wireStyle === "curved" ? null : wireGeometry(internals, shownEdges)), [internals, shownEdges, wireStyle]);
+  const geometry = useMemo(() => (wireStyle === "curved" || stepsOn ? null : wireGeometry(internals, shownEdges)), [internals, shownEdges, wireStyle, stepsOn]);
   const [routes, setRoutes] = useState({});
   const routeKey = useRef("");
   useEffect(() => {
@@ -1196,7 +1224,6 @@ function Editor({ hass, boot, initialSheet }) {
   }, [geometry, dragging]);
   // Constants drawn another way take another room: lay the sheet out again, unless blocks were moved since the last time
   const constantsAs = (v) => { if (packed.current && packed.current === positionsOf(nodes)) packPending.current = opened; setView("constants", v); };
-  const hasLines = nodes.some((n) => Array.isArray(n.data.block.seq));
   const programOrder = () => { if (readOnly || !hasLines) return; const pos = programLayout(shownNodes, shownEdges); arrange(() => placeNodes(nodes, edges, inline.hidden, pos)); setTimeout(() => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }), 350); };
   const tidy = () => {
     if (readOnly || !nodes.length) return;
@@ -1272,7 +1299,66 @@ function Editor({ hass, boot, initialSheet }) {
   const focus = useMemo(() => (view.highlight && selectedId ? neighbours(selectedId, edges) : null), [view.highlight, selectedId, edges]);
   const setConstant = (id, v) => updateBlock(id, (b) => { b.params.value = v; return b; });
   const toggleFold = (id) => setUnfolded((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n; });
-  const ctx = { view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
+  const ctx = { onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
+
+  // ---- Steps view: cards worked out from the blocks; it never changes the sheet or where its blocks are ----
+  const blockKey = useMemo(() => JSON.stringify([nodes.map((n) => { const b = n.data.block; return [b.id, b.type, b.params, b.assign, b.keep, b.seq, hasLines ? 0 : n.position.y]; }), edges.map((e) => [e.source, e.sourceHandle, e.target, e.targetHandle]), meta && meta.t3000 && meta.t3000.rems]), [nodes, edges, meta, hasLines]);
+  const steps = useMemo(() => buildSteps(nodes.map((n) => ({ ...n.data.block, position: n.position })), edges, { catalog, rems: (meta && meta.t3000 && meta.t3000.rems) || [] }), [blockKey, catalog]); // eslint-disable-line
+  const labelOf = useMemo(() => {
+    const m = {};
+    nodes.forEach((n) => { const b = n.data.block, p = b.params || {}, pt = b.type === "entity_input" ? p.entity_id : String(p.point || p.name || "").toUpperCase(); if (pt && /^(t3_|cb_local|entity_input|modbus)/.test(b.type)) { const t = blockTitle(b, catalog.blocks[b.type] || { label: "" }, ctx, b.id); if (!t.none && t.text !== (catalog.blocks[b.type] || {}).label && t.text.toUpperCase() !== pt) m[pt] = t.text; } if (PANEL_TYPES[b.type]) edges.forEach((e) => { const pin = e.source === b.id ? e.sourceHandle : e.target === b.id ? e.targetHandle : null; if (pin && pointLabel(pin)) m[pin] = pointLabel(pin); }); });
+    nodes.forEach((n) => { const a = n.data.block.assign; if (a && !m[a] && pointLabel(a)) m[a] = pointLabel(a); });
+    const pre = commonPrefix(Object.values(m));
+    return { get: (p) => { const l = m[p] || ""; return pre && l.toUpperCase().startsWith(`${pre} `) ? l.slice(pre.length + 1) : l; } };
+  }, [blockKey, catalog, pointLabel, hass.states]); // eslint-disable-line
+  const wireOf = useMemo(() => { const m = {}; edges.forEach((e) => { m[`${e.source}:${e.sourceHandle}`] = m[`${e.source}:${e.sourceHandle}`] || e.id; }); return m; }, [edges]);
+  const valueAt = (id, port) => { if (!snapshot) return null; const b = snapshot.blocks[id]; return (b && b.outputs && b.outputs[port]) || (wireOf[`${id}:${port}`] && snapshot.wires[wireOf[`${id}:${port}`]]) || null; };
+  const titleOf = (b) => (b ? blockTitle(b, catalog.blocks[b.type] || { label: b.type }, ctx, b.id).text : "");
+  const selCard = selection && selection.kind === "node" ? (selection.pin && steps.cards.some((c) => c.id === `${selection.id}#${selection.pin}`) ? `${selection.id}#${selection.pin}` : steps.host.get(selection.id)) : null;
+  // tracing in the Steps view follows the steps: blocks shared by several steps would light up all of them
+  const cardTrace = useMemo(() => {
+    if (!trace || !stepsOn) return null;
+    const st = trace.start, at = (st.pin && steps.cards.find((c) => c.id === `${st.id}#${st.pin}`) || {}).id || steps.host.get(st.id);
+    if (!at) return null;
+    const walk = (a, b) => { const seen = new Set(), q = [at]; while (q.length) { const x = q.pop(); steps.links.forEach((l) => { if (l[a] === x && !seen.has(l[b]) && l[b] !== at) { seen.add(l[b]); q.push(l[b]); } }); } return seen; };
+    return { at, up: walk("to", "from"), down: walk("from", "to") };
+  }, [trace, stepsOn, steps]);
+  const stepCtx = {
+    words: { label: labelOf.get, defOf: (id) => steps.simple.get(id), refName: (id, port) => steps.named.get(id) || (() => { const b = nodeById[id] && nodeById[id].data.block, d = b && catalog.blocks[b.type]; const o = d && d.outputs.length > 1 && d.outputs.find((x) => x.id === port); return `${titleOf(b) || id}${o ? ` · ${o.label}` : ""}`; })() },
+    blockOf: (id) => nodeById[id] && nodeById[id].data.block, title: titleOf, setConstant, canEdit: !readOnly, live: mode !== MODE.EDIT && !!snapshot,
+    selectedId, selectedCard: selCard, rowSelected: selectedId, rowPin: selection && selection.pin, value: valueAt,
+    bool: (id, port) => { const v = valueAt(id, port); return v && v.q === "good" ? (typeof v.v === "number" ? v.v !== 0 : v.v) : null; },
+    refText: (id) => { const c = steps.cards.find((x) => x.id === id); return c ? cardText(c, stepCtx.words) : ""; },
+    issues: (c) => [...c.members].flatMap((id) => issuesByBlock[id] || []),
+    trace: (c) => (!cardTrace ? "" : c.id === cardTrace.at ? "trace-start" : cardTrace.up.has(c.id) ? (cardTrace.down.has(c.id) ? "trace-both" : "trace-up") : cardTrace.down.has(c.id) ? "trace-down" : "trace-dim"),
+    params: (b) => (catalog.blocks[b.type] || { params: [] }).params.filter((p) => !p.id.startsWith("ha_") && !["value_type", "unit", "show"].includes(p.id)).map((p) => [p.label, (b.params || {})[p.id] ?? p.default]).filter(([, v]) => v !== undefined && v !== null && v !== "" && typeof v !== "object").map(([k, v]) => [k, String(v)]),
+    outputs: (b) => { const d = catalog.blocks[b.type] || { outputs: [] }, out = d.outputs.map((o) => [o.label, fmtPortValue(valueAt(b.id, o.id))]).filter(([, v]) => v).map(([k, v]) => [k, v.text]); const x = snapshot && snapshot.displays[b.id]; return x ? [["Shows", fmtValue(x.value)]] : out; },
+  };
+  const [stepSizes, setStepSizes] = useState({ of: 0, m: {} });
+  const sizesNow = stepSizes.of === opened ? stepSizes.m : {};
+  const sizeKey = steps.cards.map((c) => `${c.id}:${Math.round(((sizesNow[c.id] || {}).height || 0) / 4)}`).join("|");
+  const stepPlan = useMemo(() => stepsLayout(steps, (id) => ({ w: STEP_W, h: (sizesNow[id] || {}).height || 120 })), [steps, sizeKey]); // eslint-disable-line
+  const stepsReady = steps.cards.length > 0 && steps.cards.every((c) => sizesNow[c.id]);
+  const stepNodes = stepsOn ? steps.cards.map((c) => ({ id: c.id, type: "step", position: stepPlan.pos[c.id] || { x: 0, y: 0 }, ...(sizesNow[c.id] ? { measured: sizesNow[c.id] } : {}), draggable: false, connectable: false, selected: c.id === selCard, data: { card: c, s: stepCtx }, style: { width: STEP_W, ...(stepsReady ? {} : { opacity: 0 }) } })) : null;
+  // wires would repeat what the cards say: only the links of the selected card are drawn
+  const stepEdges = stepsOn && selCard ? steps.links.filter((l) => l.from === selCard || l.to === selCard).map((l) => ({ id: `l:${l.from}>${l.to}`, source: l.from, sourceHandle: "out", target: l.to, targetHandle: "in", type: "link", selectable: false, data: { w: STEP_W, dir: l.to === selCard ? "from" : "to" } })) : [];
+  const stepsSeen = useRef("");
+  useEffect(() => {
+    if (!stepsOn || !stepsReady || stepsSeen.current === String(opened)) return;
+    stepsSeen.current = String(opened);
+    const box = wrapper.current.querySelector(".canvas").getBoundingClientRect(), f = stepPlan.frames;
+    const w = Math.max(...f.map((q) => q.x + q.w)), h = Math.max(...f.map((q) => q.y + q.h)), fit = Math.min((box.width - 40) / w, (box.height - 40) / h);
+    const zoom = fit >= 0.8 ? Math.min(1, fit) : 0.9; // a large program opens at its first step, at a size that can be read
+    rf.setViewport({ x: 24, y: mode === MODE.EDIT ? 20 : 48, zoom });
+  });
+  const goStep = (cid) => { if (cid && stepPlan.pos[cid]) rf.fitView({ nodes: [{ id: cid }], padding: 0.5, maxZoom: 1, duration: 300 }); };
+  const pickStep = (cid) => { const [id, pin] = cid.split("#"); selectNode(id); if (pin) setSelection({ kind: "node", id, pin }); goStep(cid); };
+  const showSteps = (on) => {
+    if (on === stepsOn) return;
+    setMenu(null); setPalette(null); if (on) stepsSeen.current = "";
+    setView(hasLines ? "steps" : "stepsOwn", on);
+    if (!on && !packPending.current) fitPending.current = opened;
+  };
 
   const selNode = selection && selection.kind === "node" && nodeById[selection.id];
   const trendEntity = (() => {
@@ -1286,7 +1372,17 @@ function Editor({ hass, boot, initialSheet }) {
     }
     return null;
   })();
+  /** The program in words, section by section, for the documentation. */
+  const programWords = () => (hasLines ? steps.sections.map((sec) => ({ title: sec.text, lines: sec.cards.map((id) => { const c = steps.cards.find((x) => x.id === id); return { n: c.n, line: c.line, text: cardText(c, stepCtx.words) }; }) })) : []);
   const exportDocument = async () => {
+    if (!stepsOn) { await exportNow(); return; }
+    // the diagram of the document is drawn from the measured blocks: show them for a moment
+    showSteps(false);
+    for (let i = 0; i < 60 && !runSelected.current.ready; i++) await new Promise((res) => setTimeout(res, 100));
+    await new Promise((res) => setTimeout(res, 400));
+    try { await runSelected.current.exportNow(); } finally { runSelected.current.showSteps(true); }
+  };
+  const exportNow = async () => {
     const sizes = Object.fromEntries(nodes.map((n) => [n.id, { w: (n.measured && n.measured.width) || n.width || 200, h: (n.measured && n.measured.height) || n.height || 80 }]));
     let t3Build = null;
     if (sheet.mode === "t3000" && !(sheet.t3000 && sheet.t3000.imported)) { try { t3Build = await ws({ type: "bas_wiresheet/t3_compile", sheet }); } catch { t3Build = null; } }
@@ -1294,7 +1390,7 @@ function Editor({ hass, boot, initialSheet }) {
     const g = wireGeometry(internals, shownEdges);
     const values = g ? edges.filter((e) => inline.wires.has(e.id)).map((e) => ({ at: g.ports[e.target] && g.ports[e.target]["t:" + e.targetHandle], port: e.targetHandle, text: constantText(nodeById[e.source].data.block) })).filter((v) => v.at) : [];
     const layout = g ? { rects: g.rects, routes: routeAll(g.rects, g.wires) || {}, hidden: inline.hidden, hiddenWires: inline.wires, values } : null;
-    const html = buildDocument({ sheet, sizes, layout, info, catalog: catalog && catalog.blocks, t3Build, t3Points, user: hass.user && hass.user.name, site: hass.config && hass.config.location_name });
+    const html = buildDocument({ words: programWords(), sheet, sizes, layout, info, catalog: catalog && catalog.blocks, t3Build, t3Points, user: hass.user && hass.user.name, site: hass.config && hass.config.location_name });
     const blob = new Blob([html], { type: "text/html" });
     const url = URL.createObjectURL(blob);
     const win = window.open(url, "_blank");
@@ -1317,8 +1413,8 @@ function Editor({ hass, boot, initialSheet }) {
   }).sort(([a], [b]) => (recent.includes(b) ? recent.length - recent.indexOf(b) : 0) - (recent.includes(a) ? recent.length - recent.indexOf(a) : 0))
     .map(([type, d]) => ({ type, label: d.label, description: d.description, category: d.category, icon: BLOCK_ICON[type] || "■", color: (CATEGORY_STYLE[d.category] || {}).color }));
   const describe = (b) => { const d = catalog.blocks[b.type]; return d ? `${d.label} ${blockTitle(b, d, ctx, b.id).text}` : b.type; };
-  const search = (q) => findBlocks(nodes, q, describe).map((n) => { const b = n.data.block, d = catalog.blocks[b.type], t = d ? blockTitle(b, d, ctx, b.id).text : b.type;
-    return { id: n.id, title: b.type === "constant" ? constantText(b) : t, detail: [d && d.label !== t ? d.label : "", b.params && (b.params.point || b.params.entity_id)].filter(Boolean).join(" · ") }; });
+  const search = (q) => (stepsOn && q.trim() ? steps.cards.filter((c) => { const t = `${cardText(c, stepCtx.words)} ${c.line ?? ""}`.toLowerCase(); return q.toLowerCase().split(/\s+/).filter(Boolean).every((x) => t.includes(x)); }).map((c) => ({ id: c.id, title: `${c.n}. ${c.kind === "name" && !c.simple ? c.name : cardText(c, stepCtx.words, true).slice(0, 70)}`, detail: c.line !== null ? `line ${c.line}` : "" })) : findBlocks(nodes, q, describe).map((n) => { const b = n.data.block, d = catalog.blocks[b.type], t = d ? blockTitle(b, d, ctx, b.id).text : b.type;
+    return { id: n.id, title: b.type === "constant" ? constantText(b) : t, detail: [d && d.label !== t ? d.label : "", b.params && (b.params.point || b.params.entity_id)].filter(Boolean).join(" · ") }; }));
   const nextIssue = () => { const l = errors.length ? errors : issues; if (!l.length) { clearSelection(); return; } issueAt.current = (issueAt.current + 1) % l.length; pickIssue(l[issueAt.current]); if (!l[issueAt.current].block && !l[issueAt.current].wire) clearSelection(); };
   const openMenu = (ev, kind, id) => {
     ev.preventDefault();
@@ -1327,6 +1423,11 @@ function Editor({ hass, boot, initialSheet }) {
     let items;
     if (kind === "node") {
       const val = ev.target.closest && ev.target.closest("[data-const]");
+      if (stepsOn) {
+        const sid = val ? val.getAttribute("data-const") : id; selectNode(sid);
+        items = [{ head: titleOf(nodeById[sid].data.block) }, { label: "Trace Signal", onClick: () => setTraceStart({ kind: "block", id: sid }), testid: "ctx-trace" }, { label: "Show in Blocks View", keys: "V", onClick: () => { showSteps(false); setTimeout(() => runSelected.current.locate(sid), 900); }, testid: "ctx-blocks" }];
+        setPalette(null); setMenu({ at, items }); return;
+      }
       const nid = val ? val.getAttribute("data-const") : id, b = nodeById[nid].data.block, many = selectedNodes.length > 1 && selectedNodes.some((n) => n.id === nid);
       if (!many) selectNode(nid);
       items = [{ head: many ? `${selectedNodes.length} blocks` : blockTitle(b, catalog.blocks[b.type] || { label: b.type }, ctx, nid).text },
@@ -1347,7 +1448,7 @@ function Editor({ hass, boot, initialSheet }) {
   };
   // the menu is built before the right-clicked block is selected: its commands use the selection of the latest render
   const runSelected = useRef({});
-  runSelected.current = { copy: copySelected, remove: deleteSelection, duplicate: () => { if (copySelected()) pasteClipboard(); } };
+  runSelected.current = { exportNow, showSteps, ready: internals.length > 0 && fitPending.current !== opened && packPending.current !== opened, locate: (id) => locateOnCanvas("block", id), copy: copySelected, remove: deleteSelection, duplicate: () => { if (copySelected()) pasteClipboard(); } };
   const alignItems = () => [{ head: "Align" }, ...[["left", "Left Edges"], ["right", "Right Edges"], ["top", "Top Edges"], ["column", "Space Evenly, Vertical"], ["row", "Space Evenly, Horizontal"]]
     .map(([how, label]) => ({ label, disabled: readOnly || selectedNodes.length < 2, title: selectedNodes.length < 2 ? "Select two or more blocks first" : "", testid: `align-${how}`, onClick: () => { const ids = new Set(selectedNodes.map((n) => n.id)); arrange((ns) => alignNodes(ns, ids, how)); } }))];
   const constantsHidden = nodes.filter((n) => n.data.block.type === "constant").length;
@@ -1362,11 +1463,11 @@ function Editor({ hass, boot, initialSheet }) {
         <header className="top">
           <div className="brand">BAS Wire Sheet</div>
           <select value={sheetId || ""} onChange={(e) => { if (leaveOk()) loadSheet(e.target.value); }} data-testid="sheet-select">
-            {sheets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            {sheetGroups(sheets).map((g) => <optgroup key={g.name} label={g.name}>{g.sheets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</optgroup>)}
           </select>
           <button className="btn sm" onClick={() => setDialog({ kind: "find" })} data-testid="find-sheet" title="Search sheets by name, BACnet instance or program">Find…</button>
-          {meta && <span className="mono muted">{meta.id}</span>}
           {imported && <span className="badge comm" data-testid="imported-badge" title="Generated from a controller program. It documents that program and cannot be loaded back.">From Program · Documentation</span>}
+          <ControllerMatch match={match} onOpen={() => setDialog({ kind: "match" })} />
           {meta && (meta.equipment || []).map((e) => <span key={e.tag} className="badge comm" title={`Since ${e.since} · ${e.source}`}>{e.tag} · Commissioning Pending</span>)}
           <div className="seg" role="tablist">
             {Object.values(MODE).map((m) => <button key={m} className={`seg-b ${mode === m ? "on" : ""}`} onClick={() => setMode(m)} data-testid={`mode-${m}`}>{m}</button>)}
@@ -1388,7 +1489,7 @@ function Editor({ hass, boot, initialSheet }) {
           ]} />
           <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importSheet(f); }} data-testid="import-file" />
           {role === "editor" && <>
-            <button className="btn primary" disabled={!sheet || mode !== MODE.EDIT || sheetLocked} onClick={saveDraft} title="Ctrl+S" data-testid="save-draft">Save Draft{dirty ? " *" : ""}</button>
+            <button className={`btn ${dirty ? "primary" : ""}`} disabled={!sheet || mode !== MODE.EDIT || sheetLocked} onClick={saveDraft} title="Ctrl+S" data-testid="save-draft">Save Draft{dirty ? " *" : ""}</button>
             <button className="btn" disabled={!sheet || errors.length > 0 || sheetLocked} onClick={() => setDialog({ kind: "commit" })} title={errors.length ? "Fix validation errors first" : ""} data-testid="save-revision">Save Revision</button>
           </>}
           <Menu label={`Revisions${latestRev ? ` (r${latestRev})` : ""}`} testid="menu-revisions" items={[
@@ -1399,26 +1500,31 @@ function Editor({ hass, boot, initialSheet }) {
               { label: "Publish to Production", disabled: true, title: production.reason, onClick: () => {} }] : []),
           ]} />
           <span className="sep" />
+          <div className="seg vw" role="group" aria-label="View of the sheet">
+            <button className={`seg-b ${stepsOn ? "on" : ""}`} disabled={!sheet} onClick={() => showSteps(true)} title="What the program does, step by step (V)" data-testid="view-steps">Steps</button>
+            <button className={`seg-b ${stepsOn ? "" : "on"}`} disabled={!sheet} onClick={() => showSteps(false)} title="Every block and wire: add, move and connect (V)" data-testid="view-blocks">Blocks</button></div>
           {role === "editor" && <>
             <button className="btn icon" disabled={mode !== MODE.EDIT || !hist.current.past.length} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="undo">↶</button>
             <button className="btn icon" disabled={mode !== MODE.EDIT || !hist.current.future.length} onClick={redo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="redo">↷</button>
-            <Menu label="Arrange" testid="menu-arrange" items={[
+            {!stepsOn && <Menu label="Arrange" testid="menu-arrange" items={[
               { label: "Tidy Layout", disabled: !sheet || readOnly || imported, onClick: tidy, testid: "tidy-layout", title: imported ? "Generated sheets keep the program layout" : "Arrange blocks left to right by signal flow (undo with Ctrl+Z)" },
               hasLines && { label: "Program Layout", disabled: !sheet || readOnly, onClick: programOrder, testid: "program-layout", title: "Program lines from top to bottom, without empty space (undo with Ctrl+Z)" },
-              { label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" }, "-", ...alignItems()]} />
+              { label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" }, "-", ...alignItems()]} />}
           </>}
           <Menu label="View" testid="menu-view" items={[
+            ...(stepsOn ? [] : [
             { label: "Compact Blocks", checked: view.compact, onClick: () => setView("compact", !view.compact), testid: "view-compact", title: "Less text on each block; the details are in tooltips and in the inspector" },
             { label: "Highlight Connections", checked: view.highlight, onClick: () => setView("highlight", !view.highlight), testid: "view-highlight" },
-            { label: "Auto-route Wires", checked: wireStyle !== "curved", onClick: () => setWireStyle(wireStyle === "curved" ? "routed" : "curved"), testid: "wire-style", title: "Orthogonal auto-routed wires, or curved wires" }, "-",
-            { label: "Block Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" },
+            { label: "Auto-route Wires", checked: wireStyle !== "curved", onClick: () => setWireStyle(wireStyle === "curved" ? "routed" : "curved"), testid: "wire-style", title: "Orthogonal auto-routed wires, or curved wires" },
+            hasLines && { label: "Only Used Terminals", checked: view.usedTerminals, onClick: () => setView("usedTerminals", !view.usedTerminals), testid: "view-terminals", title: "Controller faceplates of generated sheets show only the terminals the program uses" }, "-"]),
+            { label: stepsOn ? "Program Outline" : "Block Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" },
             { label: "Inspector", keys: "]", checked: view.inspector, onClick: () => setView("inspector", !view.inspector), testid: "view-inspector" },
             { label: "Map", checked: view.minimap, onClick: () => setView("minimap", !view.minimap), testid: "view-minimap" }, "-",
             { label: "Fit to Window", keys: "F", onClick: () => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }) },
             { label: "Shortcuts…", keys: "?", onClick: () => setDialog({ kind: "shortcuts" }), testid: "shortcuts" }]} />
-          <label className="tb-field" title="How constants are drawn. The sheet and the program stay the same.">Constants{constantsHidden ? ` (${constantsHidden})` : ""}
-            <select value={view.constants} onChange={(e) => constantsAs(e.target.value)} data-testid="view-constants"><option value="inline">On the input</option><option value="small">Small</option><option value="full">Full block</option></select></label>
-          <button className="btn" disabled={!sheet} onClick={() => setFinding(!finding)} title="Find a block on this sheet (Ctrl+F)" data-testid="find-block">Find Block</button>
+          {!stepsOn && <label className="tb-field" title="How constants are drawn. The sheet and the program stay the same.">Constants{constantsHidden ? ` (${constantsHidden})` : ""}
+            <select value={view.constants} onChange={(e) => constantsAs(e.target.value)} data-testid="view-constants"><option value="inline">On the input</option><option value="small">Small</option><option value="full">Full block</option></select></label>}
+          <button className="btn" disabled={!sheet} onClick={() => setFinding(!finding)} title="Find a block on this sheet (Ctrl+F)" data-testid="find-block">Find</button>
           {trace && <button className="btn trace-clear" onClick={() => setTraceStart(null)} title="Esc" data-testid="trace-clear">Clear Trace</button>}
           {role === "editor" && sheet && sheet.mode === "t3000" && <>
             <span className="sep" />
@@ -1432,7 +1538,8 @@ function Editor({ hass, boot, initialSheet }) {
           <button className={`vstate ${errors.length ? "bad" : issues.length ? "warn" : "ok"}`} onClick={nextIssue} title={issues.length ? "Go to the next problem" : ""} data-testid="validation">{errors.length ? `${errors.length} Validation Error(s) ›` : issues.length ? `${issues.length} Warning(s) ›` : "Validation Passed"}</button>
         </div>
         <div className={`main ${view.library ? "" : "no-lib"} ${view.inspector ? "" : "no-insp"}`}>
-          {view.library && <aside className="lib">
+          {view.library && stepsOn && <Outline steps={steps} s={stepCtx} onGo={pickStep} onHide={() => setView("library", false)} />}
+          {view.library && !stepsOn && <aside className="lib">
             <div className="pane-h">Block Library<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
             <input className="lib-search" placeholder="Search blocks" value={libFilter} onChange={(e) => setLibFilter(e.target.value)} data-testid="lib-search" />
             {(() => {
@@ -1469,39 +1576,43 @@ function Editor({ hass, boot, initialSheet }) {
           <section className={`canvas ${far ? "far" : ""} ${view.compact ? "compact" : ""}`} onPointerMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }} onPointerLeave={() => { pointer.current = null; }}
             onDoubleClick={(e) => { if (e.target.classList && e.target.classList.contains("react-flow__pane")) openPalette({ x: e.clientX, y: e.clientY }); }} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }} onDrop={onDrop}>
             {mode !== MODE.EDIT && <div className={`canvas-mode ${mode === MODE.SIM ? "sim" : "live"}`}>{mode === MODE.SIM ? "SIMULATION · values are simulated" : liveOk ? (liveSnap.controller ? `LIVE MONITORING · ${CONTROLLER_TEXT[liveSnap.controller] || liveSnap.controller}` : (liveSnap.runtime && liveSnap.runtime.host === "home-assistant" ? `LIVE MONITORING · running in Home Assistant · r${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago` : liveSnap.browser ? `LIVE MONITORING · calculated in this browser from Home Assistant states · timers started ${fmtAge(now - liveSnap.started_at)} ago` : `LIVE MONITORING · runtime rev ${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago`)) : "LIVE MONITORING · No live telemetry from the runtime"}</div>}
-            {!view.library && <button className="pane-tab left" onClick={() => setView("library", true)} title="Block Library ( [ )" data-testid="show-library">Library ›</button>}
+            {!view.library && <button className="pane-tab left" onClick={() => setView("library", true)} title="Show the left pane ( [ )" data-testid="show-library">{stepsOn ? "Program" : "Library"} ›</button>}
             {!view.inspector && <button className="pane-tab right" onClick={() => setView("inspector", true)} title="Inspector ( ] )" data-testid="show-inspector">‹ Inspector</button>}
-            {finding && <FindBar search={search} onGo={(id) => locateOnCanvas("block", id)} onClose={() => setFinding(false)} />}
-            <ReactFlow nodes={shownNodes} edges={shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+            {stepsOn && !steps.cards.length && <div className="st-empty">No steps yet. Add blocks in the Blocks view.<button className="btn primary" onClick={() => showSteps(false)}>Open Blocks</button></div>}
+            {stepsOn && view.stepsHint && steps.cards.length > 0 && <div className="st-hint" data-testid="steps-hint"><b>Steps</b> run from top to bottom, column by column. Click one to see what feeds it (blue) and what uses it (amber). <b>Blocks</b> shows the wiring.<button className="btn xs" onClick={() => setView("stepsHint", false)} data-testid="steps-hint-ok">Got it</button></div>}
+            {finding && <FindBar search={search} onGo={(id) => (stepsOn ? pickStep(id) : locateOnCanvas("block", id))} onClose={() => setFinding(false)} />}
+            <ReactFlow nodes={stepNodes || shownNodes} edges={stepsOn ? stepEdges : shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
               onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} onConnectEnd={onConnectEnd}
-              onNodeContextMenu={(ev, n) => openMenu(ev, "node", n.id)} onEdgeContextMenu={(ev, e) => openMenu(ev, "edge", e.id)} onPaneContextMenu={(ev) => openMenu(ev, "pane")}
+              onNodeContextMenu={(ev, n) => openMenu(ev, "node", n.id.split("#")[0])} onEdgeContextMenu={(ev, e) => openMenu(ev, "edge", e.id)} onPaneContextMenu={(ev) => openMenu(ev, "pane")}
               snapToGrid={view.snap} snapGrid={GRID} zoomOnDoubleClick={false} disableKeyboardA11y
               onNodeDragStart={() => { dragStart.current = snapshotState(); }}
               onNodeDragStop={() => { const was = dragStart.current; if (was) { hist.current.past.push(was); hist.current.future = []; hist.current.last = null; dragStart.current = null; setDirty(true); setNodes((ns) => carryConstants(was.nodes, ns, edges, inline.hidden)); } }}
-              onNodeClick={(ev, n) => { if (Date.now() - constClick.current < 500) return; const pk = pinClick.current; pinClick.current = null; setSelection({ kind: "node", id: n.id, ...(pk && pk.id === n.id && Date.now() - pk.at < 1000 ? { pin: pk.pin } : {}) }); }}
+              onNodeClick={(ev, n) => { if (Date.now() - constClick.current < 500) return; const pk = pinClick.current; pinClick.current = null; setSelection({ kind: "node", id: n.id.split("#")[0], ...(n.id.includes("#") ? { pin: n.id.split("#")[1] } : {}), ...(pk && pk.id === n.id && Date.now() - pk.at < 1000 ? { pin: pk.pin } : {}) }); }}
               onEdgeClick={(_, e) => setSelection({ kind: "edge", id: e.id })}
               onPaneClick={(ev) => { const path = ev.nativeEvent && ev.nativeEvent.composedPath ? ev.nativeEvent.composedPath() : []; if (path.some((el) => el.classList && (el.classList.contains("react-flow__node") || el.classList.contains("react-flow__edge")))) return; setSelection(null); }}
-              nodesDraggable={!readOnly} nodesConnectable={!readOnly} elementsSelectable deleteKeyCode={null}
+              nodesDraggable={!fixed} nodesConnectable={!fixed} elementsSelectable deleteKeyCode={null}
               minZoom={0.1} maxZoom={2.5} proOptions={{ hideAttribution: true }} fitView fitViewOptions={{ maxZoom: 1 }} colorMode="dark">
+              {stepsOn && stepsReady && <Frames frames={stepPlan.frames} />}
               <Background gap={20} size={1} color="#243041" />
               <Controls showInteractive={false} />
-              {view.minimap && <MiniMap pannable zoomable nodeColor={(n) => ((issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : (CATEGORY_STYLE[(catalog.blocks[n.data.block.type] || {}).category] || {}).color || "#3b4a5e")} maskColor="rgba(10,14,20,.7)" />}
+              {view.minimap && !stepsOn && <MiniMap pannable zoomable nodeColor={(n) => (!n.data.block /* a step, while the view changes */ ? "#3b4a5e" : (issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : (CATEGORY_STYLE[(catalog.blocks[n.data.block.type] || {}).category] || {}).color || "#3b4a5e")} maskColor="rgba(10,14,20,.7)" />}
             </ReactFlow>
           </section>
           {view.inspector && <aside className="insp-pane">
             <div className="pane-h">Inspector<button className="pane-x" onClick={() => setView("inspector", false)} title="Hide ( ] )" aria-label="Hide the inspector" data-testid="hide-inspector">›</button></div>
             {selNode ? (
               <>
-              <TraceControls node={selNode} pin={selection.pin && PANEL_TYPES[selNode.data.block.type] ? selection.pin : null} />
+              <InWords steps={steps} id={selNode.id} pin={selection.pin} s={stepCtx} onGo={stepsOn ? null : (cid) => { showSteps(true); setTimeout(() => runSelected.current.locate(cid.split("#")[0]), 700); }} />
               {selection.pin && PANEL_TYPES[selNode.data.block.type] && (
                 <TerminalPanel key={`${selNode.id}:${selection.pin}`} ws={ws} c={ctx} node={selNode} pin={selection.pin} edges={edges} canEdit={role === "editor"} TrendChart={TrendChart}
                   onPinType={(t) => updateBlock(selNode.id, (b) => { b.params.pins = { ...(b.params.pins || {}), [selection.pin]: t }; return b; })}
                   onReloadTable={() => setTableTick((x) => x + 1)} />
               )}
-              <BlockInspector node={selNode}
+              <Details key={`${selNode.id}:${stepsOn}`} fold={stepsOn && (!!selNode.data.block.assign || ["and", "or", "not"].includes(selNode.data.block.type))}><BlockInspector node={selNode}
                 onParam={(k, v) => updateBlock(selNode.id, (b) => { b.params[k] = v; return b; }, `${selNode.id}.${k}`)}
                 onLabel={(v) => updateBlock(selNode.id, (b) => { b.label = v; return b; }, `${selNode.id}#label`)}
-                onDelete={deleteSelection} />
+                onDelete={stepsOn ? null : deleteSelection} /></Details>
+              <TraceControls node={selNode} pin={selection.pin && PANEL_TYPES[selNode.data.block.type] ? selection.pin : null} />
               {trendEntity && <div className="insp"><TrendChart key={trendEntity} ws={ws} entityId={trendEntity} title={selNode.data.block.label || trendEntity} /></div>}
               </>
             ) : selEdge ? (
@@ -1509,6 +1620,7 @@ function Editor({ hass, boot, initialSheet }) {
             ) : meta ? (
               <div className="insp">
                 <h3>Sheet</h3>
+                <div className="kv"><span>Sheet ID</span><b className="mono">{meta.id}</b></div>
                 <label className="field"><span>Name</span><input value={meta.name} disabled={readOnly} onChange={(e) => { pushHist("meta.name"); setMeta({ ...meta, name: e.target.value }); }} /></label>
                 <label className="field"><span>Description</span><textarea rows={4} value={meta.description || ""} disabled={readOnly} onChange={(e) => { pushHist("meta.description"); setMeta({ ...meta, description: e.target.value }); }} /></label>
                 <div className="kv"><span>Mode</span><b>{sheet && sheet.mode === "t3000" ? "T3000 Program" : "Monitoring Only"}</b></div>
@@ -1526,7 +1638,7 @@ function Editor({ hass, boot, initialSheet }) {
         </div>
         {sheet && mode !== MODE.EDIT && (
           <div className="bottom">
-            {mode === MODE.SIM && <SimPanel sim={sim} sheet={sheet} />}
+            {mode === MODE.SIM && <SimPanel sim={sim} sheet={sheet} label={labelOf.get} />}
             {mode === MODE.LIVE && meta && meta.mode === "t3000" && <div className="muted small pad" data-testid="t3-live-note">Point values come from the controller through Home Assistant (points without an entity are read straight from the controller every 5 s) and logic between blocks is recalculated from them. Timers, latches, PI and local variables are read from the running controller program every 10 s (read only) when it matches this sheet; otherwise they show No Telemetry.</div>}
             {mode === MODE.LIVE && !liveOk && <div className="notel pad">No Telemetry: no result from the Node-RED runtime for this sheet{liveNow ? ` (last ${fmtAge(now - liveNow.received_at)} ago)` : ""}. Deploy a revision to the test runtime to monitor.</div>}
             <PointsTable sheet={sheet} snapshot={snapshot} equipment={equipment} />
@@ -1570,6 +1682,9 @@ function Editor({ hass, boot, initialSheet }) {
           onApply={(ex) => updateBlock(dialog.id, (b) => { if (Object.keys(ex).length) b.expose = ex; else delete b.expose; return b; })} />}
         {dialog && dialog.kind === "compare" && info && <CompareDialog ws={ws} Modal={Modal} sheetId={sheetId} revisions={info.revisions}
           onClose={() => setDialog(null)} onLocate={locateOnCanvas} />}
+        {dialog && dialog.kind === "match" && <MatchDialog Modal={Modal} ws={ws} match={match} meta={meta} imported={imported} editor={role === "editor"} dirty={dirty} onClose={() => setDialog(null)}
+          canSend={!sheetLocked && mode === MODE.EDIT && errors.length === 0} onSend={() => setDialog({ kind: "send" })}
+          onImported={async (id) => { setDialog(null); if (!leaveOk()) { await refreshList(); return; } await refreshList(); await loadSheet(id); notify(`Opened ${id}: the program as it is on the controller now`); }} />}
         {dialog && dialog.kind === "find" && <FindSheetDialog ws={ws} Modal={Modal} onClose={() => setDialog(null)}
           onOpen={async (id) => { setDialog(null); if (!leaveOk()) return; await loadSheet(id); }}
           onReconcile={(tgt) => { const [, i, p] = tgt.split(":"); setDialog({ kind: "reconcile", instance: Number(i), slot: Number(p) }); }} />}
@@ -1595,6 +1710,9 @@ function Editor({ hass, boot, initialSheet }) {
     </Ctx.Provider>
   );
 }
+
+/** Block settings, folded in the Steps view for blocks whose step already says everything. */
+function Details({ fold, children }) { return fold ? <details className="insp-more"><summary>Block Details</summary>{children}</details> : children; }
 
 function T3Fields({ value, onChange, disabled }) {
   const v = value || {};

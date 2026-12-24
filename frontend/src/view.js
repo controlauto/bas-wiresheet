@@ -4,6 +4,8 @@
 export const VIEW_DEFAULTS = {
   constants: "inline", // inline: the value is written on the input it feeds · small: a pill · full: a normal block
   compact: true, minimap: true, highlight: true, snap: true, library: true, inspector: true, otherBlocks: false,
+  steps: true, stepsOwn: false, // Steps or Blocks: for sheets with program lines (generated from a controller) and for all others
+  usedTerminals: true, stepsHint: true,
 };
 const VIEW_KEY = "bas_wiresheet.view";
 export function loadView(storage) {
@@ -204,4 +206,32 @@ export function placeNodes(nodes, edges, hidden, pos) {
     const k = row[e.target] = (row[e.target] || 0) + 1, t = pos[e.target];
     return { ...n, position: { x: t.x - 70, y: t.y + 6 + k * 28 } };
   });
+}
+
+/* ---- names ---- */
+/** The importer's internal names, in words. The sheet keeps its own. */
+export function plainLabel(b) {
+  const l = String(b.label || "").trim();
+  if (b.assign) return `Set ${String(b.assign).replace(/^L:/, "")}`;
+  if (l === "Reached" && (b.type === "and" || b.type === "or")) return Array.isArray(b.seq) ? `Line ${b.seq[0]} runs when` : "Runs when";
+  return b.label;
+}
+
+/** Sheets for the picker: by controller (programs in order), then the monitoring sheets. */
+export function sheetGroups(sheets) {
+  const by = new Map();
+  sheets.forEach((s) => { const k = s.mode === "t3000" && s.instance !== undefined && s.instance !== null ? `Controller ${s.instance}` : s.mode === "t3000" ? "T3000 programs" : "Monitoring"; by.set(k, [...(by.get(k) || []), s]); });
+  return [...by].sort(([a], [b]) => (a === "Monitoring") - (b === "Monitoring") || a.localeCompare(b, "en", { numeric: true }))
+    .map(([name, l]) => ({ name, sheets: l.sort((a, b) => (a.program || 0) - (b.program || 0) || a.name.localeCompare(b.name, "en", { numeric: true })) }));
+}
+
+/** Would this wire close a loop that has no Last Scan Value block in it? */
+export function closesLoop(nodes, edges, c) {
+  const memory = new Set(nodes.filter((n) => n.data.block.type === "previous_scan" || n.type === "panel").map((n) => n.id));
+  if (c.source === c.target) return !memory.has(c.source);
+  if (memory.has(c.source) || memory.has(c.target)) return false;
+  const next = new Map(); edges.forEach((e) => { if (!(e.target === c.target && e.targetHandle === c.targetHandle)) next.set(e.source, [...(next.get(e.source) || []), e.target]); });
+  const seen = new Set(), q = [c.target];
+  while (q.length) { const n = q.pop(); if (n === c.source) return true; if (seen.has(n) || memory.has(n)) continue; seen.add(n); q.push(...(next.get(n) || [])); }
+  return false;
 }

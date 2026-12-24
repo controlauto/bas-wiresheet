@@ -78,7 +78,7 @@ export function Faceplate({ id, block, selected, c }) {
   const kind = PANEL_TYPES[block.type];
   const model = panelModel(block, c.t3Device, c.catalog);
   const used = (c.usedPins && c.usedPins[id]) || new Set();
-  const wiredOnly = block.params && block.params.show === "Wired only";
+  const wiredOnly = (block.params && block.params.show === "Wired only") || c.onlyWired; // c.onlyWired: display setting for generated sheets
   const pins = panelPins(kind, model).filter((p) => !wiredOnly || used.has(p.pin));
   const issues = c.issuesByBlock[id] || [];
   const badPins = new Set(issues.map((i) => i.port).filter(Boolean));

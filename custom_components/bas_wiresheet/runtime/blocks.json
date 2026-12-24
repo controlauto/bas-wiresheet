@@ -1140,6 +1140,42 @@
       ],
       "params": []
     },
+    "previous_scan": {
+      "label": "Last Scan Value",
+      "category": "Logic",
+      "description": "The input's value from the scan before. Put it in a wire that leads back to an earlier block (seal-in, count up, compare with the previous value). 0 or Off on the first scan and after an input that is not valid.",
+      "inputs": [
+        {
+          "id": "in",
+          "label": "In",
+          "type": {
+            "param": "value_type"
+          },
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "out",
+          "label": "Last",
+          "type": {
+            "param": "value_type"
+          }
+        }
+      ],
+      "params": [
+        {
+          "id": "value_type",
+          "label": "Value Type",
+          "kind": "enum",
+          "options": [
+            "number",
+            "boolean"
+          ],
+          "default": "number"
+        }
+      ]
+    },
     "edge": {
       "label": "Edge Pulse",
       "category": "Logic",

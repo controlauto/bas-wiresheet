@@ -1,0 +1,1787 @@
+{
+ "schema": "bas-wiresheet/1",
+ "id": "demo-prg1",
+ "name": "Demo program",
+ "mode": "t3000",
+ "description": "Generated from T3000 program 1 of controller 999001. Documentation of the existing program; it cannot be loaded back.",
+ "equipment": [],
+ "t3000": {
+  "device_instance": 999001,
+  "program_slot": 1,
+  "work_vars": [],
+  "imported": true,
+  "timers": {},
+  "logic": "12b477d520582599cf3b79a3272761c6d05226062be1ad17bfada31d40ad7b25",
+  "rems": [
+   {
+    "seq": [
+     10,
+     0
+    ],
+    "text": "REM FAN AND PUMP"
+   },
+   {
+    "seq": [
+     70,
+     38
+    ],
+    "text": "REM LOW LIMIT"
+   }
+  ]
+ },
+ "blocks": [
+  {
+   "id": "ctl_in",
+   "type": "t3_panel_in",
+   "label": "Controller Inputs",
+   "position": {
+    "x": 40,
+    "y": 40
+   },
+   "params": {
+    "model": "Auto",
+    "show": "All",
+    "pins": {
+     "IN1": "number",
+     "IN2": "number"
+    }
+   }
+  },
+  {
+   "id": "t3read_1",
+   "type": "t3_read",
+   "label": "VAR20",
+   "params": {
+    "point": "VAR20",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 660,
+    "y": 40
+   },
+   "seq": [
+    20,
+    1
+   ]
+  },
+  {
+   "id": "constant_2",
+   "type": "constant",
+   "label": "0",
+   "params": {
+    "value_type": "number",
+    "value": 0.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 660,
+    "y": 205
+   },
+   "seq": [
+    20,
+    2
+   ]
+  },
+  {
+   "id": "compare_3",
+   "type": "compare",
+   "label": "A == B",
+   "params": {
+    "op": "=="
+   },
+   "position": {
+    "x": 930,
+    "y": 40
+   },
+   "seq": [
+    20,
+    3
+   ]
+  },
+  {
+   "id": "t3read_4",
+   "type": "t3_read",
+   "label": "OUT1",
+   "params": {
+    "point": "OUT1",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 660,
+    "y": 370
+   },
+   "seq": [
+    20,
+    4
+   ]
+  },
+  {
+   "id": "select_5",
+   "type": "select",
+   "label": "IF \u2192 OUT1",
+   "params": {},
+   "position": {
+    "x": 1200,
+    "y": 40
+   },
+   "seq": [
+    20,
+    5
+   ],
+   "assign": "OUT1",
+   "keep": "b"
+  },
+  {
+   "id": "t3read_6",
+   "type": "t3_read",
+   "label": "VAR10 AHU-1 Valve Command",
+   "params": {
+    "point": "VAR10",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 660,
+    "y": 535
+   },
+   "seq": [
+    20,
+    6
+   ]
+  },
+  {
+   "id": "select_7",
+   "type": "select",
+   "label": "IF \u2192 VAR10",
+   "params": {},
+   "position": {
+    "x": 1200,
+    "y": 205
+   },
+   "seq": [
+    20,
+    7
+   ],
+   "assign": "VAR10",
+   "keep": "b"
+  },
+  {
+   "id": "t3read_8",
+   "type": "t3_read",
+   "label": "VAR20",
+   "params": {
+    "point": "VAR20",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 660,
+    "y": 770
+   },
+   "seq": [
+    30,
+    8
+   ]
+  },
+  {
+   "id": "constant_9",
+   "type": "constant",
+   "label": "0",
+   "params": {
+    "value_type": "number",
+    "value": 0.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 660,
+    "y": 935
+   },
+   "seq": [
+    30,
+    9
+   ]
+  },
+  {
+   "id": "compare_10",
+   "type": "compare",
+   "label": "A == B",
+   "params": {
+    "op": "=="
+   },
+   "position": {
+    "x": 930,
+    "y": 770
+   },
+   "seq": [
+    30,
+    10
+   ]
+  },
+  {
+   "id": "not_11",
+   "type": "not",
+   "label": "NOT",
+   "params": {},
+   "position": {
+    "x": 1590,
+    "y": 40
+   },
+   "seq": [
+    40,
+    11
+   ]
+  },
+  {
+   "id": "and_12",
+   "type": "and",
+   "label": "AND",
+   "params": {},
+   "position": {
+    "x": 2400,
+    "y": 40
+   },
+   "seq": [
+    40,
+    12
+   ]
+  },
+  {
+   "id": "t3read_14",
+   "type": "t3_read",
+   "label": "VAR21",
+   "params": {
+    "point": "VAR21",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 1590,
+    "y": 370
+   },
+   "seq": [
+    40,
+    14
+   ]
+  },
+  {
+   "id": "constant_15",
+   "type": "constant",
+   "label": "2",
+   "params": {
+    "value_type": "number",
+    "value": 2.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 1590,
+    "y": 535
+   },
+   "seq": [
+    40,
+    15
+   ]
+  },
+  {
+   "id": "add_16",
+   "type": "add",
+   "label": "Add",
+   "params": {},
+   "position": {
+    "x": 1860,
+    "y": 40
+   },
+   "seq": [
+    40,
+    16
+   ]
+  },
+  {
+   "id": "compare_17",
+   "type": "compare",
+   "label": "A > B",
+   "params": {
+    "op": ">"
+   },
+   "position": {
+    "x": 2130,
+    "y": 40
+   },
+   "seq": [
+    40,
+    17
+   ]
+  },
+  {
+   "id": "t3read_18",
+   "type": "t3_read",
+   "label": "VAR22",
+   "params": {
+    "point": "VAR22",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 1590,
+    "y": 700
+   },
+   "seq": [
+    40,
+    18
+   ]
+  },
+  {
+   "id": "constant_19",
+   "type": "constant",
+   "label": "0",
+   "params": {
+    "value_type": "number",
+    "value": 0.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 1590,
+    "y": 865
+   },
+   "seq": [
+    40,
+    19
+   ]
+  },
+  {
+   "id": "compare_20",
+   "type": "compare",
+   "label": "A != B",
+   "params": {
+    "op": "!="
+   },
+   "position": {
+    "x": 1860,
+    "y": 205
+   },
+   "seq": [
+    40,
+    20
+   ]
+  },
+  {
+   "id": "constant_21",
+   "type": "constant",
+   "label": "5",
+   "params": {
+    "value_type": "number",
+    "value": 5.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 1590,
+    "y": 1030
+   },
+   "seq": [
+    40,
+    21
+   ]
+  },
+  {
+   "id": "add_22",
+   "type": "add",
+   "label": "Add",
+   "params": {},
+   "position": {
+    "x": 1860,
+    "y": 370
+   },
+   "seq": [
+    40,
+    22
+   ]
+  },
+  {
+   "id": "select_23",
+   "type": "select",
+   "label": "IF \u2192 VAR10",
+   "params": {},
+   "position": {
+    "x": 2670,
+    "y": 40
+   },
+   "seq": [
+    40,
+    23
+   ],
+   "assign": "VAR10",
+   "keep": "b"
+  },
+  {
+   "id": "select_24",
+   "type": "select",
+   "label": "Reached \u2192 VAR10",
+   "params": {},
+   "position": {
+    "x": 2940,
+    "y": 40
+   },
+   "seq": [
+    40,
+    24
+   ],
+   "assign": "VAR10",
+   "keep": "b"
+  },
+  {
+   "id": "constant_25",
+   "type": "constant",
+   "label": "100",
+   "params": {
+    "value_type": "number",
+    "value": 100.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 1590,
+    "y": 1265
+   },
+   "seq": [
+    50,
+    25
+   ]
+  },
+  {
+   "id": "compare_26",
+   "type": "compare",
+   "label": "A > B",
+   "params": {
+    "op": ">"
+   },
+   "position": {
+    "x": 1860,
+    "y": 1265
+   },
+   "seq": [
+    50,
+    26
+   ]
+  },
+  {
+   "id": "select_27",
+   "type": "select",
+   "label": "IF \u2192 VAR10",
+   "params": {},
+   "position": {
+    "x": 2130,
+    "y": 1265
+   },
+   "seq": [
+    50,
+    27
+   ],
+   "assign": "VAR10",
+   "keep": "b"
+  },
+  {
+   "id": "select_28",
+   "type": "select",
+   "label": "Reached \u2192 VAR10",
+   "params": {},
+   "position": {
+    "x": 2400,
+    "y": 1265
+   },
+   "seq": [
+    50,
+    28
+   ],
+   "assign": "VAR10",
+   "keep": "b"
+  },
+  {
+   "id": "or_29",
+   "type": "or",
+   "label": "OR",
+   "params": {},
+   "position": {
+    "x": 3870,
+    "y": 40
+   },
+   "seq": [
+    60,
+    29
+   ]
+  },
+  {
+   "id": "constant_31",
+   "type": "constant",
+   "label": "40",
+   "params": {
+    "value_type": "number",
+    "value": 40.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 3330,
+    "y": 205
+   },
+   "seq": [
+    60,
+    31
+   ]
+  },
+  {
+   "id": "compare_32",
+   "type": "compare",
+   "label": "A < B",
+   "params": {
+    "op": "<"
+   },
+   "position": {
+    "x": 3600,
+    "y": 40
+   },
+   "seq": [
+    60,
+    32
+   ]
+  },
+  {
+   "id": "compare_34",
+   "type": "compare",
+   "label": "A < B",
+   "params": {
+    "op": "<"
+   },
+   "position": {
+    "x": 3600,
+    "y": 205
+   },
+   "seq": [
+    60,
+    34
+   ]
+  },
+  {
+   "id": "constant_35",
+   "type": "constant",
+   "label": "0",
+   "params": {
+    "value_type": "number",
+    "value": 0.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 3330,
+    "y": 535
+   },
+   "seq": [
+    60,
+    35
+   ]
+  },
+  {
+   "id": "constant_36",
+   "type": "constant",
+   "label": "1",
+   "params": {
+    "value_type": "number",
+    "value": 1.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 3330,
+    "y": 700
+   },
+   "seq": [
+    60,
+    36
+   ]
+  },
+  {
+   "id": "select_37",
+   "type": "select",
+   "label": "IF \u2192 OUT1",
+   "params": {},
+   "position": {
+    "x": 4140,
+    "y": 40
+   },
+   "seq": [
+    60,
+    37
+   ],
+   "assign": "OUT1",
+   "keep": null
+  },
+  {
+   "id": "select_38",
+   "type": "select",
+   "label": "Reached \u2192 OUT1",
+   "params": {},
+   "position": {
+    "x": 4410,
+    "y": 40
+   },
+   "seq": [
+    60,
+    38
+   ],
+   "assign": "OUT1",
+   "keep": "b"
+  },
+  {
+   "id": "minimum_41",
+   "type": "minimum",
+   "label": "MIN",
+   "params": {},
+   "position": {
+    "x": 3600,
+    "y": 935
+   },
+   "seq": [
+    80,
+    41
+   ]
+  },
+  {
+   "id": "and_42",
+   "type": "and",
+   "label": "AND",
+   "params": {},
+   "position": {
+    "x": 5610,
+    "y": 40
+   },
+   "seq": [
+    90,
+    42
+   ]
+  },
+  {
+   "id": "constant_43",
+   "type": "constant",
+   "label": "38",
+   "params": {
+    "value_type": "number",
+    "value": 38.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 5070,
+    "y": 40
+   },
+   "seq": [
+    90,
+    43
+   ]
+  },
+  {
+   "id": "compare_44",
+   "type": "compare",
+   "label": "A < B",
+   "params": {
+    "op": "<"
+   },
+   "position": {
+    "x": 5340,
+    "y": 40
+   },
+   "seq": [
+    90,
+    44
+   ]
+  },
+  {
+   "id": "t3read_45",
+   "type": "t3_read",
+   "label": "VAR20",
+   "params": {
+    "point": "VAR20",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 5070,
+    "y": 205
+   },
+   "seq": [
+    90,
+    45
+   ]
+  },
+  {
+   "id": "constant_46",
+   "type": "constant",
+   "label": "1",
+   "params": {
+    "value_type": "number",
+    "value": 1.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 5070,
+    "y": 370
+   },
+   "seq": [
+    90,
+    46
+   ]
+  },
+  {
+   "id": "compare_47",
+   "type": "compare",
+   "label": "A == B",
+   "params": {
+    "op": "=="
+   },
+   "position": {
+    "x": 5340,
+    "y": 205
+   },
+   "seq": [
+    90,
+    47
+   ]
+  },
+  {
+   "id": "t3read_48",
+   "type": "t3_read",
+   "label": "VAR11 AHU-1 Low Limit Trip",
+   "params": {
+    "point": "VAR11",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 5070,
+    "y": 535
+   },
+   "seq": [
+    90,
+    48
+   ]
+  },
+  {
+   "id": "select_49",
+   "type": "select",
+   "label": "IF \u2192 VAR11",
+   "params": {},
+   "position": {
+    "x": 5880,
+    "y": 40
+   },
+   "seq": [
+    90,
+    49
+   ],
+   "assign": "VAR11",
+   "keep": "b"
+  },
+  {
+   "id": "t3read_50",
+   "type": "t3_read",
+   "label": "VAR23",
+   "params": {
+    "point": "VAR23",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 5070,
+    "y": 770
+   },
+   "seq": [
+    100,
+    50
+   ]
+  },
+  {
+   "id": "constant_51",
+   "type": "constant",
+   "label": "0",
+   "params": {
+    "value_type": "number",
+    "value": 0.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 5070,
+    "y": 935
+   },
+   "seq": [
+    100,
+    51
+   ]
+  },
+  {
+   "id": "compare_52",
+   "type": "compare",
+   "label": "A > B",
+   "params": {
+    "op": ">"
+   },
+   "position": {
+    "x": 5340,
+    "y": 770
+   },
+   "seq": [
+    100,
+    52
+   ]
+  },
+  {
+   "id": "select_53",
+   "type": "select",
+   "label": "IF \u2192 VAR11",
+   "params": {},
+   "position": {
+    "x": 5610,
+    "y": 770
+   },
+   "seq": [
+    100,
+    53
+   ],
+   "assign": "VAR11",
+   "keep": "b"
+  },
+  {
+   "id": "constant_54",
+   "type": "constant",
+   "label": "0",
+   "params": {
+    "value_type": "number",
+    "value": 0.0,
+    "unit": ""
+   },
+   "position": {
+    "x": 5070,
+    "y": 1170
+   },
+   "seq": [
+    110,
+    54
+   ]
+  },
+  {
+   "id": "compare_55",
+   "type": "compare",
+   "label": "A > B",
+   "params": {
+    "op": ">"
+   },
+   "position": {
+    "x": 5340,
+    "y": 1170
+   },
+   "seq": [
+    110,
+    55
+   ]
+  },
+  {
+   "id": "t3read_56",
+   "type": "t3_read",
+   "label": "OUT2 AHU-1 Valve Output",
+   "params": {
+    "point": "OUT2",
+    "value_type": "number",
+    "unit": ""
+   },
+   "position": {
+    "x": 5070,
+    "y": 1335
+   },
+   "seq": [
+    110,
+    56
+   ]
+  },
+  {
+   "id": "select_57",
+   "type": "select",
+   "label": "IF \u2192 OUT2",
+   "params": {},
+   "position": {
+    "x": 5610,
+    "y": 1170
+   },
+   "seq": [
+    110,
+    57
+   ],
+   "assign": "OUT2",
+   "keep": null
+  },
+  {
+   "id": "cblocalwrite_58",
+   "type": "cb_local_write",
+   "label": "TL",
+   "params": {
+    "name": "TL"
+   },
+   "position": {
+    "x": 3870,
+    "y": 935
+   },
+   "seq": [
+    80,
+    58
+   ]
+  },
+  {
+   "id": "t3write_61",
+   "type": "t3_write",
+   "label": "VAR10 AHU-1 Valve Command",
+   "params": {
+    "point": "VAR10",
+    "value_type": "number"
+   },
+   "position": {
+    "x": 2670,
+    "y": 1265
+   },
+   "seq": [
+    50,
+    61
+   ]
+  },
+  {
+   "id": "t3write_62",
+   "type": "t3_write",
+   "label": "VAR11 AHU-1 Low Limit Trip",
+   "params": {
+    "point": "VAR11",
+    "value_type": "number"
+   },
+   "position": {
+    "x": 5880,
+    "y": 770
+   },
+   "seq": [
+    100,
+    62
+   ]
+  },
+  {
+   "id": "ctl_out",
+   "type": "t3_panel_out",
+   "label": "Controller Outputs",
+   "position": {
+    "x": 6300,
+    "y": 40
+   },
+   "params": {
+    "model": "Auto",
+    "show": "All",
+    "pins": {
+     "OUT1": "number",
+     "OUT2": "number"
+    }
+   }
+  }
+ ],
+ "wires": [
+  {
+   "id": "w_1",
+   "from": {
+    "block": "t3read_1",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_3",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_2",
+   "from": {
+    "block": "constant_2",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_3",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_3",
+   "from": {
+    "block": "compare_3",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_5",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_4",
+   "from": {
+    "block": "constant_2",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_5",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_5",
+   "from": {
+    "block": "t3read_4",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_5",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_6",
+   "from": {
+    "block": "compare_3",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_7",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_7",
+   "from": {
+    "block": "constant_2",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_7",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_8",
+   "from": {
+    "block": "t3read_6",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_7",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_9",
+   "from": {
+    "block": "t3read_8",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_10",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_10",
+   "from": {
+    "block": "constant_9",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_10",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_11",
+   "from": {
+    "block": "compare_10",
+    "port": "out"
+   },
+   "to": {
+    "block": "not_11",
+    "port": "in"
+   }
+  },
+  {
+   "id": "w_12",
+   "from": {
+    "block": "t3read_14",
+    "port": "value"
+   },
+   "to": {
+    "block": "add_16",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_13",
+   "from": {
+    "block": "constant_15",
+    "port": "value"
+   },
+   "to": {
+    "block": "add_16",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_14",
+   "from": {
+    "block": "ctl_in",
+    "port": "IN1"
+   },
+   "to": {
+    "block": "compare_17",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_15",
+   "from": {
+    "block": "add_16",
+    "port": "out"
+   },
+   "to": {
+    "block": "compare_17",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_16",
+   "from": {
+    "block": "compare_17",
+    "port": "out"
+   },
+   "to": {
+    "block": "and_12",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_17",
+   "from": {
+    "block": "t3read_18",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_20",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_18",
+   "from": {
+    "block": "constant_19",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_20",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_19",
+   "from": {
+    "block": "compare_20",
+    "port": "out"
+   },
+   "to": {
+    "block": "and_12",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_20",
+   "from": {
+    "block": "select_7",
+    "port": "out"
+   },
+   "to": {
+    "block": "add_22",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_21",
+   "from": {
+    "block": "constant_21",
+    "port": "value"
+   },
+   "to": {
+    "block": "add_22",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_22",
+   "from": {
+    "block": "and_12",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_23",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_23",
+   "from": {
+    "block": "add_22",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_23",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_24",
+   "from": {
+    "block": "select_7",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_23",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_25",
+   "from": {
+    "block": "not_11",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_24",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_26",
+   "from": {
+    "block": "select_23",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_24",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_27",
+   "from": {
+    "block": "select_7",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_24",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_28",
+   "from": {
+    "block": "select_24",
+    "port": "out"
+   },
+   "to": {
+    "block": "compare_26",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_29",
+   "from": {
+    "block": "constant_25",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_26",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_30",
+   "from": {
+    "block": "compare_26",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_27",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_31",
+   "from": {
+    "block": "constant_25",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_27",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_32",
+   "from": {
+    "block": "select_24",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_27",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_33",
+   "from": {
+    "block": "not_11",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_28",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_34",
+   "from": {
+    "block": "select_27",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_28",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_35",
+   "from": {
+    "block": "select_24",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_28",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_36",
+   "from": {
+    "block": "ctl_in",
+    "port": "IN1"
+   },
+   "to": {
+    "block": "compare_32",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_37",
+   "from": {
+    "block": "constant_31",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_32",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_38",
+   "from": {
+    "block": "compare_32",
+    "port": "out"
+   },
+   "to": {
+    "block": "or_29",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_39",
+   "from": {
+    "block": "ctl_in",
+    "port": "IN2"
+   },
+   "to": {
+    "block": "compare_34",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_40",
+   "from": {
+    "block": "constant_31",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_34",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_41",
+   "from": {
+    "block": "compare_34",
+    "port": "out"
+   },
+   "to": {
+    "block": "or_29",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_42",
+   "from": {
+    "block": "or_29",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_37",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_43",
+   "from": {
+    "block": "constant_35",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_37",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_44",
+   "from": {
+    "block": "constant_36",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_37",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_45",
+   "from": {
+    "block": "not_11",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_38",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_46",
+   "from": {
+    "block": "select_37",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_38",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_47",
+   "from": {
+    "block": "select_5",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_38",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_48",
+   "from": {
+    "block": "ctl_in",
+    "port": "IN1"
+   },
+   "to": {
+    "block": "minimum_41",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_49",
+   "from": {
+    "block": "ctl_in",
+    "port": "IN2"
+   },
+   "to": {
+    "block": "minimum_41",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_50",
+   "from": {
+    "block": "minimum_41",
+    "port": "out"
+   },
+   "to": {
+    "block": "compare_44",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_51",
+   "from": {
+    "block": "constant_43",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_44",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_52",
+   "from": {
+    "block": "compare_44",
+    "port": "out"
+   },
+   "to": {
+    "block": "and_42",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_53",
+   "from": {
+    "block": "t3read_45",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_47",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_54",
+   "from": {
+    "block": "constant_46",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_47",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_55",
+   "from": {
+    "block": "compare_47",
+    "port": "out"
+   },
+   "to": {
+    "block": "and_42",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_56",
+   "from": {
+    "block": "and_42",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_49",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_57",
+   "from": {
+    "block": "constant_46",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_49",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_58",
+   "from": {
+    "block": "t3read_48",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_49",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_59",
+   "from": {
+    "block": "t3read_50",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_52",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_60",
+   "from": {
+    "block": "constant_51",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_52",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_61",
+   "from": {
+    "block": "compare_52",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_53",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_62",
+   "from": {
+    "block": "constant_51",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_53",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_63",
+   "from": {
+    "block": "select_49",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_53",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_64",
+   "from": {
+    "block": "select_53",
+    "port": "out"
+   },
+   "to": {
+    "block": "compare_55",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_65",
+   "from": {
+    "block": "constant_54",
+    "port": "value"
+   },
+   "to": {
+    "block": "compare_55",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_66",
+   "from": {
+    "block": "compare_55",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_57",
+    "port": "s"
+   }
+  },
+  {
+   "id": "w_67",
+   "from": {
+    "block": "constant_54",
+    "port": "value"
+   },
+   "to": {
+    "block": "select_57",
+    "port": "a"
+   }
+  },
+  {
+   "id": "w_68",
+   "from": {
+    "block": "select_28",
+    "port": "out"
+   },
+   "to": {
+    "block": "select_57",
+    "port": "b"
+   }
+  },
+  {
+   "id": "w_69",
+   "from": {
+    "block": "minimum_41",
+    "port": "out"
+   },
+   "to": {
+    "block": "cblocalwrite_58",
+    "port": "in"
+   }
+  },
+  {
+   "id": "w_70",
+   "from": {
+    "block": "select_38",
+    "port": "out"
+   },
+   "to": {
+    "block": "ctl_out",
+    "port": "OUT1"
+   }
+  },
+  {
+   "id": "w_71",
+   "from": {
+    "block": "select_57",
+    "port": "out"
+   },
+   "to": {
+    "block": "ctl_out",
+    "port": "OUT2"
+   }
+  },
+  {
+   "id": "w_72",
+   "from": {
+    "block": "select_28",
+    "port": "out"
+   },
+   "to": {
+    "block": "t3write_61",
+    "port": "in"
+   }
+  },
+  {
+   "id": "w_73",
+   "from": {
+    "block": "select_53",
+    "port": "out"
+   },
+   "to": {
+    "block": "t3write_62",
+    "port": "in"
+   }
+  }
+ ]
+}
