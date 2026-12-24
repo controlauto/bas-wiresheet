@@ -108,7 +108,7 @@ export function FindBar({ search, onGo, onClose }) {
   );
 }
 
-function ValueEditor({ type, value, onDone }) {
+export function ValueEditor({ type, value, onDone }) {
   const done = useRef(false);
   const end = (v) => { if (!done.current) { done.current = true; onDone(v); } }; // Enter also blurs: one answer only
   const parse = (t) => (String(t).trim() !== "" && Number.isFinite(Number(t)) ? Number(t) : undefined);

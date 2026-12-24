@@ -1,4 +1,5 @@
 // History view, trend chart and printable documentation. All read only.
+import { plainLabel } from "./view.js";
 import { templateIssues, templateValue } from "./templates.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fmtTime } from "./model.js";
@@ -252,17 +253,17 @@ function diagramSvg(sheet, sizes, layout) {
     const sub = p.entity_id || p.point || (p.delay_s !== undefined ? `Delay ${p.delay_s} s` : "") || (p.value !== undefined ? `Value ${p.value}` : "");
     return `<g><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="4" fill="#fff" stroke="#333"/>`
       + `<text x="${r.x + 8}" y="${r.y + 15}" font-size="10" fill="#666">${esc(b.type.replace(/_/g, " ").toUpperCase())}</text>`
-      + `<text x="${r.x + 8}" y="${r.y + 31}" font-size="12" font-weight="600">${esc(b.label || b.id)}</text>`
+      + `<text x="${r.x + 8}" y="${r.y + 31}" font-size="12" font-weight="600">${esc(plainLabel(b) || b.id)}</text>`
       + (sub ? `<text x="${r.x + 8}" y="${r.y + 46}" font-size="10" font-family="monospace" fill="#333">${esc(sub)}</text>` : "") + "</g>";
   }).join("");
   // blocks first, wires and port names on top: a routed wire ends on the block edge
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${maxX - minX} ${maxY - minY}" width="100%" style="max-height:900px">${nodes}${wires}${ports.join("")}</svg>`;
 }
 
-export function buildDocument({ sheet, sizes, layout, info, catalog, t3Build, t3Points, user, site }) {
+export function buildDocument({ words = [], sheet, sizes, layout, info, catalog, t3Build, t3Points, user, site }) {
   const blocks = sheet.blocks || [];
   const byId = Object.fromEntries(blocks.map((b) => [b.id, b]));
-  const label = (id) => (byId[id] ? byId[id].label || id : id);
+  const label = (id) => (byId[id] ? plainLabel(byId[id]) || id : id);
   const t3 = sheet.t3000 || {};
   const points = blocks.filter((b) => ["entity_input", "t3_read", "t3_write"].includes(b.type)).map((b) => {
     const p = b.params || {};
@@ -270,7 +271,7 @@ export function buildDocument({ sheet, sizes, layout, info, catalog, t3Build, t3
     return `<tr><td>${esc(label(b.id))}</td><td>${esc(b.type === "t3_write" ? "Written by program" : "Read")}</td><td class="m">${esc(p.entity_id || p.point)}</td><td class="m">${esc(tp ? tp.entity_id : p.entity_id || "")}</td><td>${esc(p.unit || (tp && tp.units) || "")}</td></tr>`;
   }).join("");
   const params = (b) => Object.entries(b.params || {}).filter(([k]) => !["justification", "sample_evidence"].includes(k)).map(([k, v]) => `${esc(k)} = ${esc(typeof v === "object" ? JSON.stringify(v) : v)}`).join("<br>");
-  const blockRows = blocks.map((b) => `<tr><td class="m">${esc(b.id)}</td><td>${esc((catalog && catalog[b.type] && catalog[b.type].label) || b.type)}</td><td>${esc(b.label || "")}</td><td class="m small">${params(b)}</td></tr>`).join("");
+  const blockRows = blocks.map((b) => `<tr><td class="m">${esc(b.id)}</td><td>${esc((catalog && catalog[b.type] && catalog[b.type].label) || b.type)}</td><td>${esc(plainLabel(b) || "")}</td><td class="m small">${params(b)}</td></tr>`).join("");
   const wireRows = (sheet.wires || []).map((w) => `<tr><td>${esc(label(w.from.block))}</td><td class="m">${esc(w.from.port)}</td><td>${esc(label(w.to.block))}</td><td class="m">${esc(w.to.port)}</td></tr>`).join("");
   const revs = (info && info.revisions || []).slice().reverse().map((r) => `<tr><td>r${r.rev}</td><td>${esc(fmtTime(Date.parse(r.saved_at)))}</td><td>${esc(r.saved_by)}</td><td>${esc(r.note)}</td></tr>`).join("");
   const latest = info && info.revisions && info.revisions.length ? info.revisions[info.revisions.length - 1].rev : null;
@@ -294,6 +295,7 @@ pre{background:#f4f4f4;border:1px solid #ccc;padding:8px;font-size:11px;white-sp
 <tr><th>Blocks / wires</th><td>${blocks.length} / ${(sheet.wires || []).length}</td></tr></table>
 ${sheet.description ? `<p>${esc(sheet.description)}</p>` : ""}${equip ? `<p><b>Equipment status</b></p><ul>${equip}</ul>` : ""}
 <h2>Diagram</h2>${diagramSvg(sheet, sizes || {}, layout)}
+${words.length ? `<h2>Program in Words</h2>${words.map((x) => `${x.title ? `<h3>${esc(x.title)}</h3>` : ""}<table>${x.lines.map((l) => `<tr><td style="width:30px">${l.n}</td><td>${esc(l.text)}</td><td class="muted" style="width:60px">${l.line === null ? "" : `line ${l.line}`}</td></tr>`).join("")}</table>`).join("")}` : ""}
 <h2>Points</h2><table><tr><th>Block</th><th>Use</th><th>Entity / point</th><th>Home Assistant entity</th><th>Unit</th></tr>${points || '<tr><td colspan="5">None</td></tr>'}</table>
 ${t3Section}
 <h2>Blocks</h2><table><tr><th>Id</th><th>Type</th><th>Label</th><th>Parameters</th></tr>${blockRows}</table>

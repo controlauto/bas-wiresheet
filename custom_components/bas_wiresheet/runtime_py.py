@@ -411,6 +411,12 @@ def _latch(b, inp, st, now, ctx):
     return {"out": val(bool(st.get("on")), "good")}
 
 
+def _previous_scan(b, inp, st, now, ctx):
+    """The input's value from the scan before (0 / Off on the first one); Runtime.tick stores it after the scan."""
+    flag = (b.get("params") or {}).get("value_type") == "boolean"
+    return {"out": val((False if flag else 0) if st.get("v") is None else st["v"], "good")}
+
+
 def _edge(b, inp, st, now, ctx):
     p, x = b.get("params") or {}, inp.get("in")
     if not is_good(x):
@@ -618,11 +624,11 @@ EVAL = {
     "absolute": _math("Absolute", ["in"], lambda v, p: abs(_n(v[0]))),
     "limit": _math("Limit", ["in"], lambda v, p: max(js_num(p.get("low")), min(js_num(p.get("high")), _n(v[0])))),
     "scale": _math("Scale", ["in"], _scale), "hysteresis": _hysteresis, "select": _select, "pi": _pi,
-    "xor": _xor, "latch": _latch, "edge": _edge, "counter": _counter, "average": _average, "rate": _rate, "ramp": _ramp,
+    "xor": _xor, "latch": _latch, "previous_scan": _previous_scan, "edge": _edge, "counter": _counter, "average": _average, "rate": _rate, "ramp": _ramp,
     "range_check": _range_check, "alarm": _alarm, "trim_respond": _trim_respond, "toggle": _toggle,
     "heartbeat": _heartbeat, "activity_monitor": _activity_monitor,
 }
-KEEP = {"on_delay": ["since"], "off_delay": ["held", "off_since"], "hysteresis": ["on"], "pi": ["i"], "latch": ["on"],
+KEEP = {"on_delay": ["since"], "off_delay": ["held", "off_since"], "hysteresis": ["on"], "pi": ["i"], "latch": ["on"], "previous_scan": ["v"],
         "counter": ["n", "prev"], "trim_respond": ["sp", "count"], "toggle": ["on", "prev"], "ramp": ["y"], "alarm": ["since"], "edge": ["prev", "until"]}
 
 
@@ -671,8 +677,9 @@ def topo_order(sheet: dict) -> list[str]:
     ids = [b["id"] for b in sheet["blocks"]]
     indeg = {i: 0 for i in ids}
     adj: dict[str, list[str]] = {i: [] for i in ids}
+    memory = {b["id"] for b in sheet["blocks"] if b.get("type") == "previous_scan"}  # its input is used after the scan
     for w in sheet.get("wires", []):
-        if w["from"]["block"] in adj and w["to"]["block"] in indeg:
+        if w["from"]["block"] in adj and w["to"]["block"] in indeg and w["to"]["block"] not in memory:
             adj[w["from"]["block"]].append(w["to"]["block"])
             indeg[w["to"]["block"]] += 1
     q, out = deque(i for i in ids if indeg[i] == 0), []
@@ -684,7 +691,7 @@ def topo_order(sheet: dict) -> list[str]:
             if indeg[m] == 0:
                 q.append(m)
     if len(out) != len(ids):
-        raise ValueError("Sheet contains a cycle; cycles are not supported")
+        raise ValueError("Sheet contains a loop without a Last Scan Value block")
     return out
 
 
@@ -757,6 +764,11 @@ class Runtime:
             if st.get("remaining_s") is not None:
                 summary["remaining_s"] = st["remaining_s"]
             blocks[bid] = {"outputs": _strip(o), "state": summary}
+        for bid, b in self.by_id.items():
+            if b["type"] == "previous_scan":
+                w = next(iter(self.in_wires.get(bid, [])), None)
+                x = (outs.get(w["from"]["block"]) or {}).get(w["from"]["port"]) if w else None
+                self.state[bid]["v"] = x["v"] if is_good(x) else None
         for mid, ports in self.macro_outputs.items():  # an HVAC block shows the outputs of its inner circuit
             blocks[mid] = {"outputs": {port: _strip_val((outs.get(ref[0]) or {}).get(ref[1])) for port, ref in ports.items()}, "state": {}}
         for w in self.sheet.get("wires", []):

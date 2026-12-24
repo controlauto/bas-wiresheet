@@ -111,6 +111,10 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
   with the position of the output's hardware Hand/Off/Auto switch. New T3000 sheets start with both faceplates, and
   sheets generated from a controller program draw physical inputs and outputs on them.
 - Orthogonal **auto-routed wires** (or curved), **Tidy Layout**, and blocks that show the point label.
+- **Steps view**: a controller program as numbered steps in words, with sections from its comments, live values and the
+  state of every condition. *Blocks* shows the same sheet as blocks and wires.
+- **Same as controller?** The header says whether the controller still runs the program a sheet shows (read only).
+- **Feedback loops** through the *Last Scan Value* block.
 - **Constants on the inputs they feed** instead of full blocks, add-block palette (double-click or `/`), Find Block, and
   compact blocks. `?` lists the shortcuts.
 - **T3000 sheets** compile to Control Basic and load to a controller program; generated code is checked to survive

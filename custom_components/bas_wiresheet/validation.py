@@ -309,7 +309,8 @@ def _validate_sheet(
                 f"Incompatible connection: {sdef['label']}.{op['label']} is {catalog['port_types'].get(st, {}).get('label', st)}, "
                 f"{tdef['label']}.{ip['label']} expects {catalog['port_types'].get(tt, {}).get('label', tt)}",
                 wire=wid, block=tb["id"], port=ip["id"]))
-        adj[sb["id"]].append((tb["id"], wid))
+        if tb.get("type") != "previous_scan":  # gives the value from the scan before: a loop through it is allowed
+            adj[sb["id"]].append((tb["id"], wid))
 
     # required inputs
     for bid, b in by_id.items():
@@ -348,7 +349,7 @@ def _validate_sheet(
         color[n] = 1
         for m, wid in adj.get(n, []):
             if color[m] == 1:
-                issues.append(_issue("cycle", "Feedback loops are not supported; this wire closes a cycle", wire=wid, block=m))
+                issues.append(_issue("cycle", "This wire closes a loop. Put a Last Scan Value block in the loop", wire=wid, block=m))
             elif color[m] == 0:
                 dfs(m)
         color[n] = 2

@@ -300,6 +300,12 @@
     else if (inp.set.v === true) st.on = true;
     return { out: val(!!st.on, "good") };
   };
+  /* Last Scan Value: gives the input's value from the scan before (0 / Off on the first one), so a wire may lead back to a
+     block that feeds it. An input that is not valid clears it, as in the latch. The value is stored after the scan. */
+  EVAL.previous_scan = function (b, inp, st) {
+    var flag = (b.params || {}).value_type === "boolean";
+    return { out: val(st.v === undefined || st.v === null ? (flag ? false : 0) : st.v, "good") };
+  };
   EVAL.edge = function (b, inp, st, now) {
     var p = b.params || {}, x = inp["in"];
     if (!isGood(x)) { st.prev = null; st.until = null; st.remaining_s = null; return { out: bad(x && x.q === "unavailable" ? "unavailable" : "invalid", "Edge Pulse: input " + ((x && x.reason) || "not valid")) }; }
@@ -506,17 +512,18 @@
 
   function topoOrder(sheet) {
     var ids = sheet.blocks.map(function (b) { return b.id; });
-    var indeg = {}, adj = {};
+    var indeg = {}, adj = {}, memory = {};
+    sheet.blocks.forEach(function (b) { if (b.type === "previous_scan") memory[b.id] = true; }); // its input is used after the scan
     ids.forEach(function (i) { indeg[i] = 0; adj[i] = []; });
     (sheet.wires || []).forEach(function (w) {
-      if (adj[w.from.block] && indeg[w.to.block] !== undefined) { adj[w.from.block].push(w.to.block); indeg[w.to.block]++; }
+      if (adj[w.from.block] && indeg[w.to.block] !== undefined && !memory[w.to.block]) { adj[w.from.block].push(w.to.block); indeg[w.to.block]++; }
     });
     var q = ids.filter(function (i) { return indeg[i] === 0; }), out = [];
     while (q.length) {
       var n = q.shift(); out.push(n);
       adj[n].forEach(function (m) { if (--indeg[m] === 0) q.push(m); });
     }
-    if (out.length !== ids.length) throw new Error("Sheet contains a cycle; cycles are not supported");
+    if (out.length !== ids.length) throw new Error("Sheet contains a loop without a Last Scan Value block");
     return out;
   }
 
@@ -763,6 +770,11 @@
         if (st.remaining_s !== undefined && st.remaining_s !== null) summary.remaining_s = st.remaining_s;
         blocks[id] = { outputs: stripSample(o), state: summary };
       });
+      sheet.blocks.forEach(function (b) {
+        if (b.type !== "previous_scan") return;
+        var w = (inWires[b.id] || [])[0], src = w && outs[w.from.block], x = src && src[w.from.port];
+        state[b.id].v = isGood(x) ? x.v : null;
+      });
       Object.keys(macroOutputs).forEach(function (mid) {  // an HVAC block shows the outputs of its inner circuit
         var mo = {};
         Object.keys(macroOutputs[mid]).forEach(function (port) {
@@ -781,7 +793,7 @@
     /* Timer, latch and integral state, so a restarted runtime can continue where it stopped. Timers are frozen
      * while the runtime is down: on import every timestamp moves forward by the downtime. Only blocks of the same id
      * and type are restored; samples are never restored (they must arrive again). */
-    var KEEP = { on_delay: ["since"], off_delay: ["held", "off_since"], hysteresis: ["on"], pi: ["i"], latch: ["on"], counter: ["n", "prev"],
+    var KEEP = { on_delay: ["since"], off_delay: ["held", "off_since"], hysteresis: ["on"], pi: ["i"], latch: ["on"], previous_scan: ["v"], counter: ["n", "prev"],
       ramp: ["y"], alarm: ["since"], edge: ["prev", "until"] };
     function exportState() {
       var out = {};
