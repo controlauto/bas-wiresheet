@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.18.0
+
+Back to one plain wire sheet, with the block style of 0.17.
+
+- The sheet opens with every block at once. Folders, frames, tags and the Navigator are gone; sheets that had folders keep
+  all their blocks and logic.
+- The sheet commands are buttons on the toolbar again: *New Sheet*, *Import*, *Export*, *Document*, *Wires*, *Tidy Layout*,
+  *Revisions*, *Delete Sheet*.
+- Constants are small by default: the value and its wire. *Constants > On the input* hides them, *Full block* draws them as
+  before.
+- Generated sheets keep the program's layout. Their columns move apart until the wires fit, so no wire lies on top of another.
+  A wire is drawn unless it has no free lane; then both ends are marked and the input names its source.
+- Large sheets are auto-routed up to 1.5 million cells instead of falling back to elbows.
+
+The sheet format, the compiler and running programs do not change.
+
 ## 0.17.1
 
 Moving around a sheet without getting lost.
