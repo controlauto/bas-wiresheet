@@ -96,7 +96,6 @@ test("stored display settings are checked", () => {
 const imported = () => [node("r1", "t3_read", 0, 0, {}, { seq: [10, 1] }), node("k", "constant", 0, 165, {}, { seq: [10, 2] }), node("cmp", "compare", 270, 0, {}, { seq: [10, 3] }),
   node("r2", "t3_read", 0, 400, {}, { seq: [20, 4] }), node("out", "t3_write", 270, 400, {}, { seq: [20, 5] })];
 const importedWires = [wire("w1", "r1", "cmp", "a"), wire("w2", "k", "cmp"), wire("w3", "r2", "out", "in")];
-const overlap = (a, b) => a.x < b.x + 100 && b.x < a.x + 100 && a.y < b.y + 50 && b.y < a.y + 50;
 
 test("a generated sheet is recognised until someone moves a block", () => {
   assert.equal(V.hasImportLayout(imported()), true);
@@ -104,24 +103,8 @@ test("a generated sheet is recognised until someone moves a block", () => {
   assert.equal(V.hasImportLayout([node("a", "compare"), node("b", "compare", 270)]), false, "drawn by hand: no program lines");
 });
 
-test("program layout keeps the reading order, without overlaps", () => {
-  const n = [node("in", "t3_panel_in"), ...imported(), node("po", "t3_panel_out")], pos = V.programLayout(n, importedWires);
-  assert.equal(Object.keys(pos).length, n.length);
-  assert.ok(pos.r1.x < pos.cmp.x && pos.r2.x < pos.out.x, "left to right");
-  assert.ok(pos.r1.y < pos.r2.y, "line 10 above line 20");
-  assert.ok(pos.in.x < pos.r1.x && pos.po.x > pos.cmp.x, "faceplates at the edges");
-  const ids = n.filter((x) => x.type === "bas").map((x) => x.id);
-  ids.forEach((a, i) => ids.slice(i + 1).forEach((b) => assert.ok(!overlap(pos[a], pos[b]), `${a} over ${b}`)));
-});
-
-test("program layout survives feedback inside a line and an empty sheet", () => {
-  const n = [node("a", "or", 0, 0, {}, { seq: [10, 1] }), node("b", "and", 0, 0, {}, { seq: [10, 2] })];
-  const pos = V.programLayout(n, [wire("w1", "a", "b"), wire("w2", "b", "a")]);
-  assert.ok(!overlap(pos.a, pos.b)); assert.deepEqual(V.programLayout([], []), {});
-});
-
 test("hidden constants follow the block they feed; nothing else is touched", () => {
-  const n = imported(), hidden = new Set(["k"]), pos = V.programLayout(n.filter((x) => x.id !== "k"), importedWires);
+  const n = imported(), hidden = new Set(["k"]), pos = { r1: { x: 0, y: 0 }, cmp: { x: 290, y: 0 }, r2: { x: 0, y: 200 }, out: { x: 290, y: 200 } };
   const out = V.placeNodes(n, importedWires, hidden, pos), k = out.find((x) => x.id === "k");
   assert.ok(k.position.x < pos.cmp.x && pos.cmp.x - k.position.x < 100 && Math.abs(k.position.y - pos.cmp.y) < 60);
   assert.deepEqual(out.map((x) => x.data), n.map((x) => x.data)); assert.deepEqual(n[1].position, { x: 0, y: 165 }, "input not changed");

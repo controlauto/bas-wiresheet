@@ -4,7 +4,7 @@
 export const VIEW_DEFAULTS = {
   constants: "inline", // inline: the value is written on the input it feeds · small: a pill · full: a normal block
   compact: true, minimap: true, highlight: true, snap: true, library: true, inspector: true, otherBlocks: false,
-  flow: true, // sheets with program lines (generated from a controller): functions and circuits, or every block
+  folders: true, // folders closed into one block each, or every block of the sheet
   usedTerminals: true,
 };
 const VIEW_KEY = "bas_wiresheet.view";
@@ -146,54 +146,6 @@ export function hasImportLayout(nodes) {
   nodes.forEach((n) => { const l = lineOf(n); if (l !== null) lines.set(l, [...(lines.get(l) || []), n.position]); });
   const several = [...lines.values()].filter((ps) => ps.length > 1);
   return several.length > 0 && several.every((ps) => { const x = Math.min(...ps.map((p) => p.x)), y = Math.min(...ps.map((p) => p.y)); return ps.every((p) => (p.x - x) % 270 === 0 && (p.y - y) % 165 === 0); });
-}
-
-/**
- * Program lines from top to bottom, each read left to right, packed by the real size of the blocks on screen.
- * nodes / edges: only what is shown. Returns {id: {x, y}}; controller faceplates go to the left and right edges.
- */
-export function programLayout(nodes, edges, opts = {}) {
-  const gapX = opts.gapX || 80, gapY = opts.gapY || 34, gapLine = opts.gapLine || 50, gapPage = opts.gapPage || 130;
-  const panels = nodes.filter((n) => n.type === "panel"), rest = nodes.filter((n) => n.type !== "panel"), pos = {};
-  const byId = new Map(rest.map((n) => [n.id, n])), key = (n) => lineOf(n) ?? Infinity;
-  const inside = new Map(rest.map((n) => [n.id, []]));
-  edges.forEach((e) => { const a = byId.get(e.source), b = byId.get(e.target); if (a && b && key(a) === key(b)) inside.get(b.id).push(a.id); });
-  const depth = new Map(), open = new Set();
-  const level = (id) => {
-    if (depth.has(id)) return depth.get(id);
-    if (open.has(id)) return 0; // feedback inside one line
-    open.add(id);
-    const d = inside.get(id).reduce((m, s) => Math.max(m, level(s) + 1), 0);
-    open.delete(id); depth.set(id, d);
-    return d;
-  };
-  const lines = new Map();
-  rest.forEach((n) => { level(n.id); lines.set(key(n), [...(lines.get(key(n)) || []), n]); });
-  const bands = [...lines.keys()].sort((a, b) => a - b).map((k) => {
-    const cols = [];
-    [...lines.get(k)].sort((a, b) => ((a.data.block.seq || [])[1] || 0) - ((b.data.block.seq || [])[1] || 0)).forEach((n) => { const d = depth.get(n.id); (cols[d] = cols[d] || []).push(n); });
-    let x = 0, h = 0; const at = {};
-    cols.filter(Boolean).forEach((col) => {
-      let y = 0, w = 0;
-      col.forEach((n) => { const s = size(n); at[n.id] = [x, y]; y += s.h + gapY; w = Math.max(w, s.w); });
-      x += w + gapX; h = Math.max(h, y - gapY);
-    });
-    return { at, w: x - gapX, h };
-  });
-  const area = bands.reduce((t, b) => t + (b.w + gapPage) * (b.h + gapLine), 0);
-  const tallest = Math.max(0, ...panels.map((n) => size(n).h));
-  const limit = Math.max(900, tallest, Math.sqrt(area * 0.6));
-  const ins = panels.filter((n) => n.data.block.type === "t3_panel_in"), outs = panels.filter((n) => !ins.includes(n));
-  let x = 40, y = 40, wide = 0;
-  ins.forEach((n) => { pos[n.id] = { x, y: 40 }; x += size(n).w + gapPage; });
-  bands.forEach((b) => {
-    if (y > 40 && y + b.h > limit) { x += wide + gapPage; y = 40; wide = 0; }
-    Object.entries(b.at).forEach(([id, [dx, dy]]) => { pos[id] = { x: Math.round(x + dx), y: Math.round(y + dy) }; });
-    wide = Math.max(wide, b.w); y += b.h + gapLine;
-  });
-  x += wide + gapPage;
-  outs.forEach((n) => { pos[n.id] = { x, y: 40 }; x += size(n).w + gapPage; });
-  return pos;
 }
 
 /** Apply a layout of the shown blocks; hidden constants go next to the first block that uses them. */

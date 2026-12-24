@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 // router.js is an ES module bundled by esbuild; the repository has no "type": "module", so load it from source
 const src = readFileSync(new URL("../frontend/src/router.js", import.meta.url), "utf8");
-const { routeAll, simplify, tidyLayout, elbowPoints } = await import("data:text/javascript," + encodeURIComponent(src));
+const { routeAll, simplify, junctions, elbowPoints } = await import("data:text/javascript," + encodeURIComponent(src));
 
 const inside = (p, r, m = 2) => p[0] > r.x + m && p[0] < r.x + r.w - m && p[1] > r.y + m && p[1] < r.y + r.h - m;
 function segCrosses(a, b, r) {
@@ -46,13 +46,12 @@ test("backward wire loops around and elbow fallback is orthogonal", () => {
   for (let i = 1; i < e.length; i++) assert.ok(e[i][0] === e[i - 1][0] || e[i][1] === e[i - 1][1]);
 });
 
-test("tidy layout puts each block right of its inputs", () => {
-  const nodes = ["a", "b", "c", "d"].map((id, i) => ({ id, position: { x: 0, y: i * 10 }, measured: { width: 160, height: 80 } }));
-  const edges = [{ source: "a", target: "b" }, { source: "b", target: "c" }, { source: "a", target: "c" }, { source: "d", target: "c" }];
-  const pos = tidyLayout(nodes, edges);
-  for (const e of edges) assert.ok(pos[e.target].x > pos[e.source].x);
-  assert.equal(pos.a.x, pos.d.x);
-  assert.notEqual(pos.a.y, pos.d.y);
+test("a dot where the wires of one output part ways, and only there", () => {
+  const routes = { a: [[0, 0], [100, 0]], b: [[0, 0], [40, 0], [40, 50], [100, 50]], c: [[0, 20], [60, 20], [60, 90], [100, 90]], d: [[0, 0], [40, 0], [40, -50], [100, -50]] };
+  const w = (id, source) => ({ id, source, sourceHandle: "out" });
+  assert.deepEqual(junctions(routes, [w("a", "s"), w("b", "s"), w("c", "t"), w("d", "s")]), { a: [[40, 0]] }, "one dot, although three wires part there; another output has none");
+  assert.deepEqual(junctions({ a: [[0, 0], [50, 0]], b: [[0, 0], [0, 40]] }, [w("a", "s"), w("b", "s")]), {}, "they part at the port itself");
+  assert.deepEqual(junctions({}, [w("a", "s")]), {});
 });
 
 // A large imported program (hundreds of blocks and wires): plain A* with bend and lane costs ran out of search budget,

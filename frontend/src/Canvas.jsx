@@ -157,7 +157,7 @@ export function InlineValue({ constant, c }) {
 export function SetValue({ id, port, type, c }) {
   const [edit, setEdit] = useState(false);
   if (edit) return <ValueEditor type={type} onDone={(v) => { setEdit(false); if (v !== undefined) c.addConstantFor(id, port, type, v); }} />;
-  return <button className="setval nodrag" title="Set a fixed value on this input" data-testid={`setval-${id}-${port}`} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setEdit(true); }}>= value</button>;
+  return <button className="setval nodrag" title="Set a fixed value on this input" data-testid={`setval-${id}-${port}`} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setEdit(true); }}>set</button>;
 }
 
 /** A constant as a small pill (unwired, or "Small" chosen in the toolbar). */
@@ -166,14 +166,14 @@ export function ConstantPill({ id, block, selected, color, issues, cls, wired })
   return (
     <div className={`${cls} cpill ${selected ? "sel" : ""} ${issues.length ? "err" : ""}`} data-testid={`block-${id}`} title={issues.length ? issues[0].message : wired ? "Constant" : "Constant without a wire: connect it to an input"}>
       {name && <span className="cname">{name}</span>}<b>{constantText(block)}</b>
-      <Handle type="source" position={Position.Right} id="value" style={{ background: color }} />
+      <Handle type="source" position={Position.Right} id="value" style={{ "--port": color }} />
     </div>
   );
 }
 
 export const SHORTCUTS = [
   ["Add a block here", "Double-click the canvas, or /"], ["Add the next block, already wired", "Drag a wire onto the empty canvas"], ["Connect to the first free input", "Drop a wire on a block"],
-  ["Fixed value on an input", "Point at the block, then “= value”"], ["Change a fixed value", "Double-click the value"], ["Find on this sheet", "Ctrl+F"],
+  ["Fixed value on an input", "Point at the block, then “set”"], ["Change a fixed value", "Double-click the value"], ["Find on this sheet", "Ctrl+F"],
   ["Move the selection", "Arrow keys (Shift: 1 px)"], ["Select several blocks", "Shift+drag, or Ctrl+click"], ["Copy, paste, duplicate", "Ctrl+C, Ctrl+V, Ctrl+D"], ["Undo, redo", "Ctrl+Z, Ctrl+Shift+Z"],
-  ["Save Draft", "Ctrl+S"], ["Library, inspector", "[ and ]"], ["Fit the sheet to the window", "F"], ["Clear trace, then selection", "Esc"], ["Block and wire commands", "Right-click"],
+  ["Save Draft", "Ctrl+S"], ["Library, inspector", "[ and ]"], ["Fit the sheet to the window", "F"], ["Tidy layout", "T"], ["Folders, or all blocks", "V"], ["Make a folder of the selected blocks", "Ctrl+G"], ["Clear trace, then selection, then leave the folder", "Esc"], ["Block and wire commands", "Right-click"],
 ];

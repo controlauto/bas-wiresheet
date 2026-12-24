@@ -166,36 +166,29 @@ function orthogonalize(pts) {
   return out;
 }
 
-/** Layered left-to-right layout: column = longest path from a source, rows ordered by the mean row of the inputs. */
-export function tidyLayout(nodes, edges, opts = {}) {
-  const gapX = opts.gapX || 150, gapY = opts.gapY || 46;
-  const ids = nodes.map((n) => n.id), byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
-  const ins = Object.fromEntries(ids.map((i) => [i, []])), outs = Object.fromEntries(ids.map((i) => [i, []]));
-  edges.forEach((e) => { if (ins[e.target] && outs[e.source]) { ins[e.target].push(e.source); outs[e.source].push(e.target); } });
-  const layer = {}, visiting = new Set();
-  const depth = (id) => {
-    if (layer[id] !== undefined) return layer[id];
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    layer[id] = ins[id].length ? Math.max(...ins[id].map(depth)) + 1 : 0;
-    return layer[id];
-  };
-  ids.forEach(depth);
-  const cols = {};
-  ids.forEach((id) => { (cols[layer[id]] = cols[layer[id]] || []).push(id); });
-  const keys = Object.keys(cols).map(Number).sort((a, b) => a - b);
-  const rowOf = {};
-  keys.forEach((k) => {
-    const col = cols[k];
-    col.sort((a, b) => {
-      const ma = ins[a].length ? ins[a].reduce((s, x) => s + (rowOf[x] ?? 0), 0) / ins[a].length : byId[a].position.y;
-      const mb = ins[b].length ? ins[b].reduce((s, x) => s + (rowOf[x] ?? 0), 0) / ins[b].length : byId[b].position.y;
-      return ma - mb;
-    });
-    let y = 0;
-    col.forEach((id) => { rowOf[id] = y; const h = (byId[id].measured && byId[id].measured.height) || 90; y += h + gapY; });
+/** Where the wires of one output part ways: a dot is drawn there. Returns {wire id: [[x, y]]}, each dot on one wire only. */
+export function junctions(routes, wires) {
+  const by = new Map(), out = {};
+  wires.forEach((w) => { if (routes[w.id]) { const k = `${w.source}|${w.sourceHandle}`; by.set(k, [...(by.get(k) || []), w.id]); } });
+  by.forEach((ids) => {
+    const seen = new Set();
+    ids.forEach((a, i) => ids.slice(i + 1).forEach((b) => {
+      const p = split(routes[a], routes[b]); if (!p) return;
+      const k = p.join(); if (seen.has(k)) return;
+      seen.add(k); (out[a] = out[a] || []).push(p);
+    }));
   });
-  const colX = {}; let x = 0;
-  keys.forEach((k) => { colX[k] = x; x += Math.max(...cols[k].map((id) => (byId[id].measured && byId[id].measured.width) || 200)) + gapX; });
-  return Object.fromEntries(ids.map((id) => [id, { x: colX[layer[id]], y: rowOf[id] }]));
+  return out;
+}
+/** The last point two routes from the same output have in common, or null when they part at the output itself. */
+function split(a, b) {
+  for (let i = 0; i + 1 < a.length && i + 1 < b.length; i++) {
+    const [p, q, r] = [a[i], a[i + 1], b[i + 1]];
+    if (p[0] !== b[i][0] || p[1] !== b[i][1]) return null;
+    if (q[0] === r[0] && q[1] === r[1]) continue;
+    const dir = (u) => [Math.sign(u[0] - p[0]), Math.sign(u[1] - p[1])], d = dir(q), e = dir(r), len = (u) => Math.abs(u[0] - p[0]) + Math.abs(u[1] - p[1]);
+    const at = d[0] === e[0] && d[1] === e[1] ? (len(q) < len(r) ? q : r) : p;
+    return at[0] === a[0][0] && at[1] === a[0][1] ? null : at;
+  }
+  return null;
 }

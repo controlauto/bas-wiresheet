@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.17.0
+
+One wire sheet, in the manner of professional BAS tools. The separate Flow view of 0.16.0 is gone: it was a second drawing of
+the program without auto-routing, moving, map or alignment. The sheet format does not change.
+
+**Blocks.** A title bar, a line that says what the block is, and one row per slot with its value. Everything is on a 10 px
+grid, so wires between aligned blocks are straight. Points without a label show their number as the title.
+
+**Wires.** Orthogonal auto-routing at every level, thinner lines, and a dot where the wires of one output part. Values are on
+the slots instead of on labels over the wires. Amber is on, grey is off, blue is a number.
+
+**Folders.** The sections of a controller program are folders, drawn between the controller's inputs and outputs; the sheet
+opens with them closed.
+- Open one (double-click) to work on its real blocks with every tool. Tags name the other end of the wires that leave it and
+  lead there with a double-click.
+- Blocks can be moved inside the folders of a program. These places are kept in the browser; the sheet does not change.
+- *Folders | All Blocks* (`V`): the whole program at once, each folder in a frame with its name.
+- *Make Folder* (Ctrl+G) now also works on sheets made from a program.
+
+**Navigator** (library tab): the sheet as a tree of folders and blocks, with search.
+
+**Tidy Layout** (`T`) works at every level, lines blocks up so that wires are straight, and replaces *Program Layout*.
+
+**Fixed**: wires missing between closed functions of own sheets when their list of ports had changed.
+
 ## 0.16.0
 
 Programs as pictures. The text steps of 0.15.0 are replaced by a visual view, in the style of Node-RED and Visuino.
