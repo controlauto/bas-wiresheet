@@ -40,18 +40,18 @@ export function TagNode({ data }) {
 export function FrameNode({ data }) { return <div className="frame"><span>{data.name}</span></div>; }
 
 /** Library tab: the sheet as a tree of folders and blocks. */
-export function Navigator({ name, folders, blocks, groupOf, open, selected, onFolder, onBlock }) {
+export function Navigator({ name, folders, blocks, groupOf, open, selected, peek, onFolder, onBlock, onOpenFolder, onOpenBlock }) {
   const [shown, setShown] = useState(() => new Set(open ? [open] : [])), [q, setQ] = useState("");
   const w = q.trim().toLowerCase(), hit = (b) => !w || `${b.title} ${b.id}`.toLowerCase().includes(w);
   const of = (g) => blocks.filter((b) => groupOf(b.id) === g && hit(b)), loose = of(null);
   const flip = (g) => setShown((o) => { const n = new Set(o); if (!n.delete(g)) n.add(g); return n; });
-  const row = (b, deep) => <button key={b.id} className={`nav-row ${deep ? "deep" : ""} ${selected === b.id ? "on" : ""}`} style={{ "--cat": b.color }} onClick={() => onBlock(b.id)} title={b.title} data-testid={`nav-${b.id}`}><BlockIcon type={b.type} /><span>{b.title}</span></button>;
+  const row = (b, deep) => <button key={b.id} className={`nav-row ${deep ? "deep" : ""} ${selected === b.id || (peek && peek.id === b.id) ? "on" : ""}`} style={{ "--cat": b.color }} onClick={() => onBlock(b.id)} onDoubleClick={() => onOpenBlock(b.id)} title={`${b.title}. Double-click to go there`} data-testid={`nav-${b.id}`}><BlockIcon type={b.type} /><span>{b.title}</span></button>;
   return <div className="nav" data-testid="navigator">
     <input className="lib-search" placeholder="Search this sheet" value={q} onChange={(e) => setQ(e.target.value)} data-testid="nav-search" />
-    <button className={`nav-row root ${!open ? "on" : ""}`} onClick={() => onFolder(null)}><BlockIcon type="sheet" /><span>{name}</span></button>
+    <button className={`nav-row root ${!open ? "on" : ""}`} onClick={() => onFolder(null)} onDoubleClick={() => onOpenFolder(null)}><BlockIcon type="sheet" /><span>{name}</span></button>
     {folders.map((f) => { const list = of(f.key), wide = w ? list.length > 0 : shown.has(f.key); if (w && !list.length && !f.name.toLowerCase().includes(w)) return null; return <React.Fragment key={f.key}>
       <div className={`nav-row fold ${open === f.key || selected === `g|${f.key}` ? "on" : ""}`}><button className="nav-x" onClick={() => flip(f.key)} aria-label={wide ? "Close" : "Expand"} data-testid={`nav-x-${f.key}`}>{wide ? "▾" : "▸"}</button>
-        <button className="nav-go" onClick={() => onFolder(f.key)} title={f.text || f.name} data-testid={`fnlist-${f.key}`}><BlockIcon type="folder" /><span>{f.name}</span><em>{f.count}</em></button></div>
+        <button className="nav-go" onClick={() => onFolder(f.key)} onDoubleClick={() => onOpenFolder(f.key)} title={`${f.text || f.name}. Double-click to open`} data-testid={`fnlist-${f.key}`}><BlockIcon type="folder" /><span>{f.name}</span><em>{f.count}</em></button></div>
       {wide && list.map((b) => row(b, true))}</React.Fragment>; })}
     {loose.map((b) => row(b))}
     {!folders.length && <div className="muted small pad">To make a folder, select two or more blocks and press Ctrl+G.</div>}

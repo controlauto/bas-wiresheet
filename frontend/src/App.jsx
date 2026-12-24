@@ -3,7 +3,7 @@ import {
   ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, BaseEdge, EdgeLabelRenderer,
   getBezierPath, NodeChangeset, EdgeChangeset, useReactFlow, useInternalNodes, useViewportStore,
 } from "@xyflow/react";
-import { routeAll, roundedPath, elbowPoints, labelPoint, junctions } from "./router.js";
+import { routeAll, planRoutes, roundedPath, elbowPoints, labelPoint, junctions } from "./router.js";
 import RT from "../../custom_components/bas_wiresheet/runtime/runtime.js";
 import {
   sheetToFlow, flowToSheet, defaultParams, newId, resolvePortType, resolvePortUnit, fmtValue, fmtTime, fmtAge,
@@ -120,7 +120,7 @@ function BlockNode({ id, data, selected }) {
   const state = { remaining: st.remaining_s != null ? `${Math.ceil(st.remaining_s)} s` : null, elapsed: st.elapsed_s != null ? `${st.elapsed_s.toFixed(1)} s` : st.remaining_s != null ? `${Math.ceil(st.remaining_s)} s left` : null, integral: st.integral != null ? Number(st.integral).toFixed(2) : null };
   const show = (v) => { const f = v && fmtPortValue(v); return f ? <b className={`sv ${f.cls}`} title={v.reason || ""}>{f.text}</b> : idle ? null : <b className="sv none">—</b>; };
   return (
-    <div className={`${tcls} ${near} blk cat-${(def.category || "").replace(/\s+/g, "-").toLowerCase()} ${selected ? "sel" : ""} ${err ? "err" : warn ? "warn" : ""} ${disp && disp.value && disp.value.alarm ? "alarm-on" : ""}`}
+    <div className={`${tcls} ${near} blk cat-${(def.category || "").replace(/\s+/g, "-").toLowerCase()} ${selected ? "sel" : ""} ${c.arrived === id ? "arrived" : ""} ${err ? "err" : warn ? "warn" : ""} ${disp && disp.value && disp.value.alarm ? "alarm-on" : ""}`}
       style={{ "--cat": colorOf(b.type, def), width: g.w, height: g.h }} data-testid={`block-${id}`} title={issues.length ? issues[0].message : undefined}>
       <div className="blk-head">
         <span className="blk-icon"><BlockIcon type={b.type} /></span>
@@ -147,7 +147,7 @@ function BlockNode({ id, data, selected }) {
           <Handle type="target" position={Position.Left} id={p.id} style={{ "--port": type.color }} />
           <span>{p.label}</span>
           {fixed ? <InlineValue constant={fixed} c={c} /> : b.type === "t3_write" && calc !== undefined && calc !== null ? <b className={`sv ${off ? "diff" : "num"}`} title={off ? "The point does not have the value that the logic gives" : "Result of the logic"} data-testid={`calc-${id}`}>{Number(calc.toFixed ? calc.toFixed(2) : calc)}</b>
-            : wire ? show(c.snapshot && c.snapshot.wires[wire]) : !c.readOnly && (t === "number" || t === "boolean") ? <SetValue id={id} port={p.id} type={t} c={c} /> : null}
+            : wire && c.mode === MODE.EDIT && c.namedInto[`${id}:${p.id}`] ? <i className="ref" title={`From ${c.namedInto[`${id}:${p.id}`]}`} data-testid={`ref-${id}-${p.id}`}>‹ {c.namedInto[`${id}:${p.id}`]}</i> : wire ? show(c.snapshot && c.snapshot.wires[wire]) : !c.readOnly && (t === "number" || t === "boolean") ? <SetValue id={id} port={p.id} type={t} c={c} /> : null}
         </div>;
       })}
     </div>
@@ -193,10 +193,16 @@ function TraceControls({ node, pin }) {
     </div>
   );
 }
+/* The block or wire under the pointer. Kept outside React state: only the wires that change are drawn again. */
+const hover = { id: null, subs: new Set(), timer: 0, set(id, wait = 180) { clearTimeout(hover.timer); hover.timer = setTimeout(() => { if (hover.id !== id) { hover.id = id; hover.subs.forEach((f) => f()); } }, wait); } };
+const subscribeHover = (f) => { hover.subs.add(f); return () => hover.subs.delete(f); };
+const NONE = new Set();
 const SIGNAL = { on: "#f2a93b", off: "#6b7684", num: "#5aa9e6", none: "#525c68" };
 function BasEdge(props) {
   const c = useCtx();
   const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected } = props;
+  const pointed = React.useSyncExternalStore(subscribeHover, () => hover.id !== null && (hover.id === id || hover.id === props.source || hover.id === props.target));
+  const byName = c.wireStyle !== "curved" && c.byName.has(id), closed = byName && !pointed && !selected && !c.revealed.has(id) && !(c.trace && (c.trace.upWires.has(id) || c.trace.downWires.has(id)));
   let path, lx, ly;
   if (c.wireStyle === "curved") [path, lx, ly] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
   else {
@@ -214,9 +220,12 @@ function BasEdge(props) {
   // with values: blue carries a number, amber is on, grey is off
   const sig = !v ? "" : v.q !== "good" ? "none" : typeof v.v === "boolean" ? (v.v ? "on" : "off") : "num";
   const color = issues.some((i) => i.severity === "error") ? "var(--bad)" : sig ? SIGNAL[sig] : c.wireColor(id);
+  if (closed && !issues.length) return (<g className="by-name" opacity={c.trace ? 0.18 : 1}>
+    <BaseEdge id={id} path={`M${sourceX},${sourceY} h13 M${targetX - 13},${targetY} h13`} interactionWidth={14} style={{ stroke: color, strokeWidth: 1.6 }} />
+    <circle cx={sourceX + 16} cy={sourceY} r="3" fill="none" stroke={color} strokeWidth="1.6" /><circle cx={targetX - 16} cy={targetY} r="3" fill="none" stroke={color} strokeWidth="1.6" /></g>);
   return (
     <>
-      <BaseEdge id={id} path={path} interactionWidth={18} style={traceStyle(c.trace, id, { stroke: color, strokeWidth: selected || (c.focus && c.focus.wires.has(id)) ? 3 : sig === "on" ? 2.2 : 1.6, strokeDasharray: issues.length ? "6 4" : undefined, ...(c.focus && !c.trace && !issues.length && !c.focus.wires.has(id) ? { opacity: 0.3 } : {}) })} />
+      <BaseEdge id={id} path={path} interactionWidth={18} style={traceStyle(c.trace, id, { stroke: color, strokeWidth: selected || (byName && pointed) || (c.focus && c.focus.wires.has(id)) ? 3 : sig === "on" ? 2.2 : 1.6, strokeDasharray: issues.length ? "6 4" : undefined, ...(c.focus && !c.trace && !issues.length && !c.focus.wires.has(id) ? { opacity: 0.3 } : {}) })} />
       {(c.joints[id] || []).map(([x, y]) => <circle key={`${x},${y}`} cx={x} cy={y} r="3.2" fill={color} opacity={c.trace || (c.focus && !c.focus.wires.has(id)) ? 0.3 : 1} />)}
       {issues.length > 0 && (
         <EdgeLabelRenderer>
@@ -679,6 +688,8 @@ function Editor({ hass, boot, initialSheet }) {
   // runs late (slow browser) must never place its blocks in the sheet that is open now.
   const loads = useRef(0);
   const [opened, setOpened] = useState(0);
+  const [trail, setTrail] = useState([]), [peek, setPeek] = useState(null), [arrived, setArrived] = useState(null); // places left behind; what the navigator points at on another level; the block a jump led to
+  const viewportPending = useRef(null);
   const fitPending = useRef(0); // fit that sheet once its blocks have been measured
   const issueAt = useRef(-1);
   const packPending = useRef(0); // lay out that generated sheet once its blocks have been measured
@@ -709,7 +720,7 @@ function Editor({ hass, boot, initialSheet }) {
     const s = sheetObj || d.draft;
     const { blocks, wires, ...m } = s;
     const f = sheetToFlow(s);
-    setOpened(n); setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setOpenFn(null); setDirty(false); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); issueAt.current = -1; packed.current = null; packPending.current = hasImportLayout(f.nodes) ? n : 0; fitPending.current = n;
+    setOpened(n); setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setOpenFn(null); setTrail([]); setPeek(null); setDirty(false); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); issueAt.current = -1; packed.current = null; packPending.current = hasImportLayout(f.nodes) ? n : 0; fitPending.current = n;
     hist.current = { past: [], future: [] };
     if (!f.nodes.length) rf.setViewport({ x: 0, y: 0, zoom: 1 });
   }, [ws, rf]);
@@ -933,7 +944,8 @@ function Editor({ hass, boot, initialSheet }) {
       if (mod && k === "f") { take(); setFinding(true); return; }
       if (mod && k === "s") { take(); if (sheet && mode === MODE.EDIT && !sheetLocked && role === "editor") saveDraft().catch((x) => notify(x.message, "bad")); return; }
       if (!mod && !e.altKey) {
-        if (k === "escape") { if (menu) setMenu(null); else if (finding) setFinding(false); else if (traceStart) setTraceStart(null); else if (selection || selectedNodes.length) clearSelection(); else if (openFn) goFolder(null); return; }
+        if (k === "escape") { if (menu) setMenu(null); else if (finding) setFinding(false); else if (traceStart) setTraceStart(null); else if (peek) setPeek(null); else if (selection || selectedNodes.length) clearSelection(); else if (openFn) goFolder(null); return; }
+        if (k === "b" && back) { take(); goBack(); return; }
         if (k === "/" && !readOnly) { take(); openPalette(); return; }
         if (k === "?") { take(); setDialog({ kind: "shortcuts" }); return; }
         if (k === "v" && sheet) { take(); if (hasFolders) showFolders(!view.folders); return; }
@@ -984,6 +996,7 @@ function Editor({ hass, boot, initialSheet }) {
     return () => { el.removeEventListener("pointerdown", onDown, true); el.removeEventListener("pointerup", onUp, true); };
   }, []);
 
+  useEffect(() => { if (!arrived) return undefined; const t = setTimeout(() => setArrived(null), 2400); return () => clearTimeout(t); }, [arrived]);
   const pickRef = useRef(() => false), pendingRef = useRef(null);
   const selectNode = (id) => { setNodes((ns) => ns.map((n) => (n.selected === (n.id === id) ? n : { ...n, selected: n.id === id }))); setEdges((es) => es.map((x) => (x.selected ? { ...x, selected: false } : x))); setSelection({ kind: "node", id }); };
   const clearSelection = () => { setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setEdges((es) => es.map((x) => (x.selected ? { ...x, selected: false } : x))); setSelection(null); };
@@ -1134,8 +1147,8 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const locateOnCanvas = (kind, id) => {
     if (kind === "block") {
       if (!nodes.some((n) => n.id === id)) return false;
-      selectNode(id);
-      const g = foldersOn ? groups.of(id) : null; if (g !== openFn) goFolder(g, id); else rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 });
+      const g = foldersOn ? groups.of(id) : null; if (g !== openFn) goFolder(g, id); else mark();
+      setPeek(null); selectNode(id); setArrived(id); if (g === openFn) rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 });
       return true;
     }
     const e = edges.find((x) => x.id === id);
@@ -1143,6 +1156,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     setSelection({ kind: "edge", id });
     const g = foldersOn ? groups.of(e.target) : null;
     if (g !== openFn) { goFolder(g, e.target); return true; }
+    mark();
     rf.fitView({ nodes: [...shownAs(e.source), { id: e.target }], padding: 0.4, maxZoom: 1.2, duration: 300 });
     return true;
   };
@@ -1280,6 +1294,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
       return;
     }
     fitPending.current = 0;
+    if (viewportPending.current) { const v = viewportPending.current; viewportPending.current = null; pendingRef.current = null; rf.setViewport(v); return; } // back to a place, as it was left
     if (!foldersOn && hasLines && !pendingRef.current) { rf.setViewport({ x: 10, y: 10, zoom: 0.8 }); return; } // a whole program does not fit in a window
     const at = pendingRef.current; pendingRef.current = null;
     if (openFn && !at) { // a folder opens large enough to read, from its first blocks
@@ -1287,21 +1302,23 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
       const w = Math.max(...xs.map((q) => q.x + q.w)) - x, h = Math.max(...xs.map((q) => q.y + q.h)) - y, all = Math.min(1, (r.width - 60) / w, (r.height - 90) / h), zoom = Math.max(0.7, all);
       rf.setViewport({ x: zoom > all ? 30 - x * zoom : (r.width - w * zoom) / 2 - x * zoom, y: zoom > all ? 60 - y * zoom : (r.height + 30 - h * zoom) / 2 - y * zoom, zoom }, { duration: 250 }); return;
     }
-    rf.fitView(at && shownNodes.some((n) => n.id === at) ? { nodes: [{ id: at }], padding: 0.6, maxZoom: 1.1 } : { padding: 0.1, maxZoom: 1 });
+    const to = at && shownNodes.find((n) => shownAs(at).some((x) => x.id === n.id));
+    if (to) { const b = boxOf(to); rf.setCenter(to.position.x + b.w / 2, to.position.y + b.h / 2, { zoom: 1 }); return; } // a jump ends at its block, in the middle and large enough to read
+    rf.fitView({ padding: 0.1, maxZoom: 1 });
   });
   const [moving, setMoving] = useState(false), dragging = moving || nodes.some((n) => n.dragging);
   const geometry = useMemo(() => (wireStyle === "curved" ? null : wireGeometry(internals, shownEdges)), [internals, shownEdges, wireStyle]);
-  const [routes, setRoutes] = useState({}), joints = useMemo(() => junctions(routes, shownEdges), [routes, shownEdges]);
-  const routeKey = useRef("");
+  const [{ routes, named }, setPlan] = useState({ routes: {}, named: new Set() }), byName = view.byName ? named : NONE, joints = useMemo(() => junctions(routes, shownEdges.filter((e) => !byName.has(e.id))), [routes, shownEdges, byName]);
+  const routeKey = useRef(""), titleRef = useRef(() => "");
   useEffect(() => {
-    if (!geometry || dragging || geometry.key === routeKey.current) return;
+    if (!geometry || dragging || routeKey.current === `${view.byName}${geometry.key}`) return;
     const t = setTimeout(() => {
-      routeKey.current = geometry.key;
-      const r = routeAll(geometry.rects, geometry.wires);
-      setRoutes(r || {});
+      routeKey.current = `${view.byName}${geometry.key}`;
+      const r = view.byName ? planRoutes(geometry.rects, geometry.wires, { keep: new Set(shownEdges.filter((e) => { const { node } = realEnd(e.source, e.sourceHandle), b = nodeById[node] && nodeById[node].data.block; return b && b.type !== "compare" && titleRef.current(b) === (catalog.blocks[b.type] || {}).label; }).map((e) => e.id)) }) : { routes: routeAll(geometry.rects, geometry.wires), named: NONE };
+      setPlan(r && r.routes ? r : { routes: {}, named: NONE });
     }, 30);
     return () => clearTimeout(t);
-  }, [geometry, dragging]);
+  }, [geometry, dragging, view.byName]);
   // Constants drawn another way take another room: lay the sheet out again, unless blocks were moved since the last time
   const constantsAs = (v) => { if (packed.current && packed.current === positionsOf(nodes)) packPending.current = opened; setView("constants", v); };
   /** The whole sheet: every folder laid out on its own, one after another; hand-drawn sheets from left to right by signal flow. */
@@ -1378,16 +1395,34 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const wireOf = useMemo(() => { const m = {}; edges.forEach((e) => { m[`${e.source}:${e.sourceHandle}`] = m[`${e.source}:${e.sourceHandle}`] || e.id; }); return m; }, [edges]);
   const pointValue = useMemo(() => { const m = new Map(); if (snapshot) nodes.forEach((n) => { const b = n.data.block, o = (snapshot.blocks[b.id] || {}).outputs || {}, d = snapshot.displays[b.id]; if (PANEL_TYPES[b.type]) Object.entries(o).forEach(([pin, v]) => { if (!m.has(pin)) m.set(pin, v); }); else if (/_read$/.test(b.type)) { const k = pointKey(b), v = o.value || o[Object.keys(o)[0]]; if (v && !m.has(k)) m.set(k, v); } else if (b.type === "t3_write" && d) m.set(pointKey(b), d.value); else if (b.assign && Object.values(o)[0]) m.set(b.assign, Object.values(o)[0]); }); return m; }, [snapshot]); // eslint-disable-line
   const valueAt = (id, port) => { if (!snapshot) return null; const b = snapshot.blocks[id]; return (b && b.outputs && b.outputs[port]) || (wireOf[`${id}:${port}`] && snapshot.wires[wireOf[`${id}:${port}`]]) || null; };
-  const ctx = { onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle, joints, glyphOf: glyphs, wireInto, folder: { selected: selection && selection.kind === "fn" ? selection.id : null, connect: !readOnly, open: (id) => goFolder(id), value: (id) => { const k = id.lastIndexOf("|"); return mode === MODE.EDIT ? null : fmtPortValue(k < 0 ? pointValue.get(id) : valueAt(id.slice(0, k), id.slice(k + 1))); }, trace: (f) => { if (!trace) return ""; const up = f.members.some((x) => trace.up.has(x)), down = f.members.some((x) => trace.down.has(x)); return f.members.includes(trace.start.id) ? "trace-start" : up && down ? "trace-both" : up ? "trace-up" : down ? "trace-down" : "trace-dim"; } } };
+  const namedInto = Object.fromEntries(shownEdges.filter((e) => byName.has(e.id)).map((e) => { const r = realEnd(e.source, e.sourceHandle); return [`${e.target}:${e.targetHandle}`, valueName(r.node, r.handle)]; }));
+  const atNode = selection && selection.kind === "fn" ? `g|${selection.id}` : selectedId, revealed = new Set(atNode ? shownEdges.filter((e) => e.source === atNode || e.target === atNode).map((e) => e.id) : []);
+  const ctx = { byName, namedInto, revealed, onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle, joints, glyphOf: glyphs, wireInto, arrived, folder: { selected: selection && selection.kind === "fn" ? selection.id : peek && !openFn ? peek.g : null, connect: !readOnly, open: (id) => goFolder(id), value: (id) => { const k = id.lastIndexOf("|"); return mode === MODE.EDIT ? null : fmtPortValue(k < 0 ? pointValue.get(id) : valueAt(id.slice(0, k), id.slice(k + 1))); }, trace: (f) => { if (!trace) return ""; const up = f.members.some((x) => trace.up.has(x)), down = f.members.some((x) => trace.down.has(x)); return f.members.includes(trace.start.id) ? "trace-start" : up && down ? "trace-both" : up ? "trace-up" : down ? "trace-down" : "trace-dim"; } } };
 
   const titleOf = (b) => (b ? blockTitle(b, catalog.blocks[b.type] || { label: b.type }, ctx, b.id).text : "");
+  titleRef.current = titleOf;
   const stepCtx = {
     words: { label: labelOf.get, defOf: (id) => steps.simple.get(id), refName: (id, port) => steps.named.get(id) || (() => { const b = nodeById[id] && nodeById[id].data.block, d = b && catalog.blocks[b.type]; const o = d && d.outputs.length > 1 && d.outputs.find((x) => x.id === port); return `${titleOf(b) || id}${o ? ` · ${o.label}` : ""}`; })() },
     blockOf: (id) => nodeById[id] && nodeById[id].data.block, title: titleOf, setConstant, canEdit: !readOnly, live: mode !== MODE.EDIT && !!snapshot,
   };
   // ---- folders ----
+  // Every jump leaves a mark, so that Back leads to the same place with the same zoom. Moves within one level leave one mark.
+  const mark = () => setTrail((l) => { const last = l[l.length - 1]; return last && last.sheet === opened && last.fn === openFn && last.folders === view.folders ? l : [...l.slice(-29), { sheet: opened, fn: openFn, folders: view.folders, vp: rf.getViewport() }]; });
+  const back = trail.filter((p) => p.sheet === opened && (!p.fn || groups.get(p.fn))).pop();
+  const placeName = (p) => (p.fn ? (groups.get(p.fn) || { name: p.fn }).name : p.folders ? "the program" : "all blocks");
+  const goBack = () => {
+    if (!back) return;
+    setMenu(null); setPalette(null); setPeek(null); setTraceStart(null); clearSelection(); setTrail((l) => l.slice(0, l.indexOf(back)));
+    if (back.fn === openFn && back.folders === view.folders) { rf.setViewport(back.vp, { duration: 300 }); return; }
+    setOpenFn(back.fn); if (back.folders !== view.folders) setView("folders", back.folders);
+    pendingRef.current = null; viewportPending.current = back.vp; fitPending.current = opened;
+  };
+  // the navigator: one click points at a block or folder, and never leaves the level that is open; a double-click goes there
+  const pointAt = (id) => { const g = foldersOn ? groups.of(id) : null; if (g === openFn) locateOnCanvas("block", id); else { clearSelection(); setPeek({ id, g }); } };
+  const pointAtFolder = (g) => { if (g === openFn && foldersOn) { setPeek(null); return; } clearSelection(); if (g && foldersOn && !openFn) { setPeek(null); setSelection({ kind: "fn", id: g }); rf.fitView({ nodes: [{ id: `g|${g}` }], padding: 0.6, maxZoom: Math.max(0.8, rf.getZoom()), duration: 300 }); mark(); } else setPeek({ id: null, g }); };
+  const goPeek = () => { const p = peek; setPeek(null); if (p.id) locateOnCanvas("block", p.id); else goFolder(p.g); };
   const goFolder = (g, at = null) => {
-    setMenu(null); setPalette(null);
+    setMenu(null); setPalette(null); setPeek(null); if (g !== openFn || !foldersOn) mark();
     if (g && !foldersOn) { const ids = nodes.filter((n) => groups.of(n.id) === g && !inline.hidden.has(n.id)).map((n) => ({ id: n.id })); rf.fitView({ nodes: ids, padding: 0.15, maxZoom: 1, duration: 300 }); return; }
     setOpenFn(g); if (!at) clearSelection(); // the selection belongs to the level that is left
     pendingRef.current = at; fitPending.current = opened;
@@ -1395,9 +1430,9 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   pickRef.current = (id) => { if (id.startsWith("g|")) { clearSelection(); setSelection({ kind: "fn", id: id.slice(2) }); return true; } return !nodeById[id]; };
   const openNode = (id) => { // double-click
     if (id.startsWith("g|")) { goFolder(id.slice(2)); return; }
-    const m = /^(from|to)\|(.+)\|([^|]+)$/.exec(id); if (m && !nodeById[id]) { goFolder(groups.of(m[2]), m[2]); selectNode(m[2]); }
+    const m = /^(from|to)\|(.+)\|([^|]+)$/.exec(id); if (m && !nodeById[id]) { goFolder(groups.of(m[2]), m[2]); selectNode(m[2]); setArrived(m[2]); }
   };
-  const showFolders = (on) => { if (on === foldersOn) return; setMenu(null); setPalette(null); setOpenFn(null); clearSelection(); setView("folders", on); fitPending.current = opened; };
+  const showFolders = (on) => { if (on === foldersOn) return; mark(); setPeek(null); setMenu(null); setPalette(null); setOpenFn(null); clearSelection(); setView("folders", on); fitPending.current = opened; };
   const frames = useMemo(() => (hasFolders && !foldersOn && !exporting ? framesOf(shownNodes.filter((n) => n.type !== "panel").map((n) => ({ ...boxOf(n), ...n.position, folder: groups.of(n.id) }))).map((f) => ({ id: `frame|${f.folder}`, type: "frame", position: { x: f.x, y: f.y }, width: f.w, height: f.h, measured: { width: f.w, height: f.h }, zIndex: -1, selectable: false, draggable: false, connectable: false, focusable: false, data: { key: f.folder, name: (groups.get(f.folder) || {}).name } })) : []), [shownNodes, hasFolders, foldersOn, exporting, glyphs, groups]); // eslint-disable-line
   // a folder made by hand is a name on its blocks; the logic and the wires stay the same
   const canGroup = !readOnly && selectedNodes.length > 1;
@@ -1565,6 +1600,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
           <Menu label="View" testid="menu-view" items={[
             { label: "Compact Blocks", checked: view.compact, onClick: () => setView("compact", !view.compact), testid: "view-compact", title: "Less text on each block; the details are in tooltips and in the inspector" },
             { label: "Highlight Connections", checked: view.highlight, onClick: () => setView("highlight", !view.highlight), testid: "view-highlight" },
+            { label: "Crossing Wires by Name", checked: view.byName, onClick: () => setView("byName", !view.byName), testid: "wire-names", title: "A wire that would cross several others is shown by its name; point at a block to see its wires" },
             { label: "Auto-route Wires", checked: wireStyle !== "curved", onClick: () => setWireStyle(wireStyle === "curved" ? "routed" : "curved"), testid: "wire-style", title: "Orthogonal auto-routed wires, or curved wires" },
             hasLines && { label: "Only Used Terminals", checked: view.usedTerminals, onClick: () => setView("usedTerminals", !view.usedTerminals), testid: "view-terminals", title: "Controller faceplates of generated sheets show only the terminals the program uses" }, "-",
             { label: "Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" },
@@ -1592,7 +1628,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
             <div className="pane-h">{{ blocks: "Block Library", templates: "Templates", functions: "Navigator" }[libTab]}<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
             <div className="lib-tabs" role="tablist">{[["blocks", "Blocks"], ["templates", "Templates"], ["functions", "Navigator"]].map(([k, l]) => <button key={k} role="tab" aria-selected={libTab === k} className={libTab === k ? "on" : ""} onClick={() => setLibTab(k)} data-testid={`lib-tab-${k}`}>{l}</button>)}</div>
             {libTab === "functions" && <Navigator name={meta && meta.name} folders={folderList} groupOf={groups.of} open={openFn} selected={selection && (selection.kind === "fn" ? `g|${selection.id}` : selection.id)}
-              blocks={plainNodes.map((n) => ({ id: n.id, type: n.data.block.type, title: n.data.block.type === "compare" ? valueName(n.id) : titleOf(n.data.block), color: colorOf(n.data.block.type, catalog.blocks[n.data.block.type]) }))} onFolder={(g) => goFolder(g)} onBlock={(id) => locateOnCanvas("block", id)} />}
+              blocks={plainNodes.map((n) => ({ id: n.id, type: n.data.block.type, title: n.data.block.type === "compare" ? valueName(n.id) : titleOf(n.data.block), color: colorOf(n.data.block.type, catalog.blocks[n.data.block.type]) }))} peek={peek} onFolder={pointAtFolder} onBlock={pointAt} onOpenFolder={(g) => goFolder(g)} onOpenBlock={(id) => locateOnCanvas("block", id)} />}
             {libTab !== "functions" && <input className="lib-search" placeholder={libTab === "blocks" ? "Search blocks" : "Search templates"} value={libFilter} onChange={(e) => setLibFilter(e.target.value)} data-testid="lib-search" />}
             {libTab === "templates" && <TemplateList list={templates.list} error={templates.error} q={libFilter.trim().toLowerCase()} disabled={role !== "editor"} onPick={(id) => leaveOk() && setDialog({ kind: "template", id })} />}
             {libTab === "blocks" && (() => {
@@ -1631,10 +1667,14 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
             {mode !== MODE.EDIT && <div className={`canvas-mode ${mode === MODE.SIM ? "sim" : "live"}`}>{mode === MODE.SIM ? "SIMULATION · values are simulated" : liveOk ? (liveSnap.controller ? `LIVE MONITORING · ${CONTROLLER_TEXT[liveSnap.controller] || liveSnap.controller}` : (liveSnap.runtime && liveSnap.runtime.host === "home-assistant" ? `LIVE MONITORING · running in Home Assistant · r${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago` : liveSnap.browser ? `LIVE MONITORING · calculated in this browser from Home Assistant states · timers started ${fmtAge(now - liveSnap.started_at)} ago` : `LIVE MONITORING · runtime rev ${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago`)) : "LIVE MONITORING · No live telemetry from the runtime"}</div>}
             {!view.library && <button className="pane-tab left" onClick={() => setView("library", true)} title="Show the library ( [ )" data-testid="show-library">Library ›</button>}
             {!view.inspector && <button className="pane-tab right" onClick={() => setView("inspector", true)} title="Inspector ( ] )" data-testid="show-inspector">‹ Inspector</button>}
-            {openFn && <div className="crumbs" data-testid="crumbs"><button onClick={() => goFolder(null)} data-testid="back-to-program">{meta && meta.name}</button><i>›</i><b title={(groups.get(openFn) || {}).text || undefined}>{(groups.get(openFn) || { name: openFn }).name}</b></div>}
+            {(openFn || back || peek) && <div className={`where ${view.library ? "" : "shift"}`}>
+              {back && <button className="where-back" onClick={goBack} title={`Back to ${placeName(back)}, as you left it (B)`} data-testid="go-back">‹ Back to {placeName(back)}</button>}
+              {openFn && <div className="crumbs" data-testid="crumbs"><button onClick={() => goFolder(null)} data-testid="back-to-program">{meta && meta.name}</button><i>›</i><b title={(groups.get(openFn) || {}).text || undefined}>{(groups.get(openFn) || { name: openFn }).name}</b></div>}
+              {peek && <div className="where-peek" data-testid="peek"><span>{peek.id ? <><b>{titleOf((nodeById[peek.id] || { data: {} }).data.block)}</b> is in {peek.g ? (groups.get(peek.g) || { name: peek.g }).name : "the program"}</> : <b>{peek.g ? (groups.get(peek.g) || { name: peek.g }).name : "The program"}</b>}</span><button onClick={goPeek} data-testid="peek-go">Go there</button></div>}
+            </div>}
             {sheet && !nodes.length && role === "editor" && <div className="fl-empty" data-testid="empty-sheet"><b>This sheet is empty</b><span>Drag a block here from the library, or start from a template.</span><button className="btn" onClick={() => { setView("library", true); setLibTab("templates"); }}>Show Templates</button></div>}
             {finding && <FindBar search={search} onGo={(id) => locateOnCanvas("block", id)} onClose={() => setFinding(false)} />}
-            <ReactFlow nodes={frames.length ? [...frames, ...shownNodes] : shownNodes} edges={shownEdges} onNodeDoubleClick={(_, n) => openNode(n.id)} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+            <ReactFlow nodes={frames.length ? [...frames, ...shownNodes] : shownNodes} edges={shownEdges} onNodeDoubleClick={(_, n) => openNode(n.id)} onNodeMouseEnter={(_, n) => hover.set(n.id)} onNodeMouseLeave={() => hover.set(null, 80)} onEdgeMouseEnter={(_, e) => hover.set(e.id)} onEdgeMouseLeave={() => hover.set(null, 80)} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
               onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} onConnectEnd={onConnectEnd}
               onNodeContextMenu={(ev, n) => openMenu(ev, "node", n.id)} onEdgeContextMenu={(ev, e) => openMenu(ev, "edge", e.id)} onPaneContextMenu={(ev) => openMenu(ev, "pane")}
               snapToGrid={view.snap} snapGrid={GRID} zoomOnDoubleClick={false} disableKeyboardA11y

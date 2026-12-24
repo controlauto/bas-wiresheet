@@ -75,7 +75,7 @@ export function labelPoint(pts) {
  */
 export function routeAll(rects, wires, opts = {}) {
   const G = opts.grid || 10, M = opts.margin || 12, STUB = opts.stub || 16;
-  const BEND = opts.bendCost || 5, SHARE = opts.shareCost || 8, NEAR = opts.nearCost || 1, HW = opts.heuristicWeight || 1.5;
+  const BEND = opts.bendCost || 5, SHARE = opts.shareCost || 40, NEAR = opts.nearCost || 1, HW = opts.heuristicWeight || 1.5;
   const out = {};
   if (!rects.length || !wires.length) return out;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -96,7 +96,8 @@ export function routeAll(rects, wires, opts = {}) {
     for (let j = ny0; j <= ny1; j++) for (let i = nx0; i <= nx1; i++) near[j * W + i] = 1;
   }
   // longest wires first: they need the most freedom
-  const order = [...wires].sort((a, b) => (Math.abs(b.tx - b.sx) + Math.abs(b.ty - b.sy)) - (Math.abs(a.tx - a.sx) + Math.abs(a.ty - a.sy)) || (a.id < b.id ? -1 : 1));
+  const late = opts.late || new Set(); // wires that are not drawn at first: they take the lanes that are left
+  const order = [...wires].sort((a, b) => late.has(a.id) - late.has(b.id) || (Math.abs(b.tx - b.sx) + Math.abs(b.ty - b.sy)) - (Math.abs(a.tx - a.sx) + Math.abs(a.ty - a.sy)) || (a.id < b.id ? -1 : 1));
   const dist = new Float64Array(W * H * 4), stamp = new Uint32Array(W * H * 4), prev = new Int32Array(W * H * 4);
   let gen = 0;
   for (const w of order) {
@@ -128,6 +129,7 @@ export function routeAll(rects, wires, opts = {}) {
           // a lane already used by the same output is free (fan-out runs as one bus, like Visuino); other wires keep apart
           const sameBus = owner[nc * 2 + axis] === me;
           let cost = (sameBus ? 0.6 : 1) + (nd !== dir ? BEND : 0) + (sameBus ? 0 : used[nc * 2 + axis] * SHARE) + used[nc * 2 + (1 - axis)] * 0.3 + (near[nc] && !sameBus ? NEAR : 0);
+          if (nd !== dir && owner[cell * 2 + axis] !== me) cost += used[cell * 2 + axis] * SHARE; // the corner belongs to both directions
           if (ni === ti && nj === tj && nd !== 0) cost += BEND; // arrive heading east into the input
           const ns = nc * 4 + nd, nd2 = d + cost;
           if (stamp[ns] !== gen || nd2 < dist[ns]) { stamp[ns] = gen; dist[ns] = nd2; prev[ns] = s; heap.push([nd2 + h(ni, nj), ns]); }
@@ -142,7 +144,8 @@ export function routeAll(rects, wires, opts = {}) {
     const cells = [];
     for (let s = found; s >= 0; s = prev[s]) { const cell = s >> 2; cells.push([cell % W, (cell / W) | 0, s & 3]); if (s === start) break; }
     cells.reverse();
-    for (const [i, j, d] of cells) { const k = (j * W + i) * 2 + (d & 1); if (owner[k] !== me) { used[k] += 1; owner[k] = owner[k] ? -1 : me; } }
+    const take = (i, j, axis) => { const k = (j * W + i) * 2 + axis; if (owner[k] !== me) { used[k] += 1; owner[k] = owner[k] ? -1 : me; } };
+    cells.forEach(([i, j, d], n) => { take(i, j, d & 1); const next = cells[n + 1]; if (next && ((next[2] ^ d) & 1)) take(i, j, next[2] & 1); });
     const pts = [[w.sx, w.sy], [px(si), w.sy]];
     for (const [i, j] of cells) pts.push([px(i), py(j)]);
     pts.push([px(ti), w.ty], [w.tx, w.ty]);
@@ -191,4 +194,44 @@ function split(a, b) {
     return at[0] === a[0][0] && at[1] === a[0][1] ? null : at;
   }
   return null;
+}
+
+/** Which wires of other outputs each wire crosses, and which it lies on top of. Returns {wire id: Set of wire ids}. */
+export const crossings = (routes, wires) => meetings(routes, wires).cross;
+export const overlaps = (routes, wires) => meetings(routes, wires).on;
+function meetings(routes, wires) {
+  const segs = [], out = {}, on = {};
+  wires.forEach((w) => { const p = routes[w.id]; out[w.id] = new Set(); on[w.id] = new Set(); if (p) for (let k = 1; k < p.length; k++) { const [a, b] = [p[k - 1], p[k]], v = a[0] === b[0]; segs.push({ id: w.id, from: `${w.source}|${w.sx}|${w.sy}`, v, at: v ? a[0] : a[1], lo: Math.min(v ? a[1] : a[0], v ? b[1] : b[0]), hi: Math.max(v ? a[1] : a[0], v ? b[1] : b[0]) }); } });
+  const vs = segs.filter((s) => s.v), hs = segs.filter((s) => !s.v).sort((a, b) => a.at - b.at);
+  vs.forEach((v) => {
+    let lo = 0, hi = hs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (hs[m].at <= v.lo) lo = m + 1; else hi = m; }
+    for (let i = lo; i < hs.length && hs[i].at < v.hi; i++) { const h = hs[i]; if (h.from !== v.from && v.at > h.lo && v.at < h.hi) { out[v.id].add(h.id); out[h.id].add(v.id); } }
+  });
+  const lanes = new Map(); segs.forEach((s) => { const k = `${s.v}|${Math.round(s.at)}`; lanes.set(k, [...(lanes.get(k) || []), s]); });
+  lanes.forEach((l) => l.forEach((a, i) => { for (let j = i + 1; j < l.length; j++) { const b = l[j]; if (a.from !== b.from && Math.min(a.hi, b.hi) - Math.max(a.lo, b.lo) > 2) { on[a.id].add(b.id); on[b.id].add(a.id); } } }));
+  return { cross: out, on };
+}
+
+const NOTHING = new Set();
+/**
+ * Routes, and the wires that are better shown by name than drawn: those that cross more than `limit` others, the worst
+ * first, until what is left can be followed by eye. A wire that runs back to the left may cross none; one in `keep`
+ * (its source has no name that says something) may cross two more. Returns {routes, named: Set}; null when the sheet is too big to route.
+ */
+export function planRoutes(rects, wires, { limit = 1, keep = NOTHING, ...opts } = {}) {
+  let routes = routeAll(rects, wires, opts); if (!routes) return null;
+  const may = new Map(wires.map((w) => [w.id, keep.has(w.id) ? limit + 2 : w.tx < w.sx ? limit - 1 : limit]));
+  const named = new Set(), length = (id) => routes[id].reduce((t, p, i, l) => (i ? t + Math.abs(p[0] - l[i - 1][0]) + Math.abs(p[1] - l[i - 1][1]) : 0), 0);
+  for (let pass = 0; pass < 3; pass++) {
+    const left = wires.filter((w) => !named.has(w.id)), { cross: hit, on } = meetings(routes, left), before = named.size;
+    for (;;) { // a wire on top of another is never drawn
+      let worst = null, n = 0, far = 0;
+      for (const w of left) { const k = on[w.id].size ? 100 + on[w.id].size : hit[w.id].size - may.get(w.id); if (named.has(w.id) || k < 1 || k < n) continue; const l = length(w.id); if (k > n || l > far) { worst = w.id; n = k; far = l; } }
+      if (!worst) break;
+      named.add(worst); hit[worst].forEach((o) => hit[o].delete(worst)); hit[worst].clear(); on[worst].forEach((o) => on[o].delete(worst)); on[worst].clear();
+    }
+    if (named.size === before) break;
+    routes = routeAll(rects, wires, { ...opts, late: named }) || routes; // with fewer wires in the way the others run straighter
+  }
+  return { routes, named };
 }
