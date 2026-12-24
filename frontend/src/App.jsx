@@ -19,8 +19,11 @@ import {
   findBlocks, neighbours, sameEdit, hasImportLayout, programLayout, placeNodes, pushRecent, constantText, constantName,
 } from "./view.js";
 import { Menu, ContextMenu, Palette, FindBar, InlineValue, SetValue, ConstantPill, SHORTCUTS } from "./Canvas.jsx";
-import { buildSteps, stepsLayout, commonPrefix, cardText, OP_TEXT } from "./steps.js";
-import { StepCard, StepLink, Frames, Outline, InWords } from "./Steps.jsx";
+import { buildSteps, pointKey, commonPrefix, cardText, OP_TEXT } from "./steps.js";
+import { InWords } from "./InWords.jsx";
+import { BlockIcon } from "./Icons.jsx";
+import { FlowNode, FunctionNode, StubNode, FlowEdge, FunctionList, TemplateList } from "./Flow.jsx";
+import { buildFlow, buildProgram, flowValues, canvasView, realEnd, layoutColumns, sizeOf, portY, fnSize, fnPortY } from "./flow.js";
 import { sheetGroups, plainLabel, closesLoop } from "./view.js";
 import { ControllerMatch, MatchDialog, useControllerMatch } from "./Match.jsx";
 import { traceSignal } from "./trace.js";
@@ -48,19 +51,10 @@ const MODE = { EDIT: "Edit", SIM: "Simulation", LIVE: "Live Monitoring" };
 /* ======================= block identity ======================= */
 // One hue per block family (reference categorical palette, dark steps, validated on the panel surface).
 export const CATEGORY_STYLE = {
-  Inputs: { color: "#3987e5", tag: "IN" }, T3000: { color: "#199e70", tag: "T3" }, Modbus: { color: "#2fb5c4", tag: "MB" }, Logic: { color: "#9085e9", tag: "LOG" },
+  Inputs: { color: "#1f9d6b", tag: "IN" }, T3000: { color: "#199e70", tag: "T3" }, Modbus: { color: "#2fb5c4", tag: "MB" }, Logic: { color: "#9085e9", tag: "LOG" },
   Math: { color: "#c98500", tag: "MATH" }, Control: { color: "#d55181", tag: "CTL" }, Timers: { color: "#d95926", tag: "TMR" },
   "Data Quality": { color: "#0ca30c", tag: "DQ" }, Alarms: { color: "#e66767", tag: "ALM" }, Displays: { color: "#8b97a8", tag: "DSP" },
   HVAC: { color: "#e0a526", tag: "HVAC" },
-};
-export const BLOCK_ICON = {
-  entity_input: "⇢", constant: "#", compare: "≷", and: "&", or: "≥1", not: "¬", xor: "=1", latch: "SR", edge: "↑⎍",
-  on_delay: "T→", off_delay: "→T", data_freshness: "◷", status_display: "▣", alarm: "⚠", range_check: "⟦ ⟧",
-  previous_scan: "z⁻¹", t3_read: "⇥", t3_write: "⇤", t3_panel_in: "▥⇥", t3_panel_out: "⇤▥", modbus_read: "MB⇥", modbus_write: "MB⇤", cb_unmapped: "?", cb_local_read: "L⇥", cb_local_write: "L⇤",
-  add: "+", subtract: "−", multiply: "×", divide: "÷", minimum: "min", maximum: "max", absolute: "|x|",
-  limit: "⊓", scale: "⤢", hysteresis: "⌇", select: "⇋", pi: "PI", counter: "Σn", average: "x̄", rate: "Δ/t", ramp: "⟋",
-  vav_reheat: "▥", duct_static_reset: "⇅P", sat_reset: "⇅T", hydronic_dp_reset: "⇅dP", pump_dp_control: "⟳P", filter_dp_alarm: "▤!",
-  trim_respond: "⇅", toggle: "⇄", heartbeat: "♥", activity_monitor: "♥?", economizer: "≋", heating_valve: "♨", cooling_valve: "❄", oa_reset: "⟍", hx_steam: "⇌", lead_lag_pumps: "⟳⟳", fan_proof: "✣", freeze_protection: "❆",
 };
 /* Blocks that run only on one kind of sheet (shown everywhere, marked elsewhere). */
 const T3_ONLY = ["t3_read", "t3_write", "t3_panel_in", "t3_panel_out", "modbus_read", "modbus_write", "cb_local_read", "cb_local_write"];
@@ -111,9 +105,9 @@ function BlockNode({ id, data, selected }) {
   const canFold = c.view.compact && c.unfolded.has(id) && foldedInputs(def.inputs, wireAt).length > 0;
   return (
     <div className={`${tcls} ${near} blk cat-${(def.category || "").replace(/\s+/g, "-").toLowerCase()} ${selected ? "sel" : ""} ${err ? "err" : warn ? "warn" : ""} ${disp && disp.value && disp.value.alarm ? "alarm-on" : ""}`}
-      style={{ "--cat": (CATEGORY_STYLE[def.category] || {}).color || "#8b97a8" }} data-testid={`block-${id}`}>
+      style={{ "--cat": colorOf(b.type, def) }} data-testid={`block-${id}`}>
       <div className="blk-head">
-        <span className="blk-icon" aria-hidden="true">{BLOCK_ICON[b.type] || "■"}</span>
+        <span className="blk-icon"><BlockIcon type={b.type} /></span>
         <span className="blk-type">{def.label}</span>
         <span className="blk-cat">{(CATEGORY_STYLE[def.category] || {}).tag || def.category}</span>
         {eq && <span className="badge comm" title={`${b.params.equipment}: ${eq.status} since ${eq.since}`}>Commissioning Pending</span>}
@@ -236,6 +230,7 @@ function TraceControls({ node, pin }) {
     </div>
   );
 }
+const SIGNAL = { on: "#ffb52e", off: "#53657a", num: "#3fa7ff", none: "#53657a" };
 function BasEdge(props) {
   const c = useCtx();
   const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected } = props;
@@ -253,10 +248,12 @@ function BasEdge(props) {
   }
   const issues = c.issuesByWire[id] || [];
   const v = c.snapshot && c.snapshot.wires[id];
-  const color = issues.some((i) => i.severity === "error") ? "var(--bad)" : c.wireColor(id);
+  // with values: blue carries a number, moving orange is on, grey is off
+  const sig = !v ? "" : v.q !== "good" ? "none" : typeof v.v === "boolean" ? (v.v ? "on" : "off") : "num";
+  const color = issues.some((i) => i.severity === "error") ? "var(--bad)" : sig ? SIGNAL[sig] : c.wireColor(id);
   return (
     <>
-      <BaseEdge id={id} path={path} interactionWidth={18} style={traceStyle(c.trace, id, { stroke: color, strokeWidth: selected || (c.focus && c.focus.wires.has(id)) ? 3.5 : 2, strokeDasharray: issues.length ? "6 4" : undefined, ...(c.focus && !c.trace && !issues.length && !c.focus.wires.has(id) ? { opacity: 0.3 } : {}) })} />
+      <BaseEdge id={id} path={path} interactionWidth={18} className={sig === "on" && !c.trace && !issues.length ? "sig-on" : ""} style={traceStyle(c.trace, id, { stroke: color, strokeWidth: selected || (c.focus && c.focus.wires.has(id)) ? 4 : 2.6, strokeDasharray: issues.length ? "6 4" : undefined, ...(c.focus && !c.trace && !issues.length && !c.focus.wires.has(id) ? { opacity: 0.3 } : {}) })} />
       {(v || issues.length > 0) && (
         <EdgeLabelRenderer>
           <div className={`edge-label ${issues.length ? "bad" : v && v.q !== "good" ? "dq" : ""}`} style={{ transform: `translate(-50%,-50%) translate(${lx}px,${ly}px)` }}>
@@ -273,8 +270,11 @@ function PanelNode({ id, data, selected }) {
   return <Faceplate id={id} block={data.block} selected={selected} c={c} />;
 }
 
-const nodeTypes = { bas: BlockNode, panel: PanelNode, step: StepCard };
-const edgeTypes = { bas: BasEdge, link: StepLink };
+// what a block reads is green and what it writes is blue, whatever its category
+const BLOCK_COLOR = { t3_write: "#2f7fd6", modbus_write: "#2f7fd6", constant: "#7d8b9c" };
+const colorOf = (type, d) => BLOCK_COLOR[type] || (CATEGORY_STYLE[(d || {}).category] || {}).color || "#8b97a8";
+const nodeTypes = { bas: BlockNode, panel: PanelNode, flow: FlowNode, fnbox: FunctionNode, stub: StubNode };
+const edgeTypes = { bas: BasEdge, flow: FlowEdge };
 const GRID = [10, 10];
 
 /* ======================= inspector ======================= */
@@ -739,7 +739,7 @@ function Editor({ hass, boot, initialSheet }) {
     const s = sheetObj || d.draft;
     const { blocks, wires, ...m } = s;
     const f = sheetToFlow(s);
-    setOpened(n); setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setDirty(false); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); issueAt.current = -1; packed.current = null; packPending.current = hasImportLayout(f.nodes) ? n : 0; fitPending.current = 0;
+    setOpened(n); setMeta(m); setNodes(f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setOpenFn(null); setDirty(false); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); issueAt.current = -1; packed.current = null; packPending.current = hasImportLayout(f.nodes) ? n : 0; fitPending.current = 0;
     hist.current = { past: [], future: [] };
     setTimeout(() => { if (n !== loads.current || packPending.current) return; if (s.t3000 && s.t3000.imported) rf.setViewport({ x: 10, y: 10, zoom: 0.8 }); else if (f.nodes.length) fitPending.current = n; else rf.setViewport({ x: 0, y: 0, zoom: 1 }); }, 80);
   }, [ws, rf]);
@@ -897,8 +897,16 @@ function Editor({ hass, boot, initialSheet }) {
   const hasLines = nodes.some((n) => Array.isArray(n.data.block.seq)); // made from a controller program
   const clipboard = useRef(null);
   const selectedNodes = nodes.filter((n) => n.selected);
-  const stepsOn = !!(meta && (hasLines ? view.steps : view.stepsOwn));
-  const fixed = readOnly || stepsOn; // blocks are added, moved and wired in the Blocks view
+
+  const [exporting, setExporting] = useState(false); // the documentation draws the whole sheet
+  const [openFn, setOpenFn] = useState(null); // the function that is open: a section of the program, or a group of an own sheet
+  const [libTab, setLibTab] = useState("blocks");
+  const [templates, setTemplates] = useState({ list: null });
+  useEffect(() => { // the templates of the library, read when its tab is opened
+    if (libTab === "templates" && !templates.list) ws({ type: "bas_wiresheet/templates" }).then((r) => setTemplates({ list: r.templates })).catch((e) => setTemplates({ list: null, error: e.message }));
+  }, [libTab]); // eslint-disable-line
+  const flowOn = !!(meta && hasLines && view.flow && !exporting); // sheets made from a program are drawn as functions
+  const fixed = readOnly || flowOn; // blocks are added, moved and wired in the Blocks view
   const copySelected = () => {
     if (!selectedNodes.length) return false;
     const ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
@@ -910,6 +918,7 @@ function Editor({ hass, boot, initialSheet }) {
     const c = clipboard.current;
     if (fixed || !c) return false;
     pushHist();
+    if (openFn) c.nodes.forEach((n) => { n.data.block = { ...n.data.block, ...inGroup() }; });
     const copy = cloneSelection(c.nodes, c.edges, new Set(nodes.map((n) => n.id)), new Set(edges.map((e) => e.id)));
     setNodes((n) => [...n.map((x) => ({ ...x, selected: false })), ...copy.nodes]);
     setEdges((e) => [...e.map((x) => ({ ...x, selected: false })), ...copy.edges]);
@@ -949,20 +958,21 @@ function Editor({ hass, boot, initialSheet }) {
       if (mod && k === "f") { take(); setFinding(true); return; }
       if (mod && k === "s") { take(); if (sheet && mode === MODE.EDIT && !sheetLocked && role === "editor") saveDraft().catch((x) => notify(x.message, "bad")); return; }
       if (!mod && !e.altKey) {
-        if (k === "escape") { if (menu) setMenu(null); else if (finding) setFinding(false); else if (traceStart) setTraceStart(null); else clearSelection(); return; }
+        if (k === "escape") { if (menu) setMenu(null); else if (finding) setFinding(false); else if (traceStart) setTraceStart(null); else if (selection || selectedNodes.length) clearSelection(); else if (openFn) goFunction(null); return; }
         if (k === "/" && !readOnly) { take(); openPalette(); return; }
         if (k === "?") { take(); setDialog({ kind: "shortcuts" }); return; }
-        if (k === "v" && sheet) { take(); showSteps(!stepsOn); return; }
+        if (k === "v" && sheet) { take(); if (hasLines) showFlow(!flowOn); return; }
         if (k === "[") { take(); setView("library", !view.library); return; }
         if (k === "]") { take(); setView("inspector", !view.inspector); return; }
         if (k === "f") { take(); rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }); return; }
       }
       if ((e.ctrlKey || e.metaKey) && k === "z" && !e.shiftKey) { e.preventDefault(); if (!readOnly) undo(); }
       else if ((e.ctrlKey || e.metaKey) && (k === "y" || (k === "z" && e.shiftKey))) { e.preventDefault(); if (!readOnly) redo(); }
-      else if ((e.ctrlKey || e.metaKey) && k === "c") { if (!stepsOn && copySelected()) e.preventDefault(); }
+      else if ((e.ctrlKey || e.metaKey) && k === "c") { if (!flowOn && copySelected()) e.preventDefault(); }
       else if ((e.ctrlKey || e.metaKey) && k === "v") { if (pasteClipboard()) e.preventDefault(); }
+      else if (mod && k === "g") { e.preventDefault(); if (canGroup) makeFunction(); }
       else if ((e.ctrlKey || e.metaKey) && k === "d") { if (!fixed && copySelected()) { e.preventDefault(); pasteClipboard(); } }
-      else if ((e.ctrlKey || e.metaKey) && k === "a") { if (nodes.length && !stepsOn) { e.preventDefault(); setNodes((n) => n.map((x) => ({ ...x, selected: true }))); setSelection(null); } }
+      else if ((e.ctrlKey || e.metaKey) && k === "a") { if (nodes.length && !flowOn) { e.preventDefault(); const seen = new Set(shownNodes.map((x) => x.id)); setNodes((n) => n.map((x) => ({ ...x, selected: seen.has(x.id) }))); setSelection(null); } }
       else if (k === "delete" || k === "backspace") { if ((selection || selectedNodes.length) && !fixed) { e.preventDefault(); deleteSelection(); } }
     };
     window.addEventListener("keydown", h, true);
@@ -976,15 +986,18 @@ function Editor({ hass, boot, initialSheet }) {
     let down = null;
     const nodeIn = (path) => path.find((x) => x.classList && x.classList.contains("react-flow__node"));
     const onDown = (e) => {
-      const path = e.composedPath();
+      const path = e.composedPath(), on = el.getRootNode().activeElement;
+      // a click on the canvas leaves the search box: the keys are for the blocks again
+      if (on && /^(INPUT|TEXTAREA|SELECT)$/.test(on.tagName) && !path.includes(on) && path.some((x) => x.classList && x.classList.contains("canvas")) && !on.closest(".num-edit, .val-edit")) on.blur();
       const n = e.button === 0 && !path.some((x) => x.classList && x.classList.contains("react-flow__handle")) ? nodeIn(path) : null;
-      down = n ? { id: n.getAttribute("data-id").split("#")[0], x: e.clientX, y: e.clientY } : null;
+      down = n ? { id: n.getAttribute("data-id"), x: e.clientX, y: e.clientY } : null;
     };
     const onUp = (e) => {
       const d = down; down = null;
       if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) return;
       const val = e.composedPath().find((x) => x.getAttribute && x.getAttribute("data-const"));
       if (val) { constClick.current = Date.now(); selectNode(val.getAttribute("data-const")); return; }
+      if (pickRef.current(d.id)) return; // a node of the Flow view, a closed function, the end of a wire
       const add = e.shiftKey || e.ctrlKey || e.metaKey;
       setNodes((ns) => ns.map((n) => (n.id === d.id ? { ...n, selected: true } : add ? n : { ...n, selected: false })));
       if (!add) setEdges((es) => es.map((x) => ({ ...x, selected: false })));
@@ -995,6 +1008,7 @@ function Editor({ hass, boot, initialSheet }) {
     return () => { el.removeEventListener("pointerdown", onDown, true); el.removeEventListener("pointerup", onUp, true); };
   }, []);
 
+  const pickRef = useRef(() => false);
   const selectNode = (id) => { setNodes((ns) => ns.map((n) => (n.selected === (n.id === id) ? n : { ...n, selected: n.id === id }))); setEdges((es) => es.map((x) => (x.selected ? { ...x, selected: false } : x))); setSelection({ kind: "node", id }); };
   const clearSelection = () => { setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setEdges((es) => es.map((x) => (x.selected ? { ...x, selected: false } : x))); setSelection(null); };
 
@@ -1002,17 +1016,20 @@ function Editor({ hass, boot, initialSheet }) {
   const dragStart = useRef(null);
   const onNodesChange = (cs) => {
     const arr = cs.toArray ? cs.toArray() : cs;
-    if (stepsOn) { // cards are measured by React Flow; their sizes belong to this view only
-      const dim = arr.filter((c) => c.type === "dimensions" && c.dimensions);
-      if (dim.length) setStepSizes((o) => ({ of: opened, m: { ...(o.of === opened ? o.m : {}), ...Object.fromEntries(dim.map((c) => [c.id, c.dimensions])) } }));
-      return;
-    }
-    const filtered = readOnly ? arr.filter((c) => c.type === "select" || c.type === "dimensions") : arr.filter((c) => c.type !== "remove");
+    if (flowOn) return; // its nodes have fixed sizes and places
+    // a closed function moves all its blocks; the blocks of an open program function are moved on screen only
+    arr.filter((c) => c.type === "position" && c.position && c.id.startsWith("g|")).forEach((c) => {
+      const g = c.id.slice(2);
+      setNodes((ns) => { const mine = ns.filter((n) => groups.of(n.id) === g && !inline.hidden.has(n.id)); if (!mine.length) return ns; const x = Math.min(...mine.map((n) => n.position.x)), y = Math.min(...mine.map((n) => n.position.y)), ids = new Set(mine.map((n) => n.id));
+        return ns.map((n) => (ids.has(n.id) ? { ...n, position: { x: n.position.x + c.position.x - x, y: n.position.y + c.position.y - y } } : n)); });
+    });
+    if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position && nodeById[c.id]); if (m.length) setScopePos((o) => ({ ...o, moved: { ...o.moved, ...Object.fromEntries(m.map((c) => [c.id, c.position])) } })); }
+    const filtered = arr.filter((c) => nodeById[c.id] && (readOnly || localPos ? c.type === "select" || c.type === "dimensions" : c.type !== "remove"));
     const set = new NodeChangeset(filtered);
     setNodes((n) => set.applyTo(n));
   };
   const onEdgesChange = (cs) => {
-    if (stepsOn) return;
+    if (flowOn) return;
     const arr = cs.toArray ? cs.toArray() : cs;
     const set = new EdgeChangeset(arr.filter((c) => c.type === "select"));
     setEdges((e) => set.applyTo(e));
@@ -1031,12 +1048,12 @@ function Editor({ hass, boot, initialSheet }) {
   // a wire dropped on a block uses its first free input that fits; dropped on the empty canvas it asks for the next block
   const onConnectEnd = (ev, st) => {
     if (readOnly || !st || !st.fromNode || !st.fromHandle || st.toHandle) return;
-    const src = nodeById[st.fromNode.id]; if (!src) return;
+    const end = realEnd(st.fromNode.id, st.fromHandle.id), src = nodeById[end.node]; if (!src) return;
     const pt = ev.changedTouches ? ev.changedTouches[0] : ev;
     const root = wrapper.current.getRootNode(), hit = (root.elementFromPoint ? root : document).elementFromPoint(pt.clientX, pt.clientY);
     if (!hit) return;
-    const dir = st.fromHandle.type === "source" ? "target" : "source", t = typeAt(src, st.fromHandle.id);
-    const over = hit.closest(".react-flow__node"), from = { node: src.id, port: st.fromHandle.id, dir, type: t };
+    const dir = st.fromHandle.type === "source" ? "target" : "source", t = typeAt(src, end.handle);
+    const over = hit.closest(".react-flow__node"), from = { node: src.id, port: end.handle, dir, type: t };
     if (over) {
       const dst = nodeById[over.getAttribute("data-id")];
       if (!dst || dst.id === src.id || dst.type === "panel") return;
@@ -1046,8 +1063,11 @@ function Editor({ hass, boot, initialSheet }) {
       if (Object.keys(f.params).length) setNodes((ns) => ns.map((n) => (n.id === dst.id ? { ...n, data: { block: { ...n.data.block, params: { ...n.data.block.params, ...f.params } } } } : n)));
     } else if (hit.closest(".react-flow__pane")) openPalette({ x: pt.clientX, y: pt.clientY }, from);
   };
-  const onConnect = (c) => {
+  const onConnect = (drawn) => {
     if (readOnly) return;
+    // drawn on a closed function or on the end of a wire: the block behind it
+    const a = realEnd(drawn.source, drawn.sourceHandle), z = realEnd(drawn.target, drawn.targetHandle);
+    const c = { ...drawn, source: a.node, sourceHandle: a.handle, target: z.node, targetHandle: z.handle };
     pushHist();
     const taken = new Set(edges.map((e) => e.id));
     if (closesLoop(nodes, edges, c)) { connectLoop(c, taken); return; }
@@ -1071,7 +1091,7 @@ function Editor({ hass, boot, initialSheet }) {
     const a = nodeById[c.source], b = nodeById[c.target], t = typeAt(a, c.sourceHandle) === "boolean" ? "boolean" : "number";
     const id = newId("previous", new Set(nodes.map((n) => n.id))), position = { x: Math.round((a.position.x + b.position.x) / 20) * 10, y: Math.round((Math.max(a.position.y, b.position.y) + 140) / 10) * 10 };
     const w1 = newId("w", taken); taken.add(w1);
-    setNodes((ns) => [...ns, { id, type: "bas", position, data: { block: { id, type: "previous_scan", label: catalog.blocks.previous_scan.label, params: { ...defaultParams(catalog, "previous_scan"), value_type: t }, position } } }]);
+    setNodes((ns) => [...ns, { id, type: "bas", position, data: { block: { id, type: "previous_scan", label: catalog.blocks.previous_scan.label, params: { ...defaultParams(catalog, "previous_scan"), value_type: t }, position, ...inGroup() } } }]);
     setEdges((e) => [...e.filter((x) => !(x.target === c.target && x.targetHandle === c.targetHandle)), { id: w1, source: c.source, sourceHandle: c.sourceHandle, target: id, targetHandle: "in", type: "bas" }, { id: newId("w", taken), source: id, sourceHandle: "out", target: c.target, targetHandle: c.targetHandle, type: "bas" }]);
     notify("This wire closes a loop: a Last Scan Value block was added in it", "warn");
   };
@@ -1082,10 +1102,11 @@ function Editor({ hass, boot, initialSheet }) {
     addBlock(type, rf.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
   };
   const addBlock = (type, pos, from) => {
+    if (flowOn) { showFlow(false); notify("Blocks are placed and wired here. Use Flow to see the circuit again"); }
     pushHist();
     const taken = new Set(nodes.map((n) => n.id));
     const id = newId(type.replace(/_/g, ""), taken);
-    const block = { id, type, label: catalog.blocks[type].label, params: defaultParams(catalog, type), position: pos };
+    const block = { id, type, label: catalog.blocks[type].label, params: defaultParams(catalog, type), position: pos, ...inGroup() };
     const f = from && nodeTypeOf(type) !== "panel" ? portFor(block, from.dir, from.type, () => true) : null;
     if (f) Object.assign(block.params, f.params);
     setNodes((n) => [...n.map((x) => (x.selected ? { ...x, selected: false } : x)), { id, type: nodeTypeOf(type), position: pos, data: { block }, selected: true }]);
@@ -1103,10 +1124,10 @@ function Editor({ hass, boot, initialSheet }) {
     const id = newId("constant", new Set(nodes.map((n) => n.id)));
     const row = Math.max(0, catalog.blocks[dst.data.block.type].inputs.findIndex((p) => p.id === port));
     const position = { x: dst.position.x - 130, y: dst.position.y + 40 + row * 30 };
-    setNodes((n) => [...n, { id, type: "bas", position, data: { block: { id, type: "constant", label: "Constant", params: { ...defaultParams(catalog, "constant"), value_type: t, value }, position } } }]);
+    setNodes((n) => [...n, { id, type: "bas", position, data: { block: { id, type: "constant", label: "Constant", params: { ...defaultParams(catalog, "constant"), value_type: t, value }, position, ...inGroup() } } }]);
     setEdges((e) => [...e.filter((x) => !(x.target === nid && x.targetHandle === port)), { id: newId("w", new Set(e.map((x) => x.id))), source: id, sourceHandle: "value", target: nid, targetHandle: port, type: "bas" }]);
   };
-  const openPalette = (at, from) => { if (readOnly) return; if (stepsOn) { showSteps(false); notify("Blocks view: double-click the canvas to add a block"); return; } const box = wrapper.current.querySelector(".canvas").getBoundingClientRect(); setMenu(null); setPalette({ at: at || pointer.current || { x: box.left + box.width / 2, y: box.top + box.height / 3 }, from }); };
+  const openPalette = (at, from) => { if (readOnly) return; const box = wrapper.current.querySelector(".canvas").getBoundingClientRect(); setMenu(null); setPalette({ at: at || pointer.current || { x: box.left + box.width / 2, y: box.top + box.height / 3 }, from }); };
   /** Move blocks as one undoable change; hidden constants go with the blocks that use them. */
   const arrange = (fn, key) => { pushHist(key); setNodes((ns) => carryConstants(ns, fn(ns), edges, inline.hidden)); };
   const updateBlock = (id, fn, key) => { pushHist(key); setNodes((n) => n.map((x) => (x.id === id ? { ...x, data: { block: fn({ ...x.data.block, params: { ...x.data.block.params } }) } } : x))); };
@@ -1132,13 +1153,14 @@ function Editor({ hass, boot, initialSheet }) {
     if (kind === "block") {
       if (!nodes.some((n) => n.id === id)) return false;
       selectNode(id);
-      if (stepsOn) goStep(steps.host.get(id)); else rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 });
+      if (flowOn) goCard(steps.host.get(id), id); else { const g = groups.of(id); if (g !== openFn && (g || openFn)) { goFunction(hasLines ? null : g, id); } else rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 }); }
       return true;
     }
     const e = edges.find((x) => x.id === id);
     if (!e) return false;
     setSelection({ kind: "edge", id });
-    if (stepsOn) { goStep(steps.host.get(e.target) || steps.host.get(e.source)); return true; }
+    if (flowOn) { goCard(steps.host.get(e.target) || steps.host.get(e.source), e.target); return true; }
+    if (groups.of(e.target) !== openFn) { goFunction(hasLines ? null : groups.of(e.target), e.target); return true; }
     rf.fitView({ nodes: [...shownAs(e.source), { id: e.target }], padding: 0.4, maxZoom: 1.2, duration: 300 });
     return true;
   };
@@ -1183,18 +1205,50 @@ function Editor({ hass, boot, initialSheet }) {
   const nodeById = useMemo(() => Object.fromEntries(nodes.map((n) => [n.id, n])), [nodes]);
   // ---- what the canvas shows: constants are drawn on the inputs they feed unless chosen otherwise ----
   const inline = useMemo(() => inlineConstants(nodes, edges, view.constants, (kind, id) => !!((kind === "wire" ? issuesByWire : issuesByBlock)[id] || []).length), [nodes, edges, view.constants, issuesByBlock, issuesByWire]);
-  const shownNodes = useMemo(() => (inline.hidden.size ? nodes.filter((n) => !inline.hidden.has(n.id)) : nodes), [nodes, inline]);
-  const shownEdges = useMemo(() => (inline.wires.size ? edges.filter((e) => !inline.wires.has(e.id)) : edges), [edges, inline]);
+  const plainNodes = useMemo(() => (inline.hidden.size ? nodes.filter((n) => !inline.hidden.has(n.id)) : nodes), [nodes, inline]);
+  const plainEdges = useMemo(() => (inline.wires.size ? edges.filter((e) => !inline.wires.has(e.id)) : edges), [edges, inline]);
+  // ---- the program as steps, and the steps as a drawing: worked out from the blocks, never changing them ----
+  const rems = (meta && meta.t3000 && meta.t3000.rems) || [];
+  const blockKey = useMemo(() => JSON.stringify([nodes.map((n) => { const b = n.data.block; return [b.id, b.type, b.params, b.assign, b.keep, b.seq, b.group, hasLines ? 0 : n.position.y]; }), edges.map((e) => [e.source, e.sourceHandle, e.target, e.targetHandle]), meta && meta.t3000 && meta.t3000.rems]), [nodes, edges, meta, hasLines]);
+  const steps = useMemo(() => buildSteps(nodes.map((n) => ({ ...n.data.block, position: n.position })), edges, { catalog, rems }), [blockKey, catalog]); // eslint-disable-line
+  const flow = useMemo(() => (hasLines ? buildFlow(steps, { blockOf: (id) => ({ outs: nodeById[id] && !PANEL_TYPES[nodeById[id].data.block.type] ? (catalog.blocks[nodeById[id].data.block.type] || { outputs: [] }).outputs : [] }) }) : null), [steps, hasLines]); // eslint-disable-line
+  const program = useMemo(() => (flow ? buildProgram(flow) : null), [flow]);
+  const onlyFn = flow && flow.functions.length === 1 ? flow.functions[0].id : null; // a program without comments has one circuit
+  // which function a block belongs to; a constant goes with the blocks that use it
+  const groups = useMemo(() => {
+    const m = new Map(), sec = new Map(steps.cards.map((c) => [c.id, `f${c.section}`])), names = new Map((flow ? flow.functions : []).map((f) => [f.name, f.id]));
+    nodes.forEach((n) => { const b = n.data.block, g = b.group ? (hasLines ? names.get(b.group) : b.group) : null; m.set(n.id, g || (hasLines ? sec.get(steps.host.get(n.id)) || null : null)); });
+    nodes.forEach((n) => { const b = n.data.block; if (b.type !== "constant" || b.group) return; const to = [...new Set(edges.filter((e) => e.source === n.id).map((e) => m.get(e.target)))]; if (to.length === 1) m.set(n.id, to[0]); });
+    return { of: (id) => m.get(id) || null, names: [...new Set(nodes.map((n) => (hasLines ? null : n.data.block.group)).filter(Boolean))] };
+  }, [blockKey, steps, flow]); // eslint-disable-line
+  const localPos = hasLines && !flowOn && !!openFn && !exporting; // the blocks of one program function: placed for this view only
+  const [scopePos, setScopePos] = useState({ key: "", moved: {} });
+  const ctxRef = useRef({}); // the latest names; this is worked out before them
+  const inGroup = () => (openFn ? { group: hasLines ? ((flow.functions.find((f) => f.id === openFn) || {}).name || undefined) : openFn } : {});
+  const view0 = useMemo(() => {
+    if (flowOn || exporting || (hasLines && !openFn)) return { nodes: plainNodes, edges: plainEdges };
+    const c = ctxRef.current, label = (p) => (c.pointLabel ? c.pointLabel(p) : null);
+    const name = (id, port) => { const n = nodeById[id]; if (!n) return id; if (PANEL_TYPES[n.type] || PANEL_TYPES[n.data.block.type]) return label(port) || port; const b = n.data.block, d = catalog.blocks[b.type] || { label: b.type, outputs: [] }; const pt = b.assign || (b.params || {}).point; return (b.assign && label(pt)) || b.assign || blockTitle(b, d, c, id).text; };
+    const fnTitle = (id) => { const g = groups.of(id); return g ? (hasLines ? (flow.functions.find((f) => f.id === g) || { name: "" }).name : g) : ""; };
+    if (!openFn) return canvasView(plainNodes, plainEdges, { groupOf: groups.of, name });
+    const inside = (id) => groups.of(id) === openFn;
+    if (!localPos) return canvasView(plainNodes, plainEdges, { inside, name, where: fnTitle });
+    const mine = plainNodes.filter((n) => inside(n.id)), size = (n) => ({ w: (n.measured && n.measured.width) || 210, h: (n.measured && n.measured.height) || 110 });
+    const pos = layoutColumns(mine.map((n) => ({ id: n.id, ...size(n) })), plainEdges.map((e) => ({ a: e.source, ay: 50, b: e.target, by: 50 })), { gapX: 80, gapY: 24 });
+    const moved = scopePos.key === openFn ? scopePos.moved : {};
+    return canvasView(plainNodes.map((n) => (pos[n.id] ? { ...n, position: moved[n.id] || pos[n.id] } : n)), plainEdges, { inside, name, where: fnTitle });
+  }, [plainNodes, plainEdges, flowOn, exporting, openFn, groups, localPos, scopePos, flow, t3Points]); // eslint-disable-line
+  const shownNodes = view0.nodes, shownEdges = view0.edges;
   const constUses = useMemo(() => { const m = {}; edges.forEach((e) => { m[e.source] = (m[e.source] || 0) + 1; }); return m; }, [edges]);
   const wiredIn = useMemo(() => new Set(edges.map((e) => `${e.target}:${e.targetHandle}`)), [edges]);
   // ---- wire auto-routing (orthogonal, around blocks, separated lanes) ----
   const [wireStyle, setWireStyle] = useState(() => { try { return localStorage.getItem("bas_wiresheet.wire_style") || "routed"; } catch { return "routed"; } });
   useEffect(() => { try { localStorage.setItem("bas_wiresheet.wire_style", wireStyle); } catch { /* ignore */ } }, [wireStyle]);
-  const nodeIds = useMemo(() => (stepsOn ? [] : shownNodes.map((n) => n.id)), [shownNodes, stepsOn]);
+  const nodeIds = useMemo(() => (flowOn ? [] : shownNodes.map((n) => n.id)), [shownNodes, flowOn]);
   const internals = useInternalNodes(nodeIds);
   useEffect(() => {
-    const fit = fitPending.current === opened, pack = packPending.current === opened;
-    if (stepsOn || !opened || !(fit || pack) || !internals.length || internals.length !== shownNodes.length) return;
+    const fit = fitPending.current === opened, pack = packPending.current === opened && !openFn;
+    if (flowOn || !opened || !(fit || pack) || !internals.length || internals.length !== shownNodes.length) return;
     // measured, and measured as blocks of this sheet: two sheets can use the same block ids
     if (!internals.every((n, i) => n.measured && n.measured.width && n.data.block === shownNodes[i].data.block)) return;
     if (pack) {
@@ -1207,10 +1261,11 @@ function Editor({ hass, boot, initialSheet }) {
       return;
     }
     fitPending.current = 0;
-    rf.fitView({ padding: 0.1, maxZoom: 1 });
+    const at = pendingAt.current; pendingAt.current = null;
+    rf.fitView(at && shownNodes.some((n) => n.id === at) ? { nodes: [{ id: at }], padding: 0.6, maxZoom: 1.1 } : { padding: 0.1, maxZoom: 1 });
   });
   const dragging = nodes.some((n) => n.dragging);
-  const geometry = useMemo(() => (wireStyle === "curved" || stepsOn ? null : wireGeometry(internals, shownEdges)), [internals, shownEdges, wireStyle, stepsOn]);
+  const geometry = useMemo(() => (wireStyle === "curved" || flowOn ? null : wireGeometry(internals, shownEdges)), [internals, shownEdges, wireStyle, flowOn]);
   const [routes, setRoutes] = useState({});
   const routeKey = useRef("");
   useEffect(() => {
@@ -1224,12 +1279,16 @@ function Editor({ hass, boot, initialSheet }) {
   }, [geometry, dragging]);
   // Constants drawn another way take another room: lay the sheet out again, unless blocks were moved since the last time
   const constantsAs = (v) => { if (packed.current && packed.current === positionsOf(nodes)) packPending.current = opened; setView("constants", v); };
-  const programOrder = () => { if (readOnly || !hasLines) return; const pos = programLayout(shownNodes, shownEdges); arrange(() => placeNodes(nodes, edges, inline.hidden, pos)); setTimeout(() => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }), 350); };
+  const programOrder = () => { if (readOnly || !hasLines) return; const pos = programLayout(plainNodes, plainEdges); arrange(() => placeNodes(nodes, edges, inline.hidden, pos)); setTimeout(() => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }), 350); };
   const tidy = () => {
     if (readOnly || !nodes.length) return;
     const pos = tidyLayout(shownNodes, shownEdges);
     const minY = Math.min(...shownNodes.map((n) => n.position.y)), minX = Math.min(...shownNodes.map((n) => n.position.x));
-    arrange((ns) => ns.map((n) => (pos[n.id] ? { ...n, position: { x: Math.round(minX + pos[n.id].x), y: Math.round(minY + pos[n.id].y) } } : n)));
+    arrange((ns) => ns.map((n) => {
+      if (pos[n.id]) return { ...n, position: { x: Math.round(minX + pos[n.id].x), y: Math.round(minY + pos[n.id].y) } };
+      const g = !openFn && groups.of(n.id), box = g && shownNodes.find((x) => x.id === `g|${g}`); // the blocks of a closed function move with it
+      return box && pos[box.id] ? { ...n, position: { x: Math.round(n.position.x - box.position.x + minX + pos[box.id].x), y: Math.round(n.position.y - box.position.y + minY + pos[box.id].y) } } : n;
+    }));
     setTimeout(() => rf.fitView({ padding: 0.15, maxZoom: 1, duration: 300 }), 350);
   };
   const equipment = useMemo(() => Object.fromEntries(((meta && meta.equipment) || []).map((e) => [e.tag, e])), [meta]);
@@ -1299,11 +1358,9 @@ function Editor({ hass, boot, initialSheet }) {
   const focus = useMemo(() => (view.highlight && selectedId ? neighbours(selectedId, edges) : null), [view.highlight, selectedId, edges]);
   const setConstant = (id, v) => updateBlock(id, (b) => { b.params.value = v; return b; });
   const toggleFold = (id) => setUnfolded((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n; });
-  const ctx = { onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
+  const ctx = ctxRef.current = { onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle };
 
-  // ---- Steps view: cards worked out from the blocks; it never changes the sheet or where its blocks are ----
-  const blockKey = useMemo(() => JSON.stringify([nodes.map((n) => { const b = n.data.block; return [b.id, b.type, b.params, b.assign, b.keep, b.seq, hasLines ? 0 : n.position.y]; }), edges.map((e) => [e.source, e.sourceHandle, e.target, e.targetHandle]), meta && meta.t3000 && meta.t3000.rems]), [nodes, edges, meta, hasLines]);
-  const steps = useMemo(() => buildSteps(nodes.map((n) => ({ ...n.data.block, position: n.position })), edges, { catalog, rems: (meta && meta.t3000 && meta.t3000.rems) || [] }), [blockKey, catalog]); // eslint-disable-line
+  // ---- Flow view: names, values and the drawing on the canvas ----
   const labelOf = useMemo(() => {
     const m = {};
     nodes.forEach((n) => { const b = n.data.block, p = b.params || {}, pt = b.type === "entity_input" ? p.entity_id : String(p.point || p.name || "").toUpperCase(); if (pt && /^(t3_|cb_local|entity_input|modbus)/.test(b.type)) { const t = blockTitle(b, catalog.blocks[b.type] || { label: "" }, ctx, b.id); if (!t.none && t.text !== (catalog.blocks[b.type] || {}).label && t.text.toUpperCase() !== pt) m[pt] = t.text; } if (PANEL_TYPES[b.type]) edges.forEach((e) => { const pin = e.source === b.id ? e.sourceHandle : e.target === b.id ? e.targetHandle : null; if (pin && pointLabel(pin)) m[pin] = pointLabel(pin); }); });
@@ -1314,51 +1371,136 @@ function Editor({ hass, boot, initialSheet }) {
   const wireOf = useMemo(() => { const m = {}; edges.forEach((e) => { m[`${e.source}:${e.sourceHandle}`] = m[`${e.source}:${e.sourceHandle}`] || e.id; }); return m; }, [edges]);
   const valueAt = (id, port) => { if (!snapshot) return null; const b = snapshot.blocks[id]; return (b && b.outputs && b.outputs[port]) || (wireOf[`${id}:${port}`] && snapshot.wires[wireOf[`${id}:${port}`]]) || null; };
   const titleOf = (b) => (b ? blockTitle(b, catalog.blocks[b.type] || { label: b.type }, ctx, b.id).text : "");
-  const selCard = selection && selection.kind === "node" ? (selection.pin && steps.cards.some((c) => c.id === `${selection.id}#${selection.pin}`) ? `${selection.id}#${selection.pin}` : steps.host.get(selection.id)) : null;
-  // tracing in the Steps view follows the steps: blocks shared by several steps would light up all of them
-  const cardTrace = useMemo(() => {
-    if (!trace || !stepsOn) return null;
-    const st = trace.start, at = (st.pin && steps.cards.find((c) => c.id === `${st.id}#${st.pin}`) || {}).id || steps.host.get(st.id);
-    if (!at) return null;
-    const walk = (a, b) => { const seen = new Set(), q = [at]; while (q.length) { const x = q.pop(); steps.links.forEach((l) => { if (l[a] === x && !seen.has(l[b]) && l[b] !== at) { seen.add(l[b]); q.push(l[b]); } }); } return seen; };
-    return { at, up: walk("to", "from"), down: walk("from", "to") };
-  }, [trace, stepsOn, steps]);
   const stepCtx = {
     words: { label: labelOf.get, defOf: (id) => steps.simple.get(id), refName: (id, port) => steps.named.get(id) || (() => { const b = nodeById[id] && nodeById[id].data.block, d = b && catalog.blocks[b.type]; const o = d && d.outputs.length > 1 && d.outputs.find((x) => x.id === port); return `${titleOf(b) || id}${o ? ` · ${o.label}` : ""}`; })() },
     blockOf: (id) => nodeById[id] && nodeById[id].data.block, title: titleOf, setConstant, canEdit: !readOnly, live: mode !== MODE.EDIT && !!snapshot,
-    selectedId, selectedCard: selCard, rowSelected: selectedId, rowPin: selection && selection.pin, value: valueAt,
-    bool: (id, port) => { const v = valueAt(id, port); return v && v.q === "good" ? (typeof v.v === "number" ? v.v !== 0 : v.v) : null; },
-    refText: (id) => { const c = steps.cards.find((x) => x.id === id); return c ? cardText(c, stepCtx.words) : ""; },
-    issues: (c) => [...c.members].flatMap((id) => issuesByBlock[id] || []),
-    trace: (c) => (!cardTrace ? "" : c.id === cardTrace.at ? "trace-start" : cardTrace.up.has(c.id) ? (cardTrace.down.has(c.id) ? "trace-both" : "trace-up") : cardTrace.down.has(c.id) ? "trace-down" : "trace-dim"),
-    params: (b) => (catalog.blocks[b.type] || { params: [] }).params.filter((p) => !p.id.startsWith("ha_") && !["value_type", "unit", "show"].includes(p.id)).map((p) => [p.label, (b.params || {})[p.id] ?? p.default]).filter(([, v]) => v !== undefined && v !== null && v !== "" && typeof v !== "object").map(([k, v]) => [k, String(v)]),
-    outputs: (b) => { const d = catalog.blocks[b.type] || { outputs: [] }, out = d.outputs.map((o) => [o.label, fmtPortValue(valueAt(b.id, o.id))]).filter(([, v]) => v).map(([k, v]) => [k, v.text]); const x = snapshot && snapshot.displays[b.id]; return x ? [["Shows", fmtValue(x.value)]] : out; },
   };
-  const [stepSizes, setStepSizes] = useState({ of: 0, m: {} });
-  const sizesNow = stepSizes.of === opened ? stepSizes.m : {};
-  const sizeKey = steps.cards.map((c) => `${c.id}:${Math.round(((sizesNow[c.id] || {}).height || 0) / 4)}`).join("|");
-  const stepPlan = useMemo(() => stepsLayout(steps, (id) => ({ w: STEP_W, h: (sizesNow[id] || {}).height || 120 })), [steps, sizeKey]); // eslint-disable-line
-  const stepsReady = steps.cards.length > 0 && steps.cards.every((c) => sizesNow[c.id]);
-  const stepNodes = stepsOn ? steps.cards.map((c) => ({ id: c.id, type: "step", position: stepPlan.pos[c.id] || { x: 0, y: 0 }, ...(sizesNow[c.id] ? { measured: sizesNow[c.id] } : {}), draggable: false, connectable: false, selected: c.id === selCard, data: { card: c, s: stepCtx }, style: { width: STEP_W, ...(stepsReady ? {} : { opacity: 0 }) } })) : null;
-  // wires would repeat what the cards say: only the links of the selected card are drawn
-  const stepEdges = stepsOn && selCard ? steps.links.filter((l) => l.from === selCard || l.to === selCard).map((l) => ({ id: `l:${l.from}>${l.to}`, source: l.from, sourceHandle: "out", target: l.to, targetHandle: "in", type: "link", selectable: false, data: { w: STEP_W, dir: l.to === selCard ? "from" : "to" } })) : [];
-  const stepsSeen = useRef("");
-  useEffect(() => {
-    if (!stepsOn || !stepsReady || stepsSeen.current === String(opened)) return;
-    stepsSeen.current = String(opened);
-    const box = wrapper.current.querySelector(".canvas").getBoundingClientRect(), f = stepPlan.frames;
-    const w = Math.max(...f.map((q) => q.x + q.w)), h = Math.max(...f.map((q) => q.y + q.h)), fit = Math.min((box.width - 40) / w, (box.height - 40) / h);
-    const zoom = fit >= 0.8 ? Math.min(1, fit) : 0.9; // a large program opens at its first step, at a size that can be read
-    rf.setViewport({ x: 24, y: mode === MODE.EDIT ? 20 : 48, zoom });
+  /* values of the drawing: what the blocks read, and the rest worked out from it */
+  const pointValue = useMemo(() => { const m = new Map(); if (snapshot && flow) nodes.forEach((n) => { const b = n.data.block, o = (snapshot.blocks[b.id] || {}).outputs; if (!o) return; if (PANEL_TYPES[b.type]) Object.entries(o).forEach(([pin, v]) => { if (!m.has(pin)) m.set(pin, v); }); else if (/_read$/.test(b.type)) { const k = pointKey(b); if (!m.has(k)) m.set(k, o.value || o[Object.keys(o)[0]]); } }); return m; }, [snapshot, flow]); // eslint-disable-line
+  const good = (x) => (x && x.q === "good" ? x.v : null);
+  const fv = useMemo(() => (flow && snapshot ? flowValues(flow, (ref) => (ref ? good(valueAt(ref.id, ref.port)) : null), (p) => good(pointValue.get(p))) : null), [flow, snapshot, pointValue]); // eslint-disable-line
+  const boolPoints = useMemo(() => { const x = new Set(); nodes.forEach((n) => { const b = n.data.block; if ((b.params || {}).value_type === "boolean" && pointKey(b)) x.add(pointKey(b)); }); return x; }, [blockKey]); // eslint-disable-line
+  const showValue = (node, port, pt) => { if (!fv || mode === MODE.EDIT) return null; const v = fv.out(node, port); if (v === null) return { text: "—", cls: "bad" }; const u = pt && pointValue.get(pt); return fmtPortValue({ v: pt && boolPoints.has(pt) ? Number(v) !== 0 : v === "On" ? true : v === "Off" ? false : v, q: "good", unit: u && u.unit }); };
+  const describeSrc = (src) => {
+    const n = flow.nodes.get(src.node); if (!n) return "";
+    if (n.kind === "set") { const pt = n.rows[Number(src.port.slice(1))].point; return labelOf.get(pt) || pt; }
+    if (n.kind === "block") return `${titleOf(nodeById[n.block].data.block)}${n.outputs.length > 1 ? ` · ${(n.outputs.find((o) => o.id === src.port) || {}).label}` : ""}`;
+    if (n.kind === "compare") { const side = (i) => (i.lit ? String(i.lit.v) : i.from ? describeSrc(i.from) : ""); return `${side(n.inputs[0])} ${{ "==": "=", "!=": "≠", ">=": "≥", "<=": "≤" }[n.op] || n.op} ${side(n.inputs[1])}`; }
+    if (n.kind === "sensor" || n.kind === "pin") return n.kind === "pin" ? describeSrc(n.src) : labelOf.get(n.point) || n.point;
+    return n.kind === "gate" ? (n.gate === "and" ? "All conditions" : "Any condition") : n.kind === "delay" ? "Delayed signal" : "Calculated value";
+  };
+  const shownFn = openFn || onlyFn;
+  const nodeOfBlock = (n, id) => !!id && ((n.ref && n.ref.id === id && n.kind !== "pin") || (n.kind === "set" && n.rows.some((q) => q.id === id)) || n.inputs.some((i) => i.lit && i.lit.id === id));
+  const flowTrace = useMemo(() => {
+    if (!traceStart || !flowOn) return null;
+    const list = [...flow.nodes.values()], from = list.filter((n) => (traceStart.kind === "point" ? n.point === traceStart.point || (n.kind === "set" && n.rows.some((q) => q.point === traceStart.point)) : nodeOfBlock(n, traceStart.id) || (!list.some((m) => nodeOfBlock(m, traceStart.id)) && n.card === steps.host.get(traceStart.id)))).map((n) => n.id);
+    const links = [...flow.wires.map((w) => [w.from.node, w.to.node]), ...list.filter((n) => n.kind === "pin").map((n) => [n.src.node, n.id]), ...list.flatMap((n) => (n.kind === "set" ? n.rows.filter((q) => q.prev).map((q) => [q.prev.node, n.id]) : []))];
+    const walk = (a, b) => { const got = new Set(), q = [...from]; while (q.length) { const x = q.pop(); links.forEach((l) => { if (l[a] === x && !got.has(l[b]) && !from.includes(l[b])) { got.add(l[b]); q.push(l[b]); } }); } return got; };
+    return { from: new Set(from), up: walk(1, 0), down: walk(0, 1) };
+  }, [traceStart, flowOn, flow]); // eslint-disable-line
+  const traceClass = (ids) => { const t = flowTrace; if (!t) return ""; const has = (q) => ids.some((x) => q.has(x)); return has(t.from) ? "trace-start" : has(t.up) ? (has(t.down) ? "trace-both" : "trace-up") : has(t.down) ? "trace-down" : "trace-dim"; };
+  const selFlow = selection && selection.flow;
+  const flowCtx = {
+    live: !!fv && mode !== MODE.EDIT, canEdit: !readOnly, label: labelOf.get, show: showValue, value: (id, port = "out") => (fv ? fv.out(id, port) : null), input: (n, id) => (fv ? fv.input(n, id) : null),
+    constant: (id) => nodeById[id] && nodeById[id].data.block, setConstant, title: titleOf, type: (id) => nodeById[id] && nodeById[id].data.block.type, describe: describeSrc,
+    fnName: (src) => (flow.functions.find((f) => f.id === (flow.nodes.get(src.node) || {}).fn) || { name: "" }).name,
+    selected: (n) => (selFlow ? selFlow === n.id : selection && selection.kind === "node" && n.inputs && nodeOfBlock(n, selection.id)),
+    issue: (n) => { const id = n.ref && n.kind !== "pin" && n.ref.id, l = [...((id && issuesByBlock[id]) || []), ...(n.inputs || []).flatMap((i) => (i.lit && i.lit.id && issuesByBlock[i.lit.id]) || [])]; return l.length ? l[0].message : null; },
+    trace: (n) => traceClass(n.kind === "output" ? [n.src.node] : [n.node || n.id]), traceFn: (f) => traceClass([...flow.nodes.values()].filter((n) => n.fn === f.key).map((n) => n.id)),
+    selectedFn: selection && selection.kind === "fn" ? selection.id : null, open: (id) => goFunction(id),
+  };
+  // places depend on the program only, so a new value never moves anything
+  const flowPlan = useMemo(() => {
+    if (!flow) return null;
+    const box = wrapper.current && wrapper.current.querySelector(".canvas"), r = box && box.getBoundingClientRect(), room = r && r.width ? { w: r.width - 40, h: r.height - 74 } : { w: 1100, h: 800 };
+    if (!shownFn) {
+      const items = [...program.sensors.map((n) => ({ id: n.id, ...sizeOf(n), col: "first" })), ...[...program.functions.values()].map((f) => ({ id: f.id, ...fnSize(f) })), ...program.outputs.map((n) => ({ id: n.id, ...sizeOf(n), col: "last" }))];
+      const y = (id, port, out) => { const f = program.functions.get(id); return f ? fnPortY(out ? f.outs : f.ins, port) : 24; };
+      return { items, pos: layoutColumns(items, program.wires.map((w) => ({ a: w.from.node, ay: y(w.from.node, w.from.port, true), b: w.to.node, by: y(w.to.node, w.to.port) })), { gapX: 110, gapY: 14, pull: false, fit: room }) };
+    }
+    const list = [...flow.nodes.values()].filter((n) => n.fn === shownFn), items = list.map((n) => ({ id: n.id, ...sizeOf(n) }));
+    return { items, pos: layoutColumns(items, flow.wires.filter((w) => w.fn === shownFn).map((w) => ({ a: w.from.node, ay: portY(flow.nodes.get(w.from.node), w.from.port, true), b: w.to.node, by: portY(flow.nodes.get(w.to.node), w.to.port) })), { fit: room }) };
+  }, [flow, program, shownFn]);
+  const wireState = (src, bool, neg) => { if (!fv || mode === MODE.EDIT) return bool ? "bool" : "num"; const v = fv.out(src.node, src.port); if (v === null) return "none"; if (!bool && typeof v !== "boolean") return "num"; void neg; return Number(v === true || (v !== false && Number(v) !== 0)) ? "on" : "off"; };
+  const isBoolOut = (src) => { const n = flow.nodes.get(src.node); return !!n && (["compare", "gate", "delay"].includes(n.kind) || (n.kind === "pin" && isBoolOut(n.src))); };
+  const flowNodes = !flowOn || !flowPlan ? null : flowPlan.items.map((it) => {
+    const f = !shownFn && program.functions.get(it.id), n = shownFn ? flow.nodes.get(it.id) : f ? null : program.sensors.find((x) => x.id === it.id) || program.outputs.find((x) => x.id === it.id);
+    const data = f ? { s: flowCtx, f: { ...f, key: f.id, ins: f.ins.map((p) => { const l = p.src ? describeSrc(p.src) : labelOf.get(p.point) || p.point; return { ...p, label: l, title: `${p.point || ""} ${l}${p.memory ? " · what the last scan left" : ""}` }; }), outs: f.outs.map((o) => ({ ...o, label: describeSrc(o.src), title: `${o.point || ""} ${describeSrc(o.src)}`, value: showValue(o.src.node, o.src.port, o.point) })) } }
+      : { s: flowCtx, n: shownFn ? n : { inputs: [], outputs: n.kind === "sensor" ? [{ id: "out" }] : [], ...n } };
+    return { id: it.id, type: f ? "fnbox" : "flow", position: flowPlan.pos[it.id], width: it.w, height: it.h, measured: { width: it.w, height: it.h }, draggable: false, connectable: false, data };
   });
-  const goStep = (cid) => { if (cid && stepPlan.pos[cid]) rf.fitView({ nodes: [{ id: cid }], padding: 0.5, maxZoom: 1, duration: 300 }); };
-  const pickStep = (cid) => { const [id, pin] = cid.split("#"); selectNode(id); if (pin) setSelection({ kind: "node", id, pin }); goStep(cid); };
-  const showSteps = (on) => {
-    if (on === stepsOn) return;
-    setMenu(null); setPalette(null); if (on) stepsSeen.current = "";
-    setView(hasLines ? "steps" : "stepsOwn", on);
-    if (!on && !packPending.current) fitPending.current = opened;
+  const flowEdges = !flowOn || !flowPlan ? null : (shownFn ? flow.wires.filter((w) => w.fn === shownFn) : program.wires).map((w) => {
+    const src = shownFn ? w.from : w.src, hot = selFlow ? selFlow === w.from.node || selFlow === w.to.node : flowCtx.selectedFn ? flowCtx.selectedFn === w.from.node || flowCtx.selectedFn === w.to.node : null;
+    const tr = flowTrace && shownFn ? (((flowTrace.up.has(w.from.node) && (flowTrace.up.has(w.to.node) || flowTrace.from.has(w.to.node))) || (flowTrace.down.has(w.to.node) && (flowTrace.down.has(w.from.node) || flowTrace.from.has(w.from.node)))) ? "hot" : "dim") : "";
+    return { id: w.id, source: w.from.node, sourceHandle: w.from.port, target: w.to.node, targetHandle: w.to.port, type: "flow", selectable: false, data: { state: wireState(src, w.bool || isBoolOut(src), w.neg), neg: w.neg, back: flowPlan.pos[w.to.node].x <= flowPlan.pos[w.from.node].x, cls: tr || (hot === null || !view.highlight ? "" : hot ? "hot" : "dim") } };
+  });
+  // a view opens with everything on one screen
+  const flowSeen = useRef(""), pendingAt = useRef(null), flowKey = `${opened}|${shownFn || ""}|${mode === MODE.EDIT}`;
+  useEffect(() => {
+    if (!flowOn || !flowPlan || !flowPlan.items.length || (flowSeen.current === flowKey && !pendingAt.current)) return;
+    const at = pendingAt.current, was = flowSeen.current === flowKey; pendingAt.current = null; flowSeen.current = flowKey;
+    const box = wrapper.current.querySelector(".canvas").getBoundingClientRect(), top = 54, r = flowPlan.items.map((i) => ({ ...i, ...flowPlan.pos[i.id] }));
+    const w = Math.max(...r.map((q) => q.x + q.w)), h = Math.max(...r.map((q) => q.y + q.h)), all = Math.min(1, (box.width - 40) / w, (box.height - top - 20) / h);
+    const n = at && r.find((q) => q.id === at);
+    if (n && all < 0.6) rf.setCenter(n.x + n.w / 2, n.y + n.h / 2, { zoom: 0.85, duration: was ? 300 : 0 });
+    else rf.setViewport({ x: (box.width - w * all) / 2, y: top + Math.max(0, (box.height - top - 20 - h * all) / 2), zoom: all }, { duration: was ? 300 : 0 });
+  });
+  const goFunction = (id, at = null) => {
+    setMenu(null); setPalette(null); setOpenFn(id); setScopePos({ key: id || "", moved: {} });
+    if (!at) clearSelection(); // the selection belongs to the level that is left
+    pendingAt.current = at; flowSeen.current = "";
+    if (!flowOn) fitPending.current = opened;
   };
+  const goCard = (cid, block) => {
+    if (!cid || !flow) return;
+    const list = [...flow.nodes.values()], n = list.find((x) => nodeOfBlock(x, block)) || list.find((x) => x.card === cid && x.kind === "set") || list.filter((x) => x.card === cid && !["sensor", "pin"].includes(x.kind)).pop() || list.find((x) => x.card === cid);
+    if (!n) return;
+    if (n.fn !== shownFn) goFunction(n.fn, n.id); else pendingAt.current = n.id;
+    const id = block || cid.split("#")[0]; selectNode(id); setSelection({ kind: "node", id, flow: n.id });
+  };
+  const pickCard = (cid) => goCard(cid);
+  pickRef.current = (id) => {
+    if (flowOn) {
+      if (program.functions.has(id)) { clearSelection(); setSelection({ kind: "fn", id }); return true; }
+      const outer = !shownFn && (program.sensors.find((x) => x.id === id) || program.outputs.find((x) => x.id === id)), n = outer ? flow.nodes.get(outer.node || outer.src.node) : flow.nodes.get(id);
+      if (!n) return true;
+      const row = outer && outer.src && n.kind === "set" ? n.rows[Number(outer.src.port.slice(1))] : null, bid = row ? row.id : n.ref ? n.ref.id : n.card.split("#")[0];
+      selectNode(bid); setSelection({ kind: "node", id: bid, flow: id }); return true;
+    }
+    if (id.startsWith("g|")) { clearSelection(); setSelection({ kind: "fn", id: id.slice(2) }); return true; }
+    return !nodeById[id];
+  };
+  const openNode = (id) => { // double-click
+    if (flowOn) {
+      if (program.functions.has(id)) { goFunction(id); return; }
+      const out = !shownFn && program.outputs.find((x) => x.id === id), n = flow.nodes.get(id);
+      if (out) goFunction(out.fn, out.src.node); else if (n && n.kind === "pin") goFunction(flow.nodes.get(n.src.node).fn, n.src.node);
+      return;
+    }
+    if (id.startsWith("g|")) { goFunction(id.slice(2)); return; }
+    const m = /^(from|to)\|(.+)\|([^|]+)$/.exec(id); if (m && !nodeById[id]) goFunction(groups.of(m[2]), m[2]);
+  };
+  const showFlow = (on) => {
+    if (on === flowOn) return;
+    setMenu(null); setPalette(null); flowSeen.current = ""; pendingAt.current = null; setView("flow", on);
+    if (!on && !(packPending.current && !openFn)) fitPending.current = opened;
+  };
+  // stable objects: the canvas measures these nodes, and a new object on every render would never settle
+  const goRef = useRef(null); goRef.current = goFunction;
+  const canvasNodes = useMemo(() => (flowOn || !groups.names.length ? shownNodes : shownNodes.map((n) => (n.type !== "fnbox" ? n : { ...n, data: { s: { selectedFn: flowCtx.selectedFn, connect: !readOnly, open: (id) => goRef.current(id) },
+    f: { ...n.data, key: n.data.name, ins: n.data.ins.map((p) => ({ ...p, title: p.label })), outs: n.data.outs.map((p) => { const k = p.id.lastIndexOf("|"); return { ...p, title: p.label, value: mode === MODE.EDIT ? null : fmtPortValue(valueAt(p.id.slice(0, k), p.id.slice(k + 1))) }; }) } } }))), [shownNodes, flowOn, groups, flowCtx.selectedFn, readOnly, mode, snapshot]); // eslint-disable-line
+  const fnList = hasLines ? (flow ? flow.functions : []).map((f) => ({ ...f, key: f.id })) : groups.names.map((g) => ({ key: g, name: g }));
+  const fnTitle = shownFn && (fnList.find((f) => f.key === shownFn) || { name: shownFn });
+  // grouping: a function of an own sheet is a name on its blocks; the logic and the wires stay the same
+  const canGroup = !hasLines && !fixed && !openFn && selectedNodes.length > 1;
+  const makeFunction = () => {
+    let k = 1; while (groups.names.includes(`Function ${k}`)) k++;
+    const g = `Function ${k}`, ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
+    pushHist(); setNodes((ns) => ns.map((n) => (ids.has(n.id) ? { ...n, selected: false, data: { block: { ...n.data.block, group: g } } } : n.selected ? { ...n, selected: false } : n)));
+    setView("inspector", true); setSelection({ kind: "fn", id: g });
+    setTimeout(() => { const f = wrapper.current && wrapper.current.querySelector('[data-testid="fn-name"]'); if (f) { f.focus(); f.select(); } }, 80);
+  };
+  const regroup = (g, to) => { pushHist(); setNodes((ns) => ns.map((n) => { if (n.data.block.group !== g) return n; const { group, ...b } = n.data.block; return { ...n, data: { block: to ? { ...b, group: to } : b } }; })); if (openFn === g) setOpenFn(to); setSelection(to ? { kind: "fn", id: to } : null); };
 
   const selNode = selection && selection.kind === "node" && nodeById[selection.id];
   const trendEntity = (() => {
@@ -1375,12 +1517,12 @@ function Editor({ hass, boot, initialSheet }) {
   /** The program in words, section by section, for the documentation. */
   const programWords = () => (hasLines ? steps.sections.map((sec) => ({ title: sec.text, lines: sec.cards.map((id) => { const c = steps.cards.find((x) => x.id === id); return { n: c.n, line: c.line, text: cardText(c, stepCtx.words) }; }) })) : []);
   const exportDocument = async () => {
-    if (!stepsOn) { await exportNow(); return; }
-    // the diagram of the document is drawn from the measured blocks: show them for a moment
-    showSteps(false);
-    for (let i = 0; i < 60 && !runSelected.current.ready; i++) await new Promise((res) => setTimeout(res, 100));
+    if (!flowOn && !openFn && !groups.names.length) { await exportNow(); return; }
+    // the diagram of the document is drawn from the measured blocks: show all of them for a moment
+    setExporting(true);
+    for (let i = 0; i < 60; i++) { await new Promise((res) => setTimeout(res, 100)); if (runSelected.current.exporting && runSelected.current.ready) break; }
     await new Promise((res) => setTimeout(res, 400));
-    try { await runSelected.current.exportNow(); } finally { runSelected.current.showSteps(true); }
+    try { await runSelected.current.exportNow(); } finally { setExporting(false); flowSeen.current = ""; if (!flowOn) fitPending.current = opened; }
   };
   const exportNow = async () => {
     const sizes = Object.fromEntries(nodes.map((n) => [n.id, { w: (n.measured && n.measured.width) || n.width || 200, h: (n.measured && n.measured.height) || n.height || 80 }]));
@@ -1411,9 +1553,9 @@ function Editor({ hass, boot, initialSheet }) {
     if (!palette || !palette.from) return true;
     return nodeTypeOf(t) !== "panel" && !!portFor({ id: "", type: t, params: defaultParams(catalog, t) }, palette.from.dir, palette.from.type, () => true);
   }).sort(([a], [b]) => (recent.includes(b) ? recent.length - recent.indexOf(b) : 0) - (recent.includes(a) ? recent.length - recent.indexOf(a) : 0))
-    .map(([type, d]) => ({ type, label: d.label, description: d.description, category: d.category, icon: BLOCK_ICON[type] || "■", color: (CATEGORY_STYLE[d.category] || {}).color }));
+    .map(([type, d]) => ({ type, label: d.label, description: d.description, category: d.category, icon: <BlockIcon type={type} />, color: colorOf(type, d) }));
   const describe = (b) => { const d = catalog.blocks[b.type]; return d ? `${d.label} ${blockTitle(b, d, ctx, b.id).text}` : b.type; };
-  const search = (q) => (stepsOn && q.trim() ? steps.cards.filter((c) => { const t = `${cardText(c, stepCtx.words)} ${c.line ?? ""}`.toLowerCase(); return q.toLowerCase().split(/\s+/).filter(Boolean).every((x) => t.includes(x)); }).map((c) => ({ id: c.id, title: `${c.n}. ${c.kind === "name" && !c.simple ? c.name : cardText(c, stepCtx.words, true).slice(0, 70)}`, detail: c.line !== null ? `line ${c.line}` : "" })) : findBlocks(nodes, q, describe).map((n) => { const b = n.data.block, d = catalog.blocks[b.type], t = d ? blockTitle(b, d, ctx, b.id).text : b.type;
+  const search = (q) => (flowOn && q.trim() ? steps.cards.filter((c) => { const t = `${cardText(c, stepCtx.words)} ${c.line ?? ""}`.toLowerCase(); return q.toLowerCase().split(/\s+/).filter(Boolean).every((x) => t.includes(x)); }).map((c) => ({ id: c.id, title: `${c.n}. ${c.kind === "name" && !c.simple ? c.name : cardText(c, stepCtx.words, true).slice(0, 70)}`, detail: c.line !== null ? `line ${c.line}` : "" })) : findBlocks(nodes, q, describe).map((n) => { const b = n.data.block, d = catalog.blocks[b.type], t = d ? blockTitle(b, d, ctx, b.id).text : b.type;
     return { id: n.id, title: b.type === "constant" ? constantText(b) : t, detail: [d && d.label !== t ? d.label : "", b.params && (b.params.point || b.params.entity_id)].filter(Boolean).join(" · ") }; }));
   const nextIssue = () => { const l = errors.length ? errors : issues; if (!l.length) { clearSelection(); return; } issueAt.current = (issueAt.current + 1) % l.length; pickIssue(l[issueAt.current]); if (!l[issueAt.current].block && !l[issueAt.current].wire) clearSelection(); };
   const openMenu = (ev, kind, id) => {
@@ -1422,10 +1564,18 @@ function Editor({ hass, boot, initialSheet }) {
     const edit = !readOnly;
     let items;
     if (kind === "node") {
+      if (String(id).startsWith("g|") || (flowOn && program.functions.has(id))) {
+        const g = flowOn ? id : id.slice(2); pickRef.current(id);
+        items = [{ head: (fnList.find((f) => f.key === g) || { name: g }).name }, { label: "Open", onClick: () => goFunction(g), testid: "ctx-open" }, !flowOn && edit && { label: "Rename…", onClick: () => { setView("inspector", true); setTimeout(() => { const f = wrapper.current.querySelector('[data-testid="fn-name"]'); if (f) { f.focus(); f.select(); } }, 60); } },
+          !flowOn && edit && { label: "Ungroup", onClick: () => regroup(g, null), testid: "ctx-ungroup" }];
+        setPalette(null); setMenu({ at, items }); return;
+      }
       const val = ev.target.closest && ev.target.closest("[data-const]");
-      if (stepsOn) {
-        const sid = val ? val.getAttribute("data-const") : id; selectNode(sid);
-        items = [{ head: titleOf(nodeById[sid].data.block) }, { label: "Trace Signal", onClick: () => setTraceStart({ kind: "block", id: sid }), testid: "ctx-trace" }, { label: "Show in Blocks View", keys: "V", onClick: () => { showSteps(false); setTimeout(() => runSelected.current.locate(sid), 900); }, testid: "ctx-blocks" }];
+      if (!flowOn && !nodeById[id]) return;
+      if (flowOn) {
+        pickRef.current(id); const n = flow.nodes.get(id), sid = val ? val.getAttribute("data-const") : n ? (n.ref ? n.ref.id : n.card.split("#")[0]) : (program.sensors.find((x) => x.id === id) || { ref: { id: null } }).ref.id;
+        items = [sid && { head: titleOf(nodeById[sid].data.block) }, sid && { label: "Trace Signal", onClick: () => setTraceStart({ kind: "block", id: sid }), testid: "ctx-trace" }, { label: "Go to Its Function", disabled: !(n && n.kind === "pin") && !program.outputs.some((x) => x.id === id), onClick: () => openNode(id) },
+          { label: "Show Blocks", keys: "V", onClick: () => showFlow(false), testid: "ctx-blocks" }].filter(Boolean);
         setPalette(null); setMenu({ at, items }); return;
       }
       const nid = val ? val.getAttribute("data-const") : id, b = nodeById[nid].data.block, many = selectedNodes.length > 1 && selectedNodes.some((n) => n.id === nid);
@@ -1434,7 +1584,7 @@ function Editor({ hass, boot, initialSheet }) {
         !many && { label: "Trace Signal", onClick: () => setTraceStart({ kind: "block", id: nid }), testid: "ctx-trace" },
         !many && edit && { label: "Rename…", onClick: () => { setView("inspector", true); setTimeout(() => { const f = wrapper.current && wrapper.current.querySelector('[data-testid="insp-block-name"]'); if (f) { f.focus(); f.select(); } }, 60); } },
         ...(edit ? ["-", { label: "Duplicate", keys: "Ctrl+D", onClick: () => runSelected.current.duplicate(), testid: "ctx-duplicate" }, { label: "Copy", keys: "Ctrl+C", onClick: () => runSelected.current.copy() },
-          ...(many ? alignItems() : []), "-", { label: "Delete", keys: "Del", danger: true, onClick: () => runSelected.current.remove(), testid: "ctx-delete" }] : [])];
+          ...(many && canGroup ? [{ label: "Make Function", keys: "Ctrl+G", onClick: () => runSelected.current.group(), testid: "ctx-group" }] : []), ...(many ? alignItems() : []), "-", { label: "Delete", keys: "Del", danger: true, onClick: () => runSelected.current.remove(), testid: "ctx-delete" }] : [])];
     } else if (kind === "edge") {
       setSelection({ kind: "edge", id }); setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setEdges((es) => es.map((x) => ({ ...x, selected: x.id === id })));
       const e = edges.find((x) => x.id === id);
@@ -1448,7 +1598,7 @@ function Editor({ hass, boot, initialSheet }) {
   };
   // the menu is built before the right-clicked block is selected: its commands use the selection of the latest render
   const runSelected = useRef({});
-  runSelected.current = { exportNow, showSteps, ready: internals.length > 0 && fitPending.current !== opened && packPending.current !== opened, locate: (id) => locateOnCanvas("block", id), copy: copySelected, remove: deleteSelection, duplicate: () => { if (copySelected()) pasteClipboard(); } };
+  runSelected.current = { exportNow, exporting, showFlow, ready: internals.length > 0 && internals.length === shownNodes.length && internals.every((n) => n.measured && n.measured.width) && fitPending.current !== opened && packPending.current !== opened, locate: (id) => locateOnCanvas("block", id), copy: copySelected, group: makeFunction, remove: deleteSelection, duplicate: () => { if (copySelected()) pasteClipboard(); } };
   const alignItems = () => [{ head: "Align" }, ...[["left", "Left Edges"], ["right", "Right Edges"], ["top", "Top Edges"], ["column", "Space Evenly, Vertical"], ["row", "Space Evenly, Horizontal"]]
     .map(([how, label]) => ({ label, disabled: readOnly || selectedNodes.length < 2, title: selectedNodes.length < 2 ? "Select two or more blocks first" : "", testid: `align-${how}`, onClick: () => { const ids = new Set(selectedNodes.map((n) => n.id)); arrange((ns) => alignNodes(ns, ids, how)); } }))];
   const constantsHidden = nodes.filter((n) => n.data.block.type === "constant").length;
@@ -1500,29 +1650,29 @@ function Editor({ hass, boot, initialSheet }) {
               { label: "Publish to Production", disabled: true, title: production.reason, onClick: () => {} }] : []),
           ]} />
           <span className="sep" />
-          <div className="seg vw" role="group" aria-label="View of the sheet">
-            <button className={`seg-b ${stepsOn ? "on" : ""}`} disabled={!sheet} onClick={() => showSteps(true)} title="What the program does, step by step (V)" data-testid="view-steps">Steps</button>
-            <button className={`seg-b ${stepsOn ? "" : "on"}`} disabled={!sheet} onClick={() => showSteps(false)} title="Every block and wire: add, move and connect (V)" data-testid="view-blocks">Blocks</button></div>
+          {hasLines && <div className="seg vw" role="group" aria-label="View of the program">
+            <button className={`seg-b ${flowOn ? "on" : ""}`} onClick={() => showFlow(true)} title="The program as functions and circuits (V)" data-testid="view-flow">Flow</button>
+            <button className={`seg-b ${flowOn ? "" : "on"}`} onClick={() => showFlow(false)} title="Every block and wire: add, move and connect (V)" data-testid="view-blocks">Blocks</button></div>}
           {role === "editor" && <>
             <button className="btn icon" disabled={mode !== MODE.EDIT || !hist.current.past.length} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="undo">↶</button>
             <button className="btn icon" disabled={mode !== MODE.EDIT || !hist.current.future.length} onClick={redo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="redo">↷</button>
-            {!stepsOn && <Menu label="Arrange" testid="menu-arrange" items={[
+            {!flowOn && <Menu label="Arrange" testid="menu-arrange" items={[
               { label: "Tidy Layout", disabled: !sheet || readOnly || imported, onClick: tidy, testid: "tidy-layout", title: imported ? "Generated sheets keep the program layout" : "Arrange blocks left to right by signal flow (undo with Ctrl+Z)" },
               hasLines && { label: "Program Layout", disabled: !sheet || readOnly, onClick: programOrder, testid: "program-layout", title: "Program lines from top to bottom, without empty space (undo with Ctrl+Z)" },
-              { label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" }, "-", ...alignItems()]} />}
+              { label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" }, "-", !hasLines && { label: "Make Function", keys: "Ctrl+G", disabled: !canGroup, title: canGroup ? "Close the selected blocks into one box with a name" : "Select two or more blocks on the whole sheet first", onClick: makeFunction, testid: "make-function" }, !hasLines && "-", ...alignItems()]} />}
           </>}
           <Menu label="View" testid="menu-view" items={[
-            ...(stepsOn ? [] : [
+            ...(flowOn ? [{ label: "Highlight Connections", checked: view.highlight, onClick: () => setView("highlight", !view.highlight), testid: "view-highlight" }, "-"] : [
             { label: "Compact Blocks", checked: view.compact, onClick: () => setView("compact", !view.compact), testid: "view-compact", title: "Less text on each block; the details are in tooltips and in the inspector" },
             { label: "Highlight Connections", checked: view.highlight, onClick: () => setView("highlight", !view.highlight), testid: "view-highlight" },
             { label: "Auto-route Wires", checked: wireStyle !== "curved", onClick: () => setWireStyle(wireStyle === "curved" ? "routed" : "curved"), testid: "wire-style", title: "Orthogonal auto-routed wires, or curved wires" },
             hasLines && { label: "Only Used Terminals", checked: view.usedTerminals, onClick: () => setView("usedTerminals", !view.usedTerminals), testid: "view-terminals", title: "Controller faceplates of generated sheets show only the terminals the program uses" }, "-"]),
-            { label: stepsOn ? "Program Outline" : "Block Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" },
+            { label: "Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" },
             { label: "Inspector", keys: "]", checked: view.inspector, onClick: () => setView("inspector", !view.inspector), testid: "view-inspector" },
             { label: "Map", checked: view.minimap, onClick: () => setView("minimap", !view.minimap), testid: "view-minimap" }, "-",
             { label: "Fit to Window", keys: "F", onClick: () => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }) },
             { label: "Shortcuts…", keys: "?", onClick: () => setDialog({ kind: "shortcuts" }), testid: "shortcuts" }]} />
-          {!stepsOn && <label className="tb-field" title="How constants are drawn. The sheet and the program stay the same.">Constants{constantsHidden ? ` (${constantsHidden})` : ""}
+          {!flowOn && <label className="tb-field" title="How constants are drawn. The sheet and the program stay the same.">Constants{constantsHidden ? ` (${constantsHidden})` : ""}
             <select value={view.constants} onChange={(e) => constantsAs(e.target.value)} data-testid="view-constants"><option value="inline">On the input</option><option value="small">Small</option><option value="full">Full block</option></select></label>}
           <button className="btn" disabled={!sheet} onClick={() => setFinding(!finding)} title="Find a block on this sheet (Ctrl+F)" data-testid="find-block">Find</button>
           {trace && <button className="btn trace-clear" onClick={() => setTraceStart(null)} title="Esc" data-testid="trace-clear">Clear Trace</button>}
@@ -1538,17 +1688,19 @@ function Editor({ hass, boot, initialSheet }) {
           <button className={`vstate ${errors.length ? "bad" : issues.length ? "warn" : "ok"}`} onClick={nextIssue} title={issues.length ? "Go to the next problem" : ""} data-testid="validation">{errors.length ? `${errors.length} Validation Error(s) ›` : issues.length ? `${issues.length} Warning(s) ›` : "Validation Passed"}</button>
         </div>
         <div className={`main ${view.library ? "" : "no-lib"} ${view.inspector ? "" : "no-insp"}`}>
-          {view.library && stepsOn && <Outline steps={steps} s={stepCtx} onGo={pickStep} onHide={() => setView("library", false)} />}
-          {view.library && !stepsOn && <aside className="lib">
-            <div className="pane-h">Block Library<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
-            <input className="lib-search" placeholder="Search blocks" value={libFilter} onChange={(e) => setLibFilter(e.target.value)} data-testid="lib-search" />
-            {(() => {
+          {view.library && <aside className="lib">
+            <div className="pane-h">{{ blocks: "Block Library", templates: "Templates", functions: "Functions" }[libTab]}<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
+            <div className="lib-tabs" role="tablist">{[["blocks", "Blocks"], ["templates", "Templates"], ["functions", "Functions"]].map(([k, l]) => <button key={k} role="tab" aria-selected={libTab === k} className={libTab === k ? "on" : ""} onClick={() => setLibTab(k)} data-testid={`lib-tab-${k}`}>{l}</button>)}</div>
+            {libTab === "functions" && <FunctionList list={fnList} current={shownFn || (selection && selection.kind === "fn" && selection.id)} onGo={(g) => goFunction(g)} />}
+            {libTab !== "functions" && <input className="lib-search" placeholder={libTab === "blocks" ? "Search blocks" : "Search templates"} value={libFilter} onChange={(e) => setLibFilter(e.target.value)} data-testid="lib-search" />}
+            {libTab === "templates" && <TemplateList list={templates.list} error={templates.error} q={libFilter.trim().toLowerCase()} disabled={role !== "editor"} onPick={(id) => leaveOk() && setDialog({ kind: "template", id })} />}
+            {libTab === "blocks" && (() => {
               const q = libFilter.trim().toLowerCase();
               const item = ([t, d], tag = "") => { const only = libOnly(t, meta && meta.mode); return (
-                <div key={t} className={`lib-item ${readOnly ? "dis" : ""} ${only ? "elsewhere" : ""}`} style={{ "--cat": (CATEGORY_STYLE[d.category] || {}).color }} draggable={!readOnly} title={only ? `${only}. ${d.description}` : d.description}
+                <div key={t} className={`lib-item ${readOnly ? "dis" : ""} ${only ? "elsewhere" : ""}`} style={{ "--cat": colorOf(t, d) }} draggable={!readOnly} title={only ? `${only}. ${d.description}` : d.description}
                   onDragStart={(e) => { e.dataTransfer.setData("application/x-bas-block", t); e.dataTransfer.effectAllowed = "move"; }}
                   onDoubleClick={() => { const r = wrapper.current.querySelector(".canvas").getBoundingClientRect(); if (!readOnly) addBlock(t, rf.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 3 })); }} data-testid={`${tag}lib-${t}`}>
-                  <span className="lib-icon">{BLOCK_ICON[t] || "■"}</span><span className="lib-label">{d.label}</span>
+                  <span className="lib-icon"><BlockIcon type={t} /></span><span className="lib-label">{d.label}</span>
                   {only && <span className="lib-only" data-testid={`lib-only-${t}`}>{only}</span>}
                   {q && <span className="lib-desc">{d.description}</span>}
                 </div>); };
@@ -1571,50 +1723,51 @@ function Editor({ hass, boot, initialSheet }) {
                 <label className="lib-other muted small"><input type="checkbox" checked={view.otherBlocks} onChange={(e) => setView("otherBlocks", e.target.checked)} data-testid="lib-other" /> Show blocks for other sheet types</label>
               </>;
             })()}
-            {readOnly && <div className="muted small pad">{role === "editor" ? "Switch to Edit mode to change the sheet." : "View only. Editing requires editor permission."}</div>}
+            {libTab === "blocks" && readOnly && <div className="muted small pad">{imported ? "This sheet documents a controller program. Use Make Editable to change a copy." : role === "editor" ? "Switch to Edit mode to change the sheet." : "View only. Editing requires editor permission."}</div>}
           </aside>}
           <section className={`canvas ${far ? "far" : ""} ${view.compact ? "compact" : ""}`} onPointerMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }} onPointerLeave={() => { pointer.current = null; }}
             onDoubleClick={(e) => { if (e.target.classList && e.target.classList.contains("react-flow__pane")) openPalette({ x: e.clientX, y: e.clientY }); }} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }} onDrop={onDrop}>
             {mode !== MODE.EDIT && <div className={`canvas-mode ${mode === MODE.SIM ? "sim" : "live"}`}>{mode === MODE.SIM ? "SIMULATION · values are simulated" : liveOk ? (liveSnap.controller ? `LIVE MONITORING · ${CONTROLLER_TEXT[liveSnap.controller] || liveSnap.controller}` : (liveSnap.runtime && liveSnap.runtime.host === "home-assistant" ? `LIVE MONITORING · running in Home Assistant · r${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago` : liveSnap.browser ? `LIVE MONITORING · calculated in this browser from Home Assistant states · timers started ${fmtAge(now - liveSnap.started_at)} ago` : `LIVE MONITORING · runtime rev ${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago`)) : "LIVE MONITORING · No live telemetry from the runtime"}</div>}
-            {!view.library && <button className="pane-tab left" onClick={() => setView("library", true)} title="Show the left pane ( [ )" data-testid="show-library">{stepsOn ? "Program" : "Library"} ›</button>}
+            {!view.library && <button className="pane-tab left" onClick={() => setView("library", true)} title="Show the library ( [ )" data-testid="show-library">Library ›</button>}
             {!view.inspector && <button className="pane-tab right" onClick={() => setView("inspector", true)} title="Inspector ( ] )" data-testid="show-inspector">‹ Inspector</button>}
-            {stepsOn && !steps.cards.length && <div className="st-empty">No steps yet. Add blocks in the Blocks view.<button className="btn primary" onClick={() => showSteps(false)}>Open Blocks</button></div>}
-            {stepsOn && view.stepsHint && steps.cards.length > 0 && <div className="st-hint" data-testid="steps-hint"><b>Steps</b> run from top to bottom, column by column. Click one to see what feeds it (blue) and what uses it (amber). <b>Blocks</b> shows the wiring.<button className="btn xs" onClick={() => setView("stepsHint", false)} data-testid="steps-hint-ok">Got it</button></div>}
-            {finding && <FindBar search={search} onGo={(id) => (stepsOn ? pickStep(id) : locateOnCanvas("block", id))} onClose={() => setFinding(false)} />}
-            <ReactFlow nodes={stepNodes || shownNodes} edges={stepsOn ? stepEdges : shownEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+            {fnTitle && !onlyFn && <div className="crumbs" data-testid="crumbs"><button className="btn sm" onClick={() => goFunction(null)} data-testid="back-to-program">← {hasLines ? "Program" : "Sheet"}</button><b title={fnTitle.text || undefined}>{fnTitle.name}</b></div>}
+            {sheet && !nodes.length && role === "editor" && <div className="fl-empty" data-testid="empty-sheet"><b>This sheet is empty</b><span>Drag a block here from the library, or start from a template.</span><button className="btn" onClick={() => { setView("library", true); setLibTab("templates"); }}>Show Templates</button></div>}
+            {finding && <FindBar search={search} onGo={(id) => (flowOn ? pickCard(id) : locateOnCanvas("block", id))} onClose={() => setFinding(false)} />}
+            <ReactFlow nodes={flowNodes || canvasNodes} edges={flowEdges || shownEdges} onNodeDoubleClick={(_, n) => openNode(n.id)} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
               onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} onConnectEnd={onConnectEnd}
-              onNodeContextMenu={(ev, n) => openMenu(ev, "node", n.id.split("#")[0])} onEdgeContextMenu={(ev, e) => openMenu(ev, "edge", e.id)} onPaneContextMenu={(ev) => openMenu(ev, "pane")}
+              onNodeContextMenu={(ev, n) => openMenu(ev, "node", n.id)} onEdgeContextMenu={(ev, e) => { if (flowOn) ev.preventDefault(); else openMenu(ev, "edge", e.id); }} onPaneContextMenu={(ev) => openMenu(ev, "pane")}
               snapToGrid={view.snap} snapGrid={GRID} zoomOnDoubleClick={false} disableKeyboardA11y
-              onNodeDragStart={() => { dragStart.current = snapshotState(); }}
+              onNodeDragStart={() => { dragStart.current = localPos ? null : snapshotState(); }}
               onNodeDragStop={() => { const was = dragStart.current; if (was) { hist.current.past.push(was); hist.current.future = []; hist.current.last = null; dragStart.current = null; setDirty(true); setNodes((ns) => carryConstants(was.nodes, ns, edges, inline.hidden)); } }}
-              onNodeClick={(ev, n) => { if (Date.now() - constClick.current < 500) return; const pk = pinClick.current; pinClick.current = null; setSelection({ kind: "node", id: n.id.split("#")[0], ...(n.id.includes("#") ? { pin: n.id.split("#")[1] } : {}), ...(pk && pk.id === n.id && Date.now() - pk.at < 1000 ? { pin: pk.pin } : {}) }); }}
-              onEdgeClick={(_, e) => setSelection({ kind: "edge", id: e.id })}
+              onNodeClick={(ev, n) => { if (Date.now() - constClick.current < 500) return; const pk = pinClick.current; pinClick.current = null; if (flowOn || !nodeById[n.id]) { pickRef.current(n.id); return; } setSelection({ kind: "node", id: n.id, ...(pk && pk.id === n.id && Date.now() - pk.at < 1000 ? { pin: pk.pin } : {}) }); }}
+              onEdgeClick={(_, e) => { if (!flowOn) setSelection({ kind: "edge", id: e.id }); }}
               onPaneClick={(ev) => { const path = ev.nativeEvent && ev.nativeEvent.composedPath ? ev.nativeEvent.composedPath() : []; if (path.some((el) => el.classList && (el.classList.contains("react-flow__node") || el.classList.contains("react-flow__edge")))) return; setSelection(null); }}
-              nodesDraggable={!fixed} nodesConnectable={!fixed} elementsSelectable deleteKeyCode={null}
+              nodesDraggable={!fixed} nodesConnectable={!fixed} elementsSelectable deleteKeyCode={null} multiSelectionKeyCode={["Meta", "Control", "Shift"]}
               minZoom={0.1} maxZoom={2.5} proOptions={{ hideAttribution: true }} fitView fitViewOptions={{ maxZoom: 1 }} colorMode="dark">
-              {stepsOn && stepsReady && <Frames frames={stepPlan.frames} />}
               <Background gap={20} size={1} color="#243041" />
               <Controls showInteractive={false} />
-              {view.minimap && !stepsOn && <MiniMap pannable zoomable nodeColor={(n) => (!n.data.block /* a step, while the view changes */ ? "#3b4a5e" : (issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : (CATEGORY_STYLE[(catalog.blocks[n.data.block.type] || {}).category] || {}).color || "#3b4a5e")} maskColor="rgba(10,14,20,.7)" />}
+              {view.minimap && !flowOn && <MiniMap pannable zoomable nodeColor={(n) => (!n.data.block /* a closed function or a node of the other view */ ? "#3b4a5e" : (issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : (CATEGORY_STYLE[(catalog.blocks[n.data.block.type] || {}).category] || {}).color || "#3b4a5e")} maskColor="rgba(10,14,20,.7)" />}
             </ReactFlow>
           </section>
           {view.inspector && <aside className="insp-pane">
             <div className="pane-h">Inspector<button className="pane-x" onClick={() => setView("inspector", false)} title="Hide ( ] )" aria-label="Hide the inspector" data-testid="hide-inspector">›</button></div>
             {selNode ? (
               <>
-              <InWords steps={steps} id={selNode.id} pin={selection.pin} s={stepCtx} onGo={stepsOn ? null : (cid) => { showSteps(true); setTimeout(() => runSelected.current.locate(cid.split("#")[0]), 700); }} />
+              <InWords steps={steps} id={selNode.id} pin={selection.pin} s={stepCtx} onGo={flowOn || !hasLines ? null : (cid) => { showFlow(true); setTimeout(() => runSelected.current.locate(cid.split("#")[0]), 300); }} />
               {selection.pin && PANEL_TYPES[selNode.data.block.type] && (
                 <TerminalPanel key={`${selNode.id}:${selection.pin}`} ws={ws} c={ctx} node={selNode} pin={selection.pin} edges={edges} canEdit={role === "editor"} TrendChart={TrendChart}
                   onPinType={(t) => updateBlock(selNode.id, (b) => { b.params.pins = { ...(b.params.pins || {}), [selection.pin]: t }; return b; })}
                   onReloadTable={() => setTableTick((x) => x + 1)} />
               )}
-              <Details key={`${selNode.id}:${stepsOn}`} fold={stepsOn && (!!selNode.data.block.assign || ["and", "or", "not"].includes(selNode.data.block.type))}><BlockInspector node={selNode}
+              <Details key={`${selNode.id}:${flowOn}`} fold={flowOn && (!!selNode.data.block.assign || ["and", "or", "not"].includes(selNode.data.block.type))}><BlockInspector node={selNode}
                 onParam={(k, v) => updateBlock(selNode.id, (b) => { b.params[k] = v; return b; }, `${selNode.id}.${k}`)}
                 onLabel={(v) => updateBlock(selNode.id, (b) => { b.label = v; return b; }, `${selNode.id}#label`)}
-                onDelete={stepsOn ? null : deleteSelection} /></Details>
+                onDelete={flowOn ? null : deleteSelection} /></Details>
               <TraceControls node={selNode} pin={selection.pin && PANEL_TYPES[selNode.data.block.type] ? selection.pin : null} />
               {trendEntity && <div className="insp"><TrendChart key={trendEntity} ws={ws} entityId={trendEntity} title={selNode.data.block.label || trendEntity} /></div>}
               </>
+            ) : selection && selection.kind === "fn" && fnList.some((f) => f.key === selection.id) ? (
+              <FunctionInspector key={selection.id} f={fnList.find((f) => f.key === selection.id)} box={flowOn ? (flowNodes.find((n) => n.id === selection.id) || { data: {} }).data.f : (shownNodes.find((n) => n.id === `g|${selection.id}`) || { data: null }).data} own={!hasLines && !readOnly} names={groups.names} onOpen={() => goFunction(selection.id)} onRename={(t) => regroup(selection.id, t)} onUngroup={() => regroup(selection.id, null)} />
             ) : selEdge ? (
               <WireInspector edge={selEdge} onDelete={deleteSelection} />
             ) : meta ? (
@@ -1649,7 +1802,7 @@ function Editor({ hass, boot, initialSheet }) {
         {palette && <Palette at={palette.at} title={palette.from ? "Add and connect…" : "Add a block…"} entries={paletteEntries()} onClose={() => setPalette(null)}
           onPick={(t) => { const p = rf.screenToFlowPosition(palette.at); addBlock(t, view.snap ? { x: Math.round(p.x / 10) * 10, y: Math.round(p.y / 10) * 10 } : p, palette.from); setPalette(null); }} />}
         {dialog && dialog.kind === "shortcuts" && <Modal title="Shortcuts" onClose={() => setDialog(null)}><table className="simtab" data-testid="shortcut-list"><tbody>{SHORTCUTS.map(([what, how]) => <tr key={what}><td>{what}</td><td><b>{how}</b></td></tr>)}</tbody></table></Modal>}
-        {dialog && dialog.kind === "template" && <TemplateDialog ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (req) => {
+        {dialog && dialog.kind === "template" && <TemplateDialog initial={dialog.id} ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (req) => {
           const wanted = req.template ? req.ids : req.sheets.map((s) => s.id);
           const taken = wanted.filter((i) => sheets.some((x) => x.id === i));
           if (taken.length) throw new Error(`A sheet with id ${taken[0]} already exists: choose another name`);
@@ -1711,7 +1864,21 @@ function Editor({ hass, boot, initialSheet }) {
   );
 }
 
-/** Block settings, folded in the Steps view for blocks whose step already says everything. */
+/** Block settings, folded in the Flow view for blocks whose sentence already says everything. */
+/** Inspector of a function: its name, what goes in and what comes out. */
+function FunctionInspector({ f, box, own, names, onOpen, onRename, onUngroup }) {
+  const [name, setName] = useState(f.name), t = name.trim(), taken = t !== f.name && names.includes(t);
+  const done = () => { if (t && !taken && t !== f.name) onRename(t); else setName(f.name); };
+  return (
+    <div className="insp" data-testid="fn-inspector">
+      <h3>{own ? "Function" : f.name}</h3>
+      {f.text && <div className="muted small">{f.text}{f.line ? ` · line ${f.line}` : ""}</div>}
+      {own && <label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} onBlur={done} onKeyDown={(e) => { if (e.key === "Enter") done(); }} data-testid="fn-name" /></label>}
+      {taken && <div className="errtxt">Another function has this name.</div>}
+      <div className="row"><button className="btn sm primary" onClick={onOpen} data-testid="fn-open">Open</button>{own && <button className="btn sm" onClick={onUngroup} title="Show its blocks on the sheet again. Blocks and wires stay the same." data-testid="fn-ungroup">Ungroup</button>}</div>
+      {box && [["Goes in", box.ins], ["Comes out", box.outs]].map(([h, l]) => <React.Fragment key={h}><div className="pane-h sub">{h}</div>{(l || []).length ? l.map((p) => <div key={p.id} className="kv"><span>{p.label}{p.memory ? " (last scan)" : ""}</span><b>{p.value ? p.value.text : p.point && p.point !== p.label ? p.point : ""}</b></div>) : <div className="muted small">Nothing</div>}</React.Fragment>)}
+    </div>);
+}
 function Details({ fold, children }) { return fold ? <details className="insp-more"><summary>Block Details</summary>{children}</details> : children; }
 
 function T3Fields({ value, onChange, disabled }) {

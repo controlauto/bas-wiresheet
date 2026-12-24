@@ -351,13 +351,13 @@ export function templateSheet(tpl, id, name, values) {
   return { ...s, id, name, description: `${tpl.template.description} Created from template "${tpl.template.name}".` };
 }
 
-export function TemplateDialog({ ws, hass, onClose, onCreate, Modal }) {
+export function TemplateDialog({ initial, ws, hass, onClose, onCreate, Modal }) {
   const [list, setList] = useState(null);
   const [sel, setSel] = useState(null);
   const [name, setName] = useState("");
   const [values, setValues] = useState({});
   const [err, setErr] = useState(null);
-  useEffect(() => { ws({ type: "bas_wiresheet/templates" }).then((r) => { setList(r.templates); if (r.templates.length) setSel(r.templates[0].template.id); }).catch((e) => setErr(e.message)); }, []); // eslint-disable-line
+  useEffect(() => { ws({ type: "bas_wiresheet/templates" }).then((r) => { setList(r.templates); if (r.templates.length) setSel(r.templates.some((t) => t.template.id === initial) ? initial : r.templates[0].template.id); }).catch((e) => setErr(e.message)); }, []); // eslint-disable-line
   const tpl = list && list.find((t) => t.template.id === sel);
   const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
   const t3 = !!(tpl && tpl.template.mode === "t3000");

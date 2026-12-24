@@ -4,8 +4,8 @@
 export const VIEW_DEFAULTS = {
   constants: "inline", // inline: the value is written on the input it feeds · small: a pill · full: a normal block
   compact: true, minimap: true, highlight: true, snap: true, library: true, inspector: true, otherBlocks: false,
-  steps: true, stepsOwn: false, // Steps or Blocks: for sheets with program lines (generated from a controller) and for all others
-  usedTerminals: true, stepsHint: true,
+  flow: true, // sheets with program lines (generated from a controller): functions and circuits, or every block
+  usedTerminals: true,
 };
 const VIEW_KEY = "bas_wiresheet.view";
 export function loadView(storage) {

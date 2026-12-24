@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.16.0
+
+Programs as pictures. The text steps of 0.15.0 are replaced by a visual view, in the style of Node-RED and Visuino.
+
+**Flow view** (*Flow | Blocks* in the toolbar, or `V`) for sheets made from a controller program:
+- The whole program on one screen: what it reads on the left, one box per function in the middle, what it writes on the
+  right. The functions come from the program's comments. A program without comments opens as one circuit.
+- *Open*, or a double-click, shows the circuit of a function: sensors, comparisons, "all of / any of", math, timers and
+  the points it sets, with the fixed values on the blocks. *Program* goes back.
+- In Simulation and Live Monitoring blue wires carry numbers, moving orange wires are on and grey wires are off; every
+  block shows its value, a lamp or a bar with its setting.
+- On a sheet that can be edited, click a setting to type a value or drag its slider.
+- *Blocks* inside a function shows only the blocks of that function; the ends of the wires that leave it name the other
+  side. Blocks added there belong to that function.
+- It is a drawing of the same blocks: the sheet, their positions and the compiled program do not change.
+
+**Functions on your own sheets.** Select blocks and choose *Make Function* (Ctrl+G) to close them into one named box; open,
+rename, move or ungroup it at any time. The name is an optional `group` key on each block. Logic and wires stay the same.
+
+**Library.** The block library keeps every block, category, search and Recent, now with a picture for each block. New tabs:
+*Templates* (the same templates as *Sheet > New from Template*) and *Functions* (go to a function of the open sheet).
+
+**Blocks** have the same look as the Flow view and no longer overlap on sheets with long names.
+
+**Fixed**: Shift+click adds a block to the selection; after using the search box, a click on the canvas gives the keyboard
+back to the blocks.
+
+**Removed**: the Steps text view and its outline. *In Words* in the inspector and in the documentation stays.
+
 ## 0.15.0
 
 Programs that can be read, a check against the controller, and feedback loops. The sheet format does not change and

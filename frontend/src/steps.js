@@ -1,4 +1,4 @@
-// Steps view: what a sheet does, in program order and in words. Display only: it is worked out from the blocks and
+// What a sheet does, in program order: the base of the Flow view (flow.js), of "In Words" and of the documentation. Display only: it is worked out from the blocks and
 // wires on every change, and nothing here changes a sheet, its positions or the program.
 //
 // A program line such as "IF VAR20 = 0 THEN VAR29 = 0" is four blocks and six wires on the sheet. Here it is one row:
@@ -426,41 +426,4 @@ export function cardText(c, w, short = false) {
 export function entryText(e, w) {
   const tx = (x) => tokenText(tokens(x, w)), name = named(e.point, w.label(e.point));
   return e.branches.map((b) => `${b.otherwise ? "otherwise " : b.when ? `if ${tx(b.when)}, ` : ""}${name} = ${tx(b.value)}`).join(", ");
-}
-
-/** Is a condition true now? get(id, port) gives the live or simulated value of a block output. null: not known. */
-export function truth(x, get) {
-  if (!x) return null;
-  if (x.k === "bool") return x.v;
-  if (x.k === "and" || x.k === "or") {
-    const v = x.xs.map((y) => truth(y, get)), stop = x.k === "or";
-    return v.includes(stop) ? stop : v.includes(null) ? null : !stop;
-  }
-  if (x.k === "missing") return null;
-  const v = get(x.id, x.port);
-  return typeof v === "boolean" ? v !== !!x.neg : null;
-}
-
-/* ---- layout ---- */
-/** Cards from top to bottom, sections kept together, wrapped into columns. size(id) -> {w, h}. */
-export function stepsLayout(steps, sizeOf, aspect = 1.6) {
-  const gap = 14, head = 34, pad = 14, between = 26, colGap = 46;
-  const boxes = steps.sections.map((s) => { const z = s.cards.map((id) => ({ id, ...sizeOf(id) })); return { s, z, w: Math.max(...z.map((q) => q.w)) + 2 * pad, h: (s.text ? head : pad) + z.reduce((t, q) => t + q.h + gap, 0) - gap + pad }; });
-  const area = boxes.reduce((t, b) => t + (b.w + colGap) * (b.h + between), 0);
-  const limit = Math.max(620, Math.sqrt(area / aspect));
-  const pos = {}, frames = [];
-  let x = 0, y = 0, wide = 0;
-  boxes.forEach((b) => {
-    if (y > 0 && y + b.h > limit * 1.08) { x += wide + colGap; y = 0; wide = 0; }
-    // a section taller than a column continues in the next one
-    let top = y, cy = y + (b.s.text ? head : pad), part = 0;
-    const close = (bottom) => frames.push({ key: `${b.s.i}-${part}`, text: b.s.text ? b.s.text + (part ? " (continued)" : "") : "", line: b.s.line, x, y: top, w: b.w, h: bottom - top });
-    b.z.forEach((q, i) => {
-      if (i && cy + q.h + pad > Math.max(limit, 620) * 1.25) { close(cy - gap + pad); part += 1; x += Math.max(wide, b.w) + colGap; wide = 0; top = 0; cy = b.s.text ? head : pad; }
-      pos[q.id] = { x: x + pad, y: Math.round(cy) }; cy += q.h + gap;
-    });
-    close(cy - gap + pad);
-    wide = Math.max(wide, b.w); y = cy - gap + pad + between;
-  });
-  return { pos, frames };
 }

@@ -51,13 +51,6 @@ test("a loop without that block does not hang the view", () => {
   assert.ok(build(s).cards.length);
 });
 
-test("cards of a section do not overlap", () => {
-  const st = build(program), h = (id) => 60 + (id.length * 37) % 200, { pos, frames } = S.stepsLayout(st, (id) => ({ w: 400, h: h(id) }), 1.6);
-  const r = st.cards.map((c) => ({ ...pos[c.id], h: h(c.id) }));
-  r.forEach((a, i) => r.slice(i + 1).forEach((b) => assert.ok(a.x + 400 <= b.x || b.x + 400 <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)));
-  assert.ok(r.every((a) => frames.some((f) => a.x >= f.x && a.x + 400 <= f.x + f.w && a.y >= f.y && a.y + a.h <= f.y + f.h)));
-});
-
 test("names without the equipment they all share", () => {
   assert.equal(S.commonPrefix(["AHU-1 Supply Temp", "AHU-1 Mixed Temp", "AHU-1 Fan"]), "AHU-1");
   assert.ok(!S.commonPrefix(["Supply Temp", "Mixed Temp", "Fan"]));

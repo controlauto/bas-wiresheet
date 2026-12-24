@@ -116,8 +116,25 @@ export function ValueEditor({ type, value, onDone }) {
     return <select autoFocus className="val-edit nodrag" defaultValue={value === undefined ? "" : String(value === true)} data-testid="value-edit" onChange={(e) => end(e.target.value === "true")} onBlur={() => end(undefined)}
       onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); end(undefined); } }}>{value === undefined && <option value="" disabled>…</option>}<option value="true">True</option><option value="false">False</option></select>;
   }
-  return <input autoFocus type="number" step="any" className="val-edit nodrag" defaultValue={value ?? ""} data-testid="value-edit" onFocus={(e) => e.target.select()} onBlur={(e) => end(parse(e.target.value))}
-    onKeyDown={(e) => { if (e.key === "Enter") end(parse(e.currentTarget.value)); else if (e.key === "Escape") { e.stopPropagation(); end(undefined); } }} />;
+  return <NumberEditor value={value} end={end} parse={parse} />;
+}
+
+/** A range that suits a value: 0 to 100 for most settings, wider or narrower when the value asks for it. */
+export function sliderRange(...values) {
+  const vs = values.filter((v) => Number.isFinite(v)), top = Math.max(0, ...vs.map(Math.abs));
+  const max = top <= 1 ? 1 : top <= 10 ? 10 : top <= 100 ? 100 : 2 * 10 ** Math.ceil(Math.log10(top) - 0.31);
+  return { min: vs.some((v) => v < 0) ? -max : 0, max, step: max <= 1 ? 0.01 : max <= 10 ? 0.1 : max <= 100 ? 0.5 : max / 200 };
+}
+/** Type the number, or drag the slider under it. Enter or a click elsewhere keeps the value; Esc leaves it as it was. */
+function NumberEditor({ value, end, parse }) {
+  const [text, setText] = useState(value ?? ""), [r] = useState(() => sliderRange(Number(value)));
+  const box = useRef(null);
+  return (
+    <span className="num-edit nodrag nowheel" ref={box} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onBlur={(e) => { if (!box.current || !box.current.contains(e.relatedTarget)) end(parse(text)); }}
+      onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); end(parse(text)); } else if (e.key === "Escape") { e.stopPropagation(); end(undefined); } }}>
+      <input autoFocus type="number" step="any" className="val-edit" value={text} data-testid="value-edit" onFocus={(e) => e.target.select()} onChange={(e) => setText(e.target.value)} />
+      <input type="range" min={r.min} max={r.max} step={r.step} value={Number(text) || 0} aria-label="Value" data-testid="value-slider" onChange={(e) => setText(e.target.value)} />
+    </span>);
 }
 
 /** The value of a hidden constant, on the input it feeds: click selects the constant, double-click changes it. */
