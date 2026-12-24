@@ -111,8 +111,11 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
   with the position of the output's hardware Hand/Off/Auto switch. New T3000 sheets start with both faceplates, and
   sheets generated from a controller program draw physical inputs and outputs on them.
 - Orthogonal **auto-routed wires** (or curved), **Tidy Layout**, and blocks that show the point label.
-- **Steps view**: a controller program as numbered steps in words, with sections from its comments, live values and the
-  state of every condition. *Blocks* shows the same sheet as blocks and wires.
+- **Flow view**: a controller program as a picture. Sensors on the left, one box per function (taken from the program's
+  comments), outputs on the right. Open a function to see its circuit, with the value on every block and moving wires for
+  what is on. *Blocks* shows the same function, or the whole program, as the blocks and wires that can be edited.
+- **Functions** on your own sheets: select blocks and choose *Make Function* (Ctrl+G) to close them into one named box.
+- **Library** with every block, the templates and the functions of the open sheet.
 - **Same as controller?** The header says whether the controller still runs the program a sheet shows (read only).
 - **Feedback loops** through the *Last Scan Value* block.
 - **Constants on the inputs they feed** instead of full blocks, add-block palette (double-click or `/`), Find Block, and
