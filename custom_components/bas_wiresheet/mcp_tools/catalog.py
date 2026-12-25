@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable
 
 import voluptuous as vol
 
-from .. import exposure, t3000_bacnet, t3000_snapshot
+from .. import exposure, recovery, t3000_bacnet, t3000_snapshot
 from ..compiler import tab_id
 from .approvals import digest
 from .bridge import CommandError, command
@@ -120,6 +120,12 @@ async def t_list_sheets(ctx: Ctx, args: dict):
         rows = [r for r in rows if r.get("mode") == args["mode"]]
     conflicts = sorted({s["target"] for r in rows for s in r.get("slots", []) if s.get("conflict") or s.get("status") == "uncertain"})
     return {"sheets": rows, "slots_needing_reconciliation": conflicts}
+
+
+async def t_recovery_check(ctx: Ctx, args: dict):
+    check = await ctx.call("t3_readback_check", **args)
+    rows = (await ctx.call("recovery_status", **args))["programs"]
+    return {"check": check, "program": rows[0] if rows else None}
 
 
 async def t_export_sheet(ctx: Ctx, args: dict):
@@ -428,6 +434,10 @@ def p_slot(action: str):
             if not backups:
                 raise CommandError("no_backup", "No stored version for this program")
             summary["restores_version_saved_at"] = backups[-1]["saved_at"]
+            kept = await ctx.hass.async_add_executor_job(recovery.versions, None, backups[-1:], args["instance"], args["slot"])
+            summary["restores"] = {k: kept[0][k] for k in ("kind", "kind_label", "used", "listing")}
+            if kept[0]["kind"] == recovery.SEED:
+                summary["warning"] = "The stored previous version is a seed program (a placeholder), not a control program. For lost code use preview_program_recovery"
             now = {**now, "backup": backups[-1].get("id") or backups[-1]["saved_at"]}
         return f"controller {args['instance']} program {args['slot']}", summary, {k: now.get(k) for k in ("on", "used", "logic", "backup")}
     return plan
@@ -755,6 +765,18 @@ TOOLS: list[Tool] = [
        ("t3_readback_check",), passthrough("t3_readback_check")),
     _t("program_versions", BASE, "Stored copies of a program slot with their listings, newest first. Reads no controller.", SLOT,
        ("program_versions",), passthrough("program_versions")),
+    _t("get_recovery_status", BASE, "Program Recovery: health of each program slot, whether its code is missing in the controller, the last good copy and whether it can be recovered. Reads no controller.",
+       {O("instance"): I, O("slot"): I}, ("recovery_status",), passthrough("recovery_status")),
+    _t("list_recovery_versions", BASE, "Stored copies of a program slot: which is the last good program, which are seed, empty, incomplete or damaged, with listings and differences. Reads no controller.",
+       SLOT, ("recovery_versions",), passthrough("recovery_versions")),
+    _t("check_program_readback", BASE, "Three separate reads of a program slot, then its recovery status. Needed before a recovery can be prepared. Read only.", SLOT,
+       ("t3_readback_check", "recovery_status"), t_recovery_check),
+    _t("validate_recovery", BASE, "Prove a stored copy (the last good one unless version is given): compile, recompile, digests, size, outputs and variables written, locks. Writes nothing.",
+       {**SLOT, O("version"): S}, ("recovery_validate",), passthrough("recovery_validate")),
+    _t("preview_program_recovery", BASE, "Exactly what recovering a lost program would write. Writes nothing and cannot be applied through MCP: an operator recovers it in the panel with a typed confirmation.",
+       {**SLOT, O("version"): S}, ("recovery_preview",), passthrough("recovery_preview")),
+    _t("get_recovery_result", BASE, "Recorded program recoveries and their verification: verified, failed or state unknown.",
+       {O("recovery_id"): S, O("instance"): I, O("slot"): I}, ("recovery_result",), passthrough("recovery_result")),
     _t("project", BASE, "Controllers, equipment organization, and every program and sheet with the points it reads and writes, from stored copies.", {},
        ("project_get",), passthrough("project_get")),
     _t("program_watch", BASE, "Program Watch: stored versions, outside changes and which data is current.", {}, ("program_watch_status",), passthrough("program_watch_status")),
@@ -845,6 +867,8 @@ TOOLS: list[Tool] = [
 
 # panel commands that are not offered as tools, and why
 NOT_EXPOSED = {
+    "recovery_apply": "Replacing a program whose code was lost: only a person decides it, in the panel, with the typed confirmation",
+    "recovery_export": "Download of the stored copies for a person; list_recovery_versions returns the same listings and digests",
     "program_accept": "An operator says that a change made outside the panel is known; a person decides it in the panel",
     "project_save": "Arrangement of the navigation tree in the panel (names and folders); the project tool reads it",
     "push_result": "Runtime-to-integration channel of the generated Node-RED tab (admin token), not an operator function",

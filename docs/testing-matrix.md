@@ -1,4 +1,4 @@
-# Test matrix (0.11.0, workbench rows 0.19.0 and 0.19.1)
+# Test matrix (0.11.0, workbench rows 0.19.0 and 0.19.1, recovery 0.20.0)
 
 Evidence levels: **Repo** = unit tests of the repository; **Sim** = in-process Home Assistant core with the simulated TEMCO
 controller, simulated Node-RED or the T3000 Control Basic interpreter; **Isolated HA** = a running Home Assistant with a
@@ -13,6 +13,7 @@ merely exists does not count. Nothing in this release was written to physical eq
 | Checks and inconsistent readback (0.19.0) | Passed | Passed | Not Tested | Not Tested | Not Tested | `test_readback.py`: code lost on a simulated controller |
 | Large sheets, 50 to 1,000 blocks (0.19.0) | n/a | Passed | Not Tested | Not Tested | n/a | Browser on the simulated site: 1,000 blocks open in about 2 s |
 | Slot states, sheet comparison, code mapping, execution flow, simulation tools (0.19.1) | Passed | Passed | Not Tested | Not Tested | Not Tested | See `acceptance-0.19.1.md` |
+| Recover Last Good Program, Program Recovery Center (0.20.0) | Passed | Passed | Not Tested | Not Tested | Not Tested | `test_recovery.py` (normal, empty, lost, unstable, damaged, wrong controller or slot, expiry, changes after the preview, timers, outputs, failed write and verification, seeds, history, restart), `program_recovery.test.mjs`, `tools/bench/ui_test.cjs` part recover |
 | Editor, blocks, wires | Passed | Passed | Passed (browser) | Not Tested | n/a | JS suites; MCP `edit_sheet`. Canvas gestures beyond the flows listed: Not Tested |
 | Templates and point mapping | Passed | Passed | Passed (browser, MCP) | Not Tested | Not Tested | `test_audit_templates.py`; dialog and server agree on 13 cases |
 | Import / export JSON | Passed | Passed | Not Tested | Not Tested | n/a | `test_audit_templates.py`, `test_mcp_tools.py` |

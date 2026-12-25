@@ -459,7 +459,8 @@ def apply_upload(client: Client, plan: Plan, code: bytes, backup: bytes, token: 
     if client.identify() != plan.device:
         raise UploadRefused("Controller identity changed since the plan")
     original = bytes.fromhex(plan.old_status)
-    if client.read_point(plan.slot_index) != original:
+    # the bytes the firmware updates by itself are left out: the same record as in the plan is what counts
+    if stable_status(client.read_point(plan.slot_index)) != stable_status(original):
         raise UploadRefused("Program status changed since the plan")
     if hashlib.sha256(client.read_code(plan.slot_index)).hexdigest() != plan.old_sha:
         raise UploadRefused("Program changed on the controller since the plan")
@@ -516,6 +517,9 @@ def plan_replace(client: Client, expected_device: int, slot: int, allowed_slots:
     status = client.read_point(index)
     backup = client.read_code(index)
     if not code_used_length(backup):
+        if _size(status):
+            raise UploadRefused(f"Program {slot} reports {_size(status)} bytes but its code reads empty: it cannot be edited or replaced from here. "
+                                "Use Recover Last Good Program")
         raise UploadRefused(f"Program {slot} is empty; use Load Program")
     old = digest(backup)
     new_sha = hashlib.sha256(code).hexdigest()

@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from . import readback, t3000_bacnet, t3000_import, t3000_toolchain, verification
+from . import readback, recovery, t3000_bacnet, t3000_import, t3000_toolchain, verification
 
 _LOGGER = logging.getLogger(__name__)
 STORE_KEY = "bas_wiresheet.programs"
@@ -30,6 +30,7 @@ class ProgramWatch:
         self.data: dict[str, Any] = {"devices": {}, "panel_changes": {}, "runs": []}
         self.running = False
         self._saved: dict[tuple[int, int], float] = {}
+        self._inspected: dict[tuple[int, int], tuple] = {}
 
     async def async_load(self) -> None:
         self.data = await self._store.async_load() or self.data
@@ -51,13 +52,51 @@ class ProgramWatch:
         return at > since and (wrote is None or wrote == logic)
 
     def latest(self, instance: int) -> list[dict]:
-        """Last stored copy of each program of a controller (from the most recent read)."""
+        """Last stored copy of each program of a controller. Only a slot read as empty with size 0 is left out: when the
+        controller answers no code, the last good copy stands for the program."""
         out = []
         for slot, s in sorted((self.data["devices"].get(str(instance)) or {}).items(), key=lambda x: int(x[0])):
-            code = bytes.fromhex(s["versions"][-1]["code_hex"]) if s["used"] and s["versions"] else b""
+            check, last = self.verification(instance, int(slot)), s["versions"][-1] if s["versions"] else None
+            erased = not check["blocked"] and not s["used"] and (last is None or last.get("metadata") == 0 or s.get("metadata") == 0)
+            good = None if erased else next((v for v in reversed(s["versions"]) if v.get("code_hex")), None)
             out.append({"slot": int(slot), "on": s["on"], "description": s.get("description", ""), "label": s.get("label", ""),
-                        "code": code, "read_at": s["read_at"]})
+                        "code": bytes.fromhex(good["code_hex"]) if good else b"", "read_at": s["read_at"],
+                        "copy_at": good["at"] if good else None, "code_missing": check["blocked"]})
         return out
+
+    def entry(self, instance: int, slot: int) -> dict | None:
+        return (self.data["devices"].get(str(instance)) or {}).get(str(slot))
+
+    def recovery_versions(self, instance: int, slot: int, backups: list[dict]) -> list[dict]:
+        """Stored copies with what each one is (complete, seed, empty, incomplete, damaged). Runs T3000's decompiler."""
+        key = (instance, slot)
+        entry = self.entry(instance, slot)
+        mark = ([(v["at"], v.get("logic"), len(v.get("code_hex") or "")) for v in (entry or {}).get("versions") or []], [b.get("id") for b in backups])
+        hit = self._inspected.get(key)
+        if hit is None or hit[0] != mark:
+            hit = self._inspected[key] = (mark, recovery.versions(entry, backups, instance, slot))
+        return hit[1]
+
+    def last_check(self, instance: int, slot: int) -> dict | None:
+        return self.data.get("checks", {}).get(f"{instance}:{slot}")
+
+    async def note_check(self, instance: int, slot: int, check: dict) -> None:
+        """The result of a controlled Check Readback, kept so that a confirmed loss is still shown after a restart."""
+        self.data.setdefault("checks", {})[f"{instance}:{slot}"] = {"at": time.time() * 1000, **check}
+        await self._save()
+
+    async def recovered(self, instance: int, slot: int, code: bytes, status: dict) -> None:
+        """A recovery was read back and verified: the record of the slot follows it and its history gets no gap."""
+        known = self.data["devices"].setdefault(str(instance), {})
+        now, logic = time.time() * 1000, t3000_import.logic_digest(code.ljust(t3000_bacnet.CODE_SIZE, b"\0"))
+        entry = known.setdefault(str(slot), {"versions": []})
+        if not entry["versions"] or entry["versions"][-1].get("logic") != logic:
+            entry["versions"].append(_version(instance, slot, code, logic, status["bytes"], "recovery"))
+            _trim(entry["versions"])
+        entry.update({"good_at": now, "used": len(code), "on": status["on"], "read_at": now, "logic": logic, "metadata": status["bytes"], "inconsistent": False,
+                      "description": status["description"], "label": status["label"]})
+        self.data.get("checks", {}).pop(f"{instance}:{slot}", None)
+        await self._save()
 
     def versions(self, instance: int, slot: int) -> list[dict]:
         s = (self.data["devices"].get(str(instance)) or {}).get(str(slot)) or {}
@@ -90,6 +129,8 @@ class ProgramWatch:
         now = time.time() * 1000
         same = {k: old.get(k) for k in new} == new
         entry["last_seen"] = {**new, "at": now}
+        if new["used"]:
+            entry["good_at"] = now
         if not same or now - self._saved.get((instance, slot), 0) > 600_000:
             self._saved[(instance, slot)] = now
             await self._save()
@@ -155,10 +196,9 @@ class ProgramWatch:
                     used = t3000_bacnet.code_used_length(code)
                     logic = t3000_import.logic_digest(code) if used else ""
                     prev = known.get(str(slot))
-                    entry = {"at": datetime.now(UTC).isoformat(), "used": used, "logic": logic,
-                             "code_hex": code[:used].hex() if used else "", "source": "first read", "metadata": int(status.get("bytes") or 0)}
+                    entry = _version(inst, slot, code[:used], logic, int(status.get("bytes") or 0), "first read")
                     if prev is None:
-                        known[str(slot)] = {"used": used, "on": status["on"], "read_at": started, "logic": logic, "versions": [entry] if used else [],
+                        known[str(slot)] = {**({"good_at": started} if used else {}), "used": used, "on": status["on"], "read_at": started, "logic": logic, "versions": [entry] if used else [],
                                             "description": status.get("description", ""), "label": status.get("label", ""),
                                             "metadata": int(status.get("bytes") or 0),
                                             "inconsistent": readback.classify(int(status.get("bytes") or 0), code) == readback.INCONSISTENT}
@@ -194,7 +234,9 @@ class ProgramWatch:
                             await audit({"by": "program watch", "action": "program_checked", "target": f"t3000:{inst}:{slot}", "ok": True,
                                          "detail": f"Program {slot}: panel change confirmed on the controller ({_size_text(prev['used'], used)})"})
                         prev["versions"].append(entry)
-                        del prev["versions"][:-MAX_VERSIONS]
+                        await self.hass.async_add_executor_job(_trim, prev["versions"])
+                    if used:
+                        prev["good_at"] = started  # the last read that returned code; read_at also moves with an inconsistent one
                     prev.update({"used": used, "on": status["on"], "read_at": started, "logic": logic,
                                  "description": status.get("description", ""), "label": status.get("label", "")})
         finally:
@@ -204,6 +246,29 @@ class ProgramWatch:
             del self.data["runs"][:-60]
             await self._save()
         return {"ok": True, **summary}
+
+
+def _version(instance: int, slot: int, code: bytes, logic: str, size: int, source: str) -> dict:
+    """A stored copy. It carries where it was read, so it can never be loaded into another controller or slot."""
+    return {"at": datetime.now(UTC).isoformat(), "used": len(code), "logic": logic, "code_hex": code.hex(), "source": source, "metadata": size,
+            "sha256": hashlib.sha256(code).hexdigest() if code else "", "instance": instance, "slot": slot}
+
+
+def _trim(versions: list[dict]) -> None:
+    """The last MAX_VERSIONS. The newest control program is never dropped, however many empty reads or placeholders came later."""
+    old = versions[:-MAX_VERSIONS]
+    if not old:
+        return
+
+    def control(v: dict) -> bool:
+        return bool(v.get("code_hex")) and not recovery.is_seed("\n".join(_listing(bytes.fromhex(v["code_hex"]))))
+
+    keep = versions[-MAX_VERSIONS:]
+    if not any(control(v) for v in reversed(keep)):
+        good = next((v for v in reversed(old) if control(v)), None)
+        if good:
+            keep = [good, *keep[1:]]
+    versions[:] = keep
 
 
 def _notify(hass: HomeAssistant, inst: int, slot: int, detail: str, diff: list[str]) -> None:

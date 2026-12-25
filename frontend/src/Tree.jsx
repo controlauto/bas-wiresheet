@@ -3,16 +3,21 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { BlockIcon } from "./Icons.jsx";
 import { ContextMenu } from "./Canvas.jsx";
 import { filterTree, flatten, memoryLevel } from "./project.js";
+import { marks } from "./programRecovery.js";
 
 const ICON = { site: "site", controller: "t3_panel_in", equipment: "equipment", shared: "shared", program: "sheet", section: "folder", sheet: "sheet", folder: "folder", group: "folder", template: "template" };
 const RES = { IN: "t3_read", OUT: "t3_write", VAR: "memory", PID: "pi", SCH: "on_delay", CAL: "on_delay", ALM: "alarm", MON: "average", PORT: "modbus_read", PRG: "sheet", HIS: "previous_scan", BAK: "memory", DIA: "heartbeat" };
 const ROW = 26;
 
+/** State of a program: a sign and a word, the color only repeats it. */
+export const Mark = ({ m }) => <i className={`rc ${m.colour}`} title={m.title} aria-label={m.label} data-testid={`mark-${m.id}`}><b aria-hidden="true">{m.icon}</b><span>{m.text}</span></i>;
+
 function Badges({ n }) {
-  const list = (n.badges || []).filter((b) => b.id !== "on" && b.id !== "access"), on = (n.badges || []).find((b) => b.id === "on"), level = n.bytes ? memoryLevel(n.bytes, n.limit) : null;
+  const list = (n.badges || []).filter((b) => b.id !== "on" && b.id !== "access" && !(n.recovery && ["readback", "recovery", "verification"].includes(b.id))), on = (n.badges || []).find((b) => b.id === "on"), level = n.bytes ? memoryLevel(n.bytes, n.limit) : null;
   return <>
     {n.shared && <i className="tr-ref" title={`Also shown under ${n.shared.join(", ")}. It is one program; it runs once.`}>shared</i>}
     {list.map((b) => <i key={b.id} className={`tr-dot ${b.cls}`} title={`${b.text}. ${b.title || ""}`} aria-label={b.text} />)}
+    {marks(n.recovery).map((m) => <Mark key={m.id} m={m} />)}
     {level && level !== "green" && <i className={`tr-mem ${level}`} title={`${n.bytes} of ${n.limit} bytes`}>{Math.round((n.bytes / n.limit) * 100)}%</i>}
     {on && <i className={`tr-on ${on.cls}`} title={on.title}>{on.text}</i>}
   </>;
@@ -49,7 +54,7 @@ export function Tree({ tree, expanded, setExpanded, pinned, onPin, activeKey, re
   return <aside className="tree" data-testid="project-tree" aria-label="Project">
     <div className="pane-h">Project<span className="grow" />{tools}<button className="pane-x" onClick={() => setExpanded(all.filter((x) => x.node.children && x.node.children.length && x.node.type !== "section").map((x) => x.node.key).slice(0, 500))} title="Expand all" aria-label="Expand all" data-testid="tree-expand">⊞</button><button className="pane-x" onClick={() => setExpanded(["site"])} title="Collapse all" aria-label="Collapse all" data-testid="tree-collapse">⊟</button><button className="pane-x" onClick={onHide} title="Hide the project tree (Ctrl+B)" aria-label="Hide the project tree" data-testid="tree-hide">‹</button></div>
     <div className="tr-find"><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search programs, equipment, OUT3…" data-testid="tree-search" aria-label="Search the project" onKeyDown={(e) => { if (e.key === "Escape") setQ(""); if (e.key === "ArrowDown") { e.preventDefault(); const r = rows.find((x) => x.n.hit) || rows[0]; if (r) { setSel(r.n.key); box.current.focus(); } } }} />
-      <select value={state} onChange={(e) => setState(e.target.value)} title="Show only" aria-label="Show only" data-testid="tree-filter"><option value="">All</option><option value="changed">Unsaved changes</option><option value="problems">Problems</option><option value="on">Programs ON</option><option value="commissioning">Commissioning</option></select></div>
+      <select value={state} onChange={(e) => setState(e.target.value)} title="Show only" aria-label="Show only" data-testid="tree-filter"><option value="">All</option><option value="changed">Unsaved changes</option><option value="recovery">Program recovery</option><option value="problems">Problems</option><option value="on">Programs ON</option><option value="commissioning">Commissioning</option></select></div>
     {(q || state) && <div className="muted small tr-hits" data-testid="tree-hits">{found.hits ? `${found.hits} found` : "Nothing found"}</div>}
     {!q && !state && fav.length > 0 && <div className="tr-fav" data-testid="tree-favorites"><div className="tr-fav-h">Favorites</div>{fav.map(({ node: n, path }) => <button key={n.key} onDoubleClick={() => go(n)} onClick={() => show(n.key)} title={path.map((p) => p.label).join(" › ")}><b>★</b>{n.label}</button>)}</div>}
     {!q && !state && recent.length > 0 && <details className="tr-fav tr-recent" data-testid="tree-recent"><summary className="tr-fav-h">Recently opened</summary>{recent.map((r, i) => <button key={i} onDoubleClick={() => onOpen(r.go)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(r.go); }} title={`Double-click to open ${r.label}`}>{r.label}</button>)}</details>}

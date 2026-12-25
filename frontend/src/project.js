@@ -2,6 +2,7 @@
 // each point, and suggestions to group programs by equipment. Names and references only: nothing here reaches a sheet,
 // a program slot or the compiler.
 import { folderName } from "./folders.js";
+import { needsRecovery } from "./programRecovery.js";
 
 export const LIMIT = 2000;
 export const programRef = (instance, slot) => `program:${instance}:${slot}`;
@@ -26,8 +27,9 @@ export const verifyBadge = (v) => (!v ? null : { id: "verification", cls: VERIFY
 export const alarmBadge = (a) => (!a || !a.active ? [] : [{ id: "alarm", cls: "bad", text: `${a.active} alarm${a.active === 1 ? "" : "s"}`, title: a.error ? "Last reading failed" : `Active in the controller's alarm table. Read ${new Date(a.at * 1000).toLocaleString("en-US")}` }]);
 export function programBadges(p, sheets = []) {
   const out = [];
-  if (p.readback === "inconsistent") out.push({ id: "readback", cls: "bad", text: "Inconsistent readback", title: `The controller reports ${p.metadata ?? "a program size"} bytes but the code reads empty. Not treated as an empty slot; the last good copy is kept.` });
+  if (p.readback === "inconsistent") out.push({ id: "readback", cls: "bad", text: p.recovery && p.recovery.state === "code_lost" ? "Code lost" : "Inconsistent readback", title: `The controller reports ${p.metadata ?? "a program size"} bytes but the code reads empty. Not treated as an empty slot; the last good copy is kept.` });
   else if (p.verification && ["communication_error", "stale", "external_change"].includes(p.verification.state)) out.push(verifyBadge(p.verification));
+  if (p.recovery && p.recovery.available) out.push({ id: "recovery", cls: "info", text: "Recovery available", title: "A verified copy of this program is stored" });
   if (p.readback !== "inconsistent" && p.used) out.push({ id: "on", cls: p.on ? "ok" : "warn", text: p.on ? "On" : "Off", title: p.on ? "Program ON at the last read" : "Program OFF at the last read" });
   if (p.commissioning) out.push({ id: "comm", cls: "comm", text: "Commissioning Pending", title: "Commissioning locks apply. Readings are not evidence of an equipment failure" });
   const slots = sheets.flatMap((s) => (s.slots || []).filter((x) => x.target === `t3000:${p.instance}:${p.slot}`));
@@ -212,7 +214,7 @@ export function buildTree({ data: raw, sheets, org, outlines = {}, dirty = new S
   const programNode = (p, at, extra = {}) => {
     const mine = inSlot(p.instance, p.slot), doc = mine.find((s) => s.kind === "documentation") || mine[0], ref = programRef(p.instance, p.slot), key = `${at}/${ref}`, rest = mine.filter((s) => s !== doc);
     const open = doc && outlines[doc.id];
-    return { key, type: "program", label: `PRG${p.slot} – ${p.description || (doc ? doc.name : p.used ? "no name" : "unnamed program")}`, slot: p.slot, bytes: p.used, limit: p.limit || LIMIT, ref, dirty: mine.some((s) => dirty.has(s.id)), badges: programBadges(p, mine), title: `Controller ${p.instance} · Program ${p.slot}${doc ? ` · ${KIND[doc.kind]}: ${doc.name}` : ""}`,
+    return { key, type: "program", label: `PRG${p.slot} – ${p.description || (doc ? doc.name : p.used ? "no name" : "unnamed program")}`, slot: p.slot, recovery: p.recovery || null, bytes: p.used, limit: p.limit || LIMIT, ref, dirty: mine.some((s) => dirty.has(s.id)), badges: programBadges(p, mine), title: `Controller ${p.instance} · Program ${p.slot}${doc ? ` · ${KIND[doc.kind]}: ${doc.name}` : ""}`,
       go: doc ? { tab: "sheet", id: doc.id } : { tab: "program", instance: p.instance, slot: p.slot }, search: `prg${p.slot} ${p.instance} ${doc ? `${doc.id} ${doc.name}` : ""}`, points: p.signals ? [...new Set([...Object.keys(p.signals.writes), ...Object.keys(p.signals.reads)])] : [],
       children: [...(open ? sectionNodes(doc.id, key) : programSections(p).map((x) => ({ key: `${key}/s:${x.key}`, type: "section", label: x.name, title: x.text, note: `line ${x.line}`, go: doc ? { tab: "sheet", id: doc.id, line: x.line } : { tab: "program", instance: p.instance, slot: p.slot, line: x.line } }))), ...rest.map((s) => sheetNode(s, key))], ...extra };
   };
@@ -254,7 +256,7 @@ export function filterTree(nodes, query, { state = "" } = {}) {
   const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean), open = new Set(); let hits = 0;
   const point = words.length === 1 && /^(in|out|var)\d+$/.test(words[0]) ? words[0].toUpperCase() : null;
   const ok = (n) => (!words.length || (point && n.points && n.points.includes(point)) || words.every((w) => `${n.label} ${n.note || ""} ${n.search || ""}`.toLowerCase().includes(w)))
-    && (!state || (state === "changed" ? n.dirty : state === "problems" ? (n.badges || []).some((b) => b.cls === "bad") : state === "on" ? (n.badges || []).some((b) => b.id === "on" && b.cls === "ok") : state === "commissioning" ? (n.badges || []).some((b) => b.id === "comm") : true));
+    && (!state || (state === "changed" ? n.dirty : state === "problems" ? (n.badges || []).some((b) => b.cls === "bad") : state === "recovery" ? needsRecovery(n.recovery) : state === "on" ? (n.badges || []).some((b) => b.id === "on" && b.cls === "ok") : state === "commissioning" ? (n.badges || []).some((b) => b.id === "comm") : true));
   const go = (n) => { const kids = (n.children || []).map(go).filter(Boolean), me = ok(n) && (!state || n.type !== "group"); if (me) hits++; if (kids.length) open.add(n.key); return me || kids.length ? { ...n, children: me && !kids.length ? n.children : kids, hit: me && !!(words.length || state) } : null; };
   if (!words.length && !state) return { tree: nodes, open, hits: 0 };
   return { tree: nodes.map(go).filter(Boolean), open, hits };

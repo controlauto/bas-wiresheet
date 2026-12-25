@@ -77,6 +77,9 @@ A slot that reports a program size but returns no code is **not** an empty slot.
 blocks reconcile and replacement. *Check Readback* reads the size and the code three times and writes nothing. Only after such a check
 can *Send to Controller* replace a program whose code is lost, and the operator must type `REPLACE PROGRAM` and the slot number.
 
+To put back the program that was there, use *Recover Last Good Program* (0.20.0), described in [program-recovery.md](program-recovery.md). *Tools >
+Program Recovery Center* lists the programs of all controllers by state.
+
 Every place in the panel shows the same state for a slot: verified, not verified, empty confirmed, inconsistent, communication error,
 stale (older than 48 hours), external change or unknown, with the reason, the time and where it was read.
 

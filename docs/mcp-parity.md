@@ -45,6 +45,12 @@ slot access, point protection and Commissioning Pending locks apply to all of th
 | `list_monitors` | Trend log definitions of a controller. | `t3_monitors` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `check_readback` | Read a program slot several times to settle an inconsistent readback (size recorded, code empty). Read only. | `t3_readback_check` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `program_versions` | Stored copies of a program slot with their listings, newest first. Reads no controller. | `program_versions` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `get_recovery_status` | Program Recovery: health of each program slot, whether its code is missing in the controller, the last good copy and whether it can be recovered. Reads no controller. | `recovery_status` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `list_recovery_versions` | Stored copies of a program slot: which is the last good program, which are seed, empty, incomplete or damaged, with listings and differences. Reads no controller. | `recovery_versions` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `check_program_readback` | Three separate reads of a program slot, then its recovery status. Needed before a recovery can be prepared. Read only. | `t3_readback_check`, `recovery_status` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `validate_recovery` | Prove a stored copy (the last good one unless version is given): compile, recompile, digests, size, outputs and variables written, locks. Writes nothing. | `recovery_validate` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `preview_program_recovery` | Exactly what recovering a lost program would write. Writes nothing and cannot be applied through MCP: an operator recovers it in the panel with a typed confirmation. | `recovery_preview` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `get_recovery_result` | Recorded program recoveries and their verification: verified, failed or state unknown. | `recovery_result` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `project` | Controllers, equipment organization, and every program and sheet with the points it reads and writes, from stored copies. | `project_get` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `program_watch` | Program Watch: stored versions, outside changes and which data is current. | `program_watch_status` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `audit_history` | History of changes, filtered by user, controller, sheet or result. | `history` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools), real MCP client (mcp_e2e) |
@@ -111,6 +117,9 @@ slot access, point protection and Commissioning Pending locks apply to all of th
 
 | Command | Reason |
 |---|---|
+| `recovery_apply` | Replacing a program whose code was lost: only a person decides it, in the panel, with the typed confirmation |
+| `recovery_export` | Download of the stored copies for a person; list_recovery_versions returns the same listings and digests |
+| `program_accept` | An operator says that a change made outside the panel is known; a person decides it in the panel |
 | `project_save` | Arrangement of the navigation tree in the panel (names and folders); the project tool reads it |
 | `push_result` | Runtime-to-integration channel of the generated Node-RED tab (admin token), not an operator function |
 | `t3_send_check` | Earlier form of Send; send_program uses t3_send_preview |

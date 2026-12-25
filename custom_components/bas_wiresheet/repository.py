@@ -33,6 +33,7 @@ class DraftConflict(RepoError):
 SLOT_STATE_REFRESH_S = 600
 
 
+MAX_RECOVERIES = 200
 MAX_PROGRAM_BACKUPS = 10
 
 
@@ -222,7 +223,35 @@ class SheetRepository:
                                   "detail": "A transfer was interrupted: controller state unknown until it is read and reconciled"})
             await self.end_transfer(tid)
             done.append(p)
+        for r in self._data.get("recoveries", []):
+            if r["status"] == "in_progress":  # Home Assistant stopped before the result was known
+                r.update(status="state_unknown", finished_at=_now(), error="Home Assistant stopped during the recovery: run Check Readback")
+                await self._save()
         return done
+
+    # ---- program recoveries (kept apart from the sheets' deployments and from the program history) ----
+    async def begin_recovery(self, entry: dict) -> str:
+        items = self._data.setdefault("recoveries", [])
+        rid = f"rec-{_now()}-{entry['instance']}-{entry['slot']}"
+        items.append({"id": rid, "started_at": _now(), "status": "in_progress", **entry})
+        try:
+            await self._save()
+        except Exception:
+            items.pop()
+            raise
+        del items[:-MAX_RECOVERIES]
+        return rid
+
+    async def end_recovery(self, rid: str, result: dict) -> dict:
+        row = next(r for r in self._data["recoveries"] if r["id"] == rid)
+        row.update(finished_at=_now(), **result)
+        await self._save()
+        return dict(row)
+
+    def recoveries(self, instance: int | None = None, slot: int | None = None) -> list[dict]:
+        """Newest first."""
+        return [dict(r) for r in reversed(self._data.get("recoveries", []))
+                if instance in (None, r["instance"]) and slot in (None, r["slot"])]
     def check_draft_version(self, sheet_id: str, expected: int | None) -> None:
         """Raise DraftConflict when the stored draft is no longer the version the caller edited.
         expected None: a caller that does not track versions (older panel); accepted as before."""

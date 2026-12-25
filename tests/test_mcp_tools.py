@@ -236,6 +236,16 @@ async def scenario(lab, monkeypatch):
     await call("cancel_operation", operation_id=op["operation_id"])
     EXERCISED.update({"apply_operation"})
 
+    # ---- program recovery: reading and preparing only (the whole sequence is in test_recovery) ----
+    await call("get_recovery_status", instance=I)
+    await call("list_recovery_versions", instance=I, slot=1)
+    await call("check_program_readback", instance=I, slot=1)
+    await call("get_recovery_result")
+    for name in ("validate_recovery", "preview_program_recovery"):
+        with contextlib.suppress(server.HomeAssistantError):  # the slot is healthy here
+            await call(name, instance=I, slot=1)
+        EXERCISED.add(name)
+
 
 def test_the_catalog_is_covered():
     """Runs after test_every_tool."""
