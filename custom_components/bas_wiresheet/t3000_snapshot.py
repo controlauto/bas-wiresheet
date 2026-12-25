@@ -312,7 +312,11 @@ def _restore_program(client, instance: int, p: dict, slot: int, allowed_slots: l
         check(client, "program", slot, code)
     current = client.read_code(slot - 1)
     had = tb.code_used_length(current)
+    if not code and tb.describe_status(bytes.fromhex(p["status"]))["bytes"]:
+        raise tb.UploadRefused(f"Program {slot} had no readable code when this backup was taken (inconsistent readback): the slot is not emptied from it")
     if not code:
+        if not had and tb.describe_status(client.read_point(slot - 1))["bytes"]:
+            raise tb.UploadRefused(f"Program {slot} reports a size but its code reads empty (inconsistent readback): the slot is not touched")
         if not had:
             return _result(item, "ok", action="already empty")
         try:

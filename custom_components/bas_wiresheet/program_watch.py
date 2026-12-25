@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from . import readback, t3000_bacnet, t3000_import, t3000_toolchain
+from . import readback, t3000_bacnet, t3000_import, t3000_toolchain, verification
 
 _LOGGER = logging.getLogger(__name__)
 STORE_KEY = "bas_wiresheet.programs"
@@ -29,6 +29,7 @@ class ProgramWatch:
         self._store = Store(hass, 1, STORE_KEY)
         self.data: dict[str, Any] = {"devices": {}, "panel_changes": {}, "runs": []}
         self.running = False
+        self._saved: dict[tuple[int, int], float] = {}
 
     async def async_load(self) -> None:
         self.data = await self._store.async_load() or self.data
@@ -63,6 +64,8 @@ class ProgramWatch:
         out = []
         for v in reversed(s.get("versions") or []):
             row = {k: v.get(k) for k in ("at", "used", "logic", "source")}
+            if not v.get("used") and v.get("metadata") is None:
+                row["unproven"] = True
             out.append({**row, "listing": "\n".join(_listing(bytes.fromhex(v["code_hex"]))) if v.get("code_hex") else ""})
         return out
 
@@ -75,7 +78,39 @@ class ProgramWatch:
         code = bytes.fromhex(v["code_hex"])
         return {"at": v["at"], "used": v["used"], "logic": v["logic"], "source": v["source"], "listing": "\r\n".join(_listing(code)), "code_hex": v["code_hex"]}
 
-    def status(self, watched: list[int] | None = None) -> dict:
+    async def observe(self, instance: int, slot: int, seen: dict) -> None:
+        """What a direct read found. Kept beside the nightly record: the history, the last good copy and the detection of
+        outside changes stay with the nightly check, but no screen shows an older answer than the last read."""
+        entry = (self.data["devices"].get(str(instance)) or {}).get(str(slot))
+        if entry is None:  # never read by the nightly check: the slot state of the sheets holds this read
+            return
+        new = {"used": seen.get("used") or 0, "metadata": seen.get("metadata"), "logic": seen.get("logic") or "", "on": bool(seen.get("on")),
+               "inconsistent": bool(seen.get("inconsistent")), "source": seen.get("source") or "direct_read"}
+        old = entry.get("last_seen") or {}
+        now = time.time() * 1000
+        same = {k: old.get(k) for k in new} == new
+        entry["last_seen"] = {**new, "at": now}
+        if not same or now - self._saved.get((instance, slot), 0) > 600_000:
+            self._saved[(instance, slot)] = now
+            await self._save()
+
+    def verification(self, instance: int, slot: int, slot_state: dict | None = None) -> dict:
+        entry = (self.data["devices"].get(str(instance)) or {}).get(str(slot))
+        since = (entry or {}).get("read_at") or 0
+        return verification.assess(entry, slot_state, (self.data.get("device_state") or {}).get(str(instance)), time.time() * 1000,
+                                   lambda logic: self._by_panel(instance, slot, since, logic))
+
+    async def accept(self, instance: int, slot: int) -> bool:
+        """The operator knows about an outside change: the program is no longer marked. Record only."""
+        entry = (self.data["devices"].get(str(instance)) or {}).get(str(slot))
+        logic = self.verification(instance, slot)["logic"] if entry else None
+        if not logic:
+            return False
+        entry["accepted"] = logic
+        await self._save()
+        return True
+
+    def status(self, watched: list[int] | None = None, slot_states: dict[str, dict] | None = None) -> dict:
         """Each stored copy says whether it is current: "current" (read by the last check), "unknown" (the last read
         failed: the copy is what was there before) or "not_watched" (the controller is disabled or no longer readable)."""
         states = self.data.get("device_state", {})
@@ -87,9 +122,14 @@ class ProgramWatch:
         out = []
         for inst, slots in self.data["devices"].items():
             for slot, s in sorted(slots.items(), key=lambda x: int(x[0])):
+                check = self.verification(int(inst), int(slot), (slot_states or {}).get(f"t3000:{inst}:{slot}"))
+                good = next((v for v in reversed(s["versions"]) if v.get("code_hex")), None)
                 out.append({"instance": int(inst), "slot": int(slot), "used": s["used"], "on": s["on"], "read_at": s["read_at"],
-                            "inconsistent": bool(s.get("inconsistent")), "metadata": s.get("metadata"), "logic": s["logic"], "state": devices[inst]["state"],
-                            "versions": [{k: v[k] for k in ("at", "used", "logic", "source")} for v in s["versions"]]})
+                            "inconsistent": check["blocked"], "metadata": check["metadata"], "logic": s["logic"], "state": devices[inst]["state"],
+                            "verification": check, "last_good": {k: good[k] for k in ("at", "used", "logic")} if good else None,
+                            # a stored "erased" without the size of the slot record was never proven
+                            "versions": [{**{k: v[k] for k in ("at", "used", "logic", "source")}, **({"unproven": True} if not v["used"] and v.get("metadata") is None else {})}
+                                         for v in s["versions"]]})
         return {"programs": out, "runs": self.data["runs"][-20:], "running": self.running, "device_state": devices}
 
     async def run(self, devices: list[int], read_fn: Callable[[int, Callable], Awaitable[Any]], audit, reason: str) -> dict:
@@ -116,7 +156,7 @@ class ProgramWatch:
                     logic = t3000_import.logic_digest(code) if used else ""
                     prev = known.get(str(slot))
                     entry = {"at": datetime.now(UTC).isoformat(), "used": used, "logic": logic,
-                             "code_hex": code[:used].hex() if used else "", "source": "first read"}
+                             "code_hex": code[:used].hex() if used else "", "source": "first read", "metadata": int(status.get("bytes") or 0)}
                     if prev is None:
                         known[str(slot)] = {"used": used, "on": status["on"], "read_at": started, "logic": logic, "versions": [entry] if used else [],
                                             "description": status.get("description", ""), "label": status.get("label", ""),

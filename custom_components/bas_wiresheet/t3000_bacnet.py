@@ -416,12 +416,12 @@ def _token(device: int, slot: int, old_sha: str, new_sha: str, old_status: str) 
 
 
 def plan_upload(client: Client, expected_device: int, slot: int, allowed_slots: list[int], code: bytes, *, allow_replace: bool = False,
-                verified_empty: str | None = None) -> tuple[Plan, bytes]:
+                code_lost: str | None = None) -> tuple[Plan, bytes]:
     """Read-only checks. Slot is 1-16 as shown in T3000. Returns the plan and the backup image.
 
     TEMCO controllers report empty slots as ON, so an empty ON slot is accepted: apply turns it OFF first.
-    A slot whose record gives a program size but whose code reads empty is refused, unless a controlled check found it
-    empty every time (verified_empty: the status image of that check, which must still be the same).
+    A slot whose record gives a program size but whose code reads empty is refused, unless a controlled check found the
+    code missing every time and the operator confirmed (code_lost: the status image of that check, which must be the same).
     """
     if not 1 <= slot <= 16:
         raise UploadRefused("Program slot must be 1-16")
@@ -437,7 +437,7 @@ def plan_upload(client: Client, expected_device: int, slot: int, allowed_slots: 
     backup = client.read_code(index)
     used = code_used_length(backup)
     occupied = bool(used) or any(backup)
-    if not used and _size(status) and verified_empty != status.hex():
+    if not used and _size(status) and code_lost != stable_status(status).hex():
         raise UploadRefused(f"Inconsistent readback: program {slot} reports {_size(status)} bytes but its code reads "
                             f"{'as invalid' if occupied else 'empty'}. Run Check Readback first; nothing is loaded over it")
     if occupied and status[ON_OFF_OFFSET]:
@@ -609,7 +609,7 @@ def stop_program(client: Client, expected_device: int, slot: int) -> dict:
     return {"ok": True, "on": False}
 
 
-def remove_program(client: Client, expected_device: int, slot: int) -> dict:
+def remove_program(client: Client, expected_device: int, slot: int, code_lost: str | None = None) -> dict:
     """Erase a stopped program and clear its size."""
     if client.identify() != expected_device:
         raise UploadRefused("Wrong controller at this address")
@@ -617,6 +617,8 @@ def remove_program(client: Client, expected_device: int, slot: int) -> dict:
     status = client.read_point(index)
     if status[ON_OFF_OFFSET]:
         raise UploadRefused("Stop the program before removing it")
+    if _size(status) and not code_used_length(client.read_code(index)) and code_lost != stable_status(status).hex():
+        raise UploadRefused(f"Inconsistent readback: program {slot} reports {_size(status)} bytes but its code reads empty. Run Check Readback first; nothing is erased")
     client.write_packets(index, bytes(CODE_SIZE), CODE_SIZE // PACKET)
     if any(client.read_code(index)):
         raise BacnetError("Code did not erase")

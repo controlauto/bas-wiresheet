@@ -2,7 +2,9 @@
 
 A slot has a record (with the program's size) and the code itself, read separately. A size with no code behind it is a
 contradiction: a lost packet, a controller that lost its code memory, or a slot written by something else. It is never
-taken as an empty slot. A controlled check reads both several times; only then may the slot be loaded again.
+taken as an empty slot, however often it is read: a controlled check can only tell that the code is missing in the
+controller and not in transit (CODE_LOST). After that check an operator may replace the slot with a typed confirmation;
+tools and restores never do.
 """
 from __future__ import annotations
 
@@ -10,7 +12,7 @@ from typing import Any
 
 from . import t3000_bacnet, t3000_import
 
-POPULATED, EMPTY, INCONSISTENT, VERIFIED_EMPTY, UNSTABLE = "populated", "empty", "inconsistent", "verified_empty", "unstable"
+POPULATED, EMPTY, INCONSISTENT, CODE_LOST, UNSTABLE = "populated", "empty", "inconsistent", "code_lost", "unstable"
 READS, PAUSE_S, TTL_S = 3, 2.0, 600
 
 
@@ -44,6 +46,7 @@ def verdict(reads: list[dict]) -> dict[str, Any]:
     if first["state"] == EMPTY:
         return {"state": EMPTY, "message": f"The slot is empty: size 0 and no code in {len(reads)} reads"}
     if all(r["blank"] for r in reads):
-        return {"state": VERIFIED_EMPTY, "message": f"The controller reports {first['bytes']} bytes but returned no code in {len(reads)} separate reads. The code is "
-                "most likely lost in the controller, not in transit. A program can be sent to this slot during the next 10 minutes"}
+        return {"state": CODE_LOST, "message": f"The controller reports {first['bytes']} bytes but returned no code in {len(reads)} separate reads. The code is "
+                "most likely lost in the controller, not in transit: every reply had the right slot and packet number. This is not an empty slot. "
+                f"During the next {TTL_S // 60} minutes a program can be sent to it with a typed confirmation"}
     return {"state": INCONSISTENT, "message": f"The controller reports {first['bytes']} bytes and its code has no valid header in {len(reads)} reads"}

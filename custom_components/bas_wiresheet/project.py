@@ -11,7 +11,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from . import panels, t3000_import, t3000_policy, t3000_toolchain
+from . import panels, t3000_import, t3000_policy, t3000_toolchain, verification
 
 VERSION = 1
 MAX_BYTES = 400_000
@@ -168,17 +168,18 @@ def signals(code: bytes) -> dict:
     return out
 
 
-def index_programs(watch_data: dict, slot_states: dict) -> list[dict]:
+def index_programs(watch_data: dict, slot_states: dict, verify=None) -> list[dict]:
     """One row per stored program slot, from the last good copy."""
     out = []
     for inst, rows in (watch_data.get("devices") or {}).items():
         for slot, s in sorted(rows.items(), key=lambda x: int(x[0])):
             state = slot_states.get(f"t3000:{inst}:{slot}") or {}
             good = next((v for v in reversed(s.get("versions") or []) if v.get("code_hex")), None)
-            doubtful = bool(s.get("inconsistent") or state.get("inconsistent"))
+            check = verify(int(inst), int(slot), state or None) if verify else verification.assess(s, state or None)
+            doubtful = check["blocked"]
             row = {"instance": int(inst), "slot": int(slot), "description": s.get("description") or "", "label": s.get("label") or "", "on": s.get("on"),
-                   "used": s.get("used"), "limit": 2000, "read_at": s.get("read_at"), "logic": s.get("logic"), "metadata": s.get("metadata"),
-                   "readback": "inconsistent" if doubtful else "populated" if s.get("used") else "empty", "versions": len(s.get("versions") or [])}
+                   "used": s.get("used"), "limit": 2000, "read_at": s.get("read_at"), "logic": s.get("logic"), "metadata": check["metadata"], "verification": check,
+                   "readback": "inconsistent" if doubtful else "populated" if s.get("used") else "unproven" if check["state"] == verification.UNVERIFIED else "empty", "versions": len(s.get("versions") or [])}
             if good and (s.get("used") or doubtful):
                 code = bytes.fromhex(good["code_hex"])
                 row.update({"signals": signals(code), "copy_at": good["at"]})

@@ -43,15 +43,20 @@ def _program(code: bytes, status: dict | None) -> tuple[str, list[str], list[str
     return f"{identity} {listing}", list(targets["targets"]), list(targets.get("unknown") or [])
 
 
-def program_refusal(client, cfg, slot: int, new_code: bytes | None, texts: dict[str, str] | None = None, *, action: str = "replace") -> str | None:
+def program_refusal(client, cfg, slot: int, new_code: bytes | None, texts: dict[str, str] | None = None, *, action: str = "replace",
+                    last_good: bytes | None = None) -> str | None:
     """Why the program in a slot may not be replaced (new_code), or started / stopped / removed. Reads only.
 
     Commissioning Pending: neither the program in the slot nor the new one may refer to locked equipment. Safety
     points: a new program may not write one it does not already keep writing, and a program that writes one may not be
-    stopped, removed or replaced by one that no longer writes it.
+    stopped, removed or replaced by one that no longer writes it. When the controller reports a program but returns no
+    code, the last good copy (last_good) stands for it, so the locks still hold.
     """
     status = t3000_bacnet.describe_status(client.read_point(slot - 1))
-    old_text, old_writes, _ = _program(client.read_code(slot - 1), status)
+    code = client.read_code(slot - 1)
+    if status["bytes"] and last_good and not t3000_bacnet.code_used_length(code):
+        code = last_good
+    old_text, old_writes, _ = _program(code, status)
     hit = t3000_policy.site_match(old_text)
     if hit:
         return f"Program {slot} belongs to locked equipment ({hit}): it is not changed from this panel"

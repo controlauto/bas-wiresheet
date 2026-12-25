@@ -523,7 +523,7 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
                     ws_t3_upload_plan, ws_t3_upload_apply, ws_t3_program_control, ws_t3_program_to_sheet, ws_t3_prog_file,
                     ws_t3_code_check, ws_t3_code_apply, ws_t3_code_restore, ws_t3_program_state, ws_t3_point_write, ws_t3_point_table,
                     ws_t3_discover, ws_sheet_access, ws_live_states, ws_history, ws_point_history,
-                    ws_program_watch_status, ws_program_watch_run, ws_sheet_run, ws_sheet_run_status, ws_templates, ws_program_export, ws_t3_point_config, ws_t3_point_config_write,
+                    ws_program_watch_status, ws_program_watch_run, ws_program_accept, ws_sheet_run, ws_sheet_run_status, ws_templates, ws_program_export, ws_t3_point_config, ws_t3_point_config_write,
                     ws_t3_schedules, ws_t3_schedule_get, ws_t3_schedule_set, ws_t3_pids, ws_t3_pid_set, ws_t3_settings, ws_t3_port_set, ws_t3_send_check, ws_t3_send_apply, ws_t3_snapshot_take, ws_t3_job, ws_t3_snapshots,
                     ws_t3_snapshot_compare, ws_t3_snapshot_download, ws_t3_snapshot_update, ws_t3_snapshot_restore, ws_t3_alarms, ws_t3_alarm_set,
                     ws_t3_monitors, ws_t3_point_values):
@@ -700,7 +700,7 @@ async def ws_t3_make_editable(hass, connection, msg):
             cfg = _t3_require(hass, instance)
             progs = await _t3_run(hass, instance, cfg, program_watch._read_all(instance))
             listings = await hass.async_add_executor_job(
-                lambda: [t3000_toolchain.decompile(code) for _status, code in progs if any(code)])
+                _known_listings, hass.data[DOMAIN]["watch"], instance, progs)
         except (*T3_ERRORS, IndexError, struct.error) as err:
             connection.send_error(msg["id"], "t3000", f"Could not read the controller programs to pick free work variables ({err}). Enter them instead.")
             return
@@ -1079,8 +1079,9 @@ async def _watch_run(hass, reason: str) -> dict:
             if outcome != "ok":
                 await repo.note_slot_state(tgt, {"unknown": True, "error": outcome})
             elif seen:
-                await repo.note_slot_state(tgt, {"on": seen["on"], "logic": seen["logic"] or None, "used": seen["used"],
-                                                 "inconsistent": bool(seen.get("inconsistent")), "metadata": seen.get("metadata")})
+                bad = bool(seen.get("inconsistent"))
+                await _observe(hass, int(inst), slot, {"on": seen["on"], "logic": None if bad else seen["logic"] or None, "used": 0 if bad else seen["used"],
+                                                       "inconsistent": bad, "metadata": seen.get("metadata"), "source": "program_watch"})
     return result
 
 
@@ -1150,9 +1151,9 @@ async def ws_project_get(hass, connection, msg):
                         "disabled": bool((d.get("entry") or {}).get("disabled")), "online": project.online(hass, d)})
     watch, repo = data["watch"], _repo(hass)
     states = repo.slot_states()
-    programs = await hass.async_add_executor_job(project.index_programs, watch.data, states)
+    programs = await hass.async_add_executor_job(project.index_programs, watch.data, states, watch.verification)
     sheets = await hass.async_add_executor_job(project.index_sheets, [(x["id"], copy.deepcopy(x["draft"])) for x in repo.all_sheets()])
-    status = watch.status(_watch_devices(hass))
+    status = watch.status(_watch_devices(hass), states)
     # what the alarm watch read last; None = not read, so the tree never says "no alarms" without a reading
     alarms = {str(i): {"at": v["at"], "error": v["error"], "active": None if v["alarms"] is None else sum(1 for a in v["alarms"] if a["active"])}
               for i, v in data["alarm_watch"].latest.items()}
@@ -1985,11 +1986,26 @@ async def ws_t3_pid_set(hass, connection, msg):
 @callback
 def ws_program_watch_status(hass, connection, msg):
     """Read only. Last program reads, stored versions and runs."""
-    st = hass.data[DOMAIN]["watch"].status(_watch_devices(hass))
+    st = hass.data[DOMAIN]["watch"].status(_watch_devices(hass), _repo(hass).slot_states())
     t3 = hass.data[DOMAIN]["conf"].get("t3000", {})
     at = t3.get("program_watch_time")
     connection.send_result(msg["id"], {**st, "enabled": t3.get("program_watch", True), "time": at.isoformat() if at else None,
                                        "devices": _watch_devices(hass)})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/program_accept", vol.Required("instance"): int,
+                                  vol.Required("slot"): vol.All(int, vol.Range(min=1, max=16))})
+@websocket_api.async_response
+async def ws_program_accept(hass, connection, msg):
+    """The operator knows about a change made outside the panel: stop marking it. Changes a record only."""
+    if not _require_editor(hass, connection, msg):
+        return
+    if not await hass.data[DOMAIN]["watch"].accept(msg["instance"], msg["slot"]):
+        connection.send_error(msg["id"], "invalid", "There is no stored program to accept in this slot")
+        return
+    await _repo(hass).add_audit({"by": _user_label(connection), "action": "program_change_accepted", "target": slots.target(msg["instance"], msg["slot"]), "ok": True,
+                                 "detail": f"Program {msg['slot']}: the change made outside BAS Wire Sheet is known"})
+    connection.send_result(msg["id"], {"accepted": True})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/program_watch_run"})
@@ -2018,7 +2034,9 @@ def _lock_check(hass, instance: int, slot: int, new_code: bytes | None, action: 
     """A function of the client that raises when a program operation would touch a lock (reads only)."""
     devcfg = t3000_policy.device_configs(hass.data[DOMAIN]["conf"].get("t3000", {})).get(int(instance))
     texts = _t3_point_texts(hass, int(instance))
-    return lambda client: protection.require(protection.program_refusal(client, devcfg, slot, new_code, texts, action=action))
+    good = hass.data[DOMAIN]["watch"].last_good(int(instance), slot)
+    last = bytes.fromhex(good["code_hex"]).ljust(t3000_bacnet.CODE_SIZE, b"\0") if good else None
+    return lambda client: protection.require(protection.program_refusal(client, devcfg, slot, new_code, texts, action=action, last_good=last))
 
 
 def _t3_cfg(hass, instance: int) -> dict:
@@ -2161,7 +2179,8 @@ async def ws_t3_program_state(hass, connection, msg):
         connection.send_error(msg["id"], "t3000", str(err))
         return
     cache[(instance, slot)] = result
-    await _repo(hass).note_slot_state(slots.target(instance, slot), {"on": result["on"], "logic": result["logic"], "used": result["used"]})
+    result["verification"] = await _observe(hass, instance, slot, {"on": result["on"], "logic": result["logic"], "used": result["used"], "metadata": result["metadata"],
+                                                                   "inconsistent": result["readback"] == readback.INCONSISTENT, "source": "live_monitoring"})
     connection.send_result(msg["id"], result)
 
 
@@ -2353,6 +2372,9 @@ async def ws_t3_program_list(hass, connection, msg):
     except T3_ERRORS as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
+    states = _repo(hass).slot_states()
+    for row in programs:
+        row["verification"] = hass.data[DOMAIN]["watch"].verification(instance, row["program"], states.get(slots.target(instance, row["program"])))
     connection.send_result(msg["id"], {"programs": programs, "caps": _t3_caps(cfg)})
 
 
@@ -2379,11 +2401,36 @@ async def ws_t3_slot_control(hass, connection, msg):
             return t3000_bacnet.start_program(client, instance, slot, hashlib.sha256(code[:used]).hexdigest())
         if action == "stop":
             return t3000_bacnet.stop_program(client, instance, slot)
-        return t3000_bacnet.remove_program(client, instance, slot)
+        return t3000_bacnet.remove_program(client, instance, slot, _code_lost(hass, instance, slot))
 
     result = await _program_action(hass, connection, msg, instance, slot, action, run)
     if result is not None:
         connection.send_result(msg["id"], result)
+
+
+def _known_listings(watch, instance: int, progs: list) -> list[str]:
+    """Listings of every program of a controller, to find VARs nobody uses. A slot whose code is missing counts with its
+    last good copy: its variables are not free."""
+    out = []
+    for slot, (status, code) in enumerate(progs, start=1):
+        if any(code):
+            out.append(t3000_toolchain.decompile(code))
+        elif status["bytes"]:
+            good = watch.last_good(instance, slot)
+            if not good:
+                raise t3000_bacnet.UploadRefused(f"{readback.message(slot, status['bytes'])}. The variables it uses are not known")
+            out.append(good["listing"])
+    return out
+
+
+async def _observe(hass, instance: int, slot: int, seen: dict) -> dict:
+    """Every read of a slot is recorded here, for the sheets and for Program Watch alike. Returns its verification."""
+    repo, watch, tgt = _repo(hass), hass.data[DOMAIN]["watch"], slots.target(instance, slot)
+    good = watch.last_good(instance, slot) if seen.get("inconsistent") else None
+    await repo.note_slot_state(tgt, {**seen, **({"last_good": {k: good[k] for k in ("at", "logic", "used")}} if good else {})})
+    if not seen.get("unknown"):
+        await watch.observe(instance, slot, seen)
+    return watch.verification(instance, slot, repo.slot_states().get(tgt))
 
 
 def _slot_read(client, instance: int, slot: int) -> dict:
@@ -2399,9 +2446,9 @@ def _slot_read(client, instance: int, slot: int) -> dict:
             "stable": t3000_bacnet.stable_status(point).hex()}
 
 
-def _verified_empty(hass, instance: int, slot: int) -> str | None:
-    """Status image of a slot that a controlled check found empty every time, for READBACK_TTL_S."""
-    hit = hass.data[DOMAIN].get("t3_verified_empty", {}).get((instance, slot))
+def _code_lost(hass, instance: int, slot: int) -> str | None:
+    """Status image of a slot whose code a controlled check found missing every time, for readback.TTL_S."""
+    hit = hass.data[DOMAIN].get("t3_code_lost", {}).get((instance, slot))
     return hit[1] if hit and time.monotonic() - hit[0] < readback.TTL_S else None
 
 
@@ -2424,16 +2471,17 @@ async def ws_t3_readback_check(hass, connection, msg):
         connection.send_error(msg["id"], "t3000", f"Read {len(reads) + 1} of {readback.READS} failed: {err}")
         return
     result = readback.verdict(reads)
-    store = hass.data[DOMAIN].setdefault("t3_verified_empty", {})
+    store = hass.data[DOMAIN].setdefault("t3_code_lost", {})
     store.pop((instance, slot), None)
-    if result["state"] == readback.VERIFIED_EMPTY:
-        store[(instance, slot)] = (time.monotonic(), reads[-1]["status_hex"])
+    if result["state"] == readback.CODE_LOST:
+        store[(instance, slot)] = (time.monotonic(), t3000_bacnet.stable_status(bytes.fromhex(reads[-1]["status_hex"])).hex())
     last = reads[-1]
-    await _repo(hass).note_slot_state(slots.target(instance, slot), {"on": last["on"], "logic": last["logic"], "used": last["used"], "metadata": last["bytes"],
-                                                                     "inconsistent": result["state"] in (readback.INCONSISTENT, readback.VERIFIED_EMPTY)})
+    check = await _observe(hass, instance, slot, {"on": last["on"], "logic": last["logic"], "used": last["used"], "metadata": last["bytes"], "source": "readback_check",
+                                                  "inconsistent": result["state"] in (readback.INCONSISTENT, readback.CODE_LOST)
+                                                  or (result["state"] == readback.UNSTABLE and any(r["state"] == readback.INCONSISTENT for r in reads))})
     await _repo(hass).add_audit({"by": _user_label(connection), "action": "readback_check", "target": slots.target(instance, slot),
                                  "ok": result["state"] == readback.POPULATED, "detail": result["message"]})
-    connection.send_result(msg["id"], {**result, "instance": instance, "slot": slot, "valid_s": readback.TTL_S,
+    connection.send_result(msg["id"], {**result, "instance": instance, "slot": slot, "valid_s": readback.TTL_S, "verification": check,
                                        "reads": [{k: v for k, v in r.items() if k != "status_hex"} for r in reads],
                                        "last_good": hass.data[DOMAIN]["watch"].last_good(instance, slot)})
 
@@ -2457,7 +2505,7 @@ async def ws_t3_reconcile_preview(hass, connection, msg):
         connection.send_error(msg["id"], "t3000", str(err))
         return
     repo = _repo(hass)
-    await repo.note_slot_state(tgt, state)
+    await _observe(hass, instance, slot, state)
     if state["inconsistent"]:  # an empty answer is not proof of an empty slot: no record is changed from it
         connection.send_error(msg["id"], "inconsistent_readback", readback.message(slot, state["metadata"]))
         return
@@ -2523,7 +2571,7 @@ async def ws_t3_reconcile_apply(hass, connection, msg):
     except RepoError as err:
         connection.send_error(msg["id"], "conflict", str(err))
         return
-    await repo.note_slot_state(p["target"], state)
+    await _observe(hass, p["instance"], p["slot"], state)
     await repo.add_audit({"by": by, "action": "reconcile", "target": p["target"], "ok": True,
                           "detail": (f"Not loaded: {', '.join(cleared)}" if cleared else f"Kept {p['keep']}; superseded {', '.join(done) or 'none'}")
                           + " (records only, controller not written)"})
@@ -2590,7 +2638,7 @@ async def ws_t3_expose_assign(hass, connection, msg):
     try:
         cfg = _t3_require(hass, inst)
         progs = await _t3_run(hass, inst, cfg, program_watch._read_all(inst))
-        listings = await hass.async_add_executor_job(lambda: [t3000_toolchain.decompile(code) for _st, code in progs if any(code)])
+        listings = await hass.async_add_executor_job(_known_listings, hass.data[DOMAIN]["watch"], inst, progs)
     except (*T3_ERRORS, IndexError, struct.error) as err:
         connection.send_error(msg["id"], "t3000", f"Could not read the controller programs to find free VARs: {err}")
         return
@@ -2687,7 +2735,7 @@ async def ws_t3_program_read(hass, connection, msg):
         connection.send_error(msg["id"], "t3000", str(err))
         return
     state = {"on": result["status"]["on"], "logic": result["logic"], "used": result["used"], "metadata": result["status"]["bytes"]}
-    await _repo(hass).note_slot_state(slots.target(instance, slot), {**state, "inconsistent": result["readback"] == readback.INCONSISTENT})
+    result["verification"] = await _observe(hass, instance, slot, {**state, "inconsistent": result["readback"] == readback.INCONSISTENT})
     if result["readback"] == readback.INCONSISTENT:
         result["message"] = readback.message(slot, result["status"]["bytes"])
         result["last_good"] = hass.data[DOMAIN]["watch"].last_good(instance, slot)
@@ -3013,8 +3061,7 @@ async def ws_t3_upload_plan(hass, connection, msg):
             raise t3000_bacnet.UploadRefused("; ".join(i["message"] for i in built["issues"] if i["severity"] == "error"))
         code = bytes.fromhex(built["code_hex"])
         plan, backup = await _t3_run(hass, instance, cfg, lambda c: t3000_bacnet.plan_upload(
-            c, instance, slot, cfg["program_write_slots"], code, allow_replace=msg["allow_replace"],
-            verified_empty=_verified_empty(hass, instance, slot)))
+            c, instance, slot, cfg["program_write_slots"], code, allow_replace=msg["allow_replace"]))
     except T3_ERRORS as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
@@ -3057,11 +3104,17 @@ async def _t3_send_prepare(hass, sheet: dict):
             plan, backup = t3000_bacnet.plan_replace(client, instance, slot, cfg["program_write_slots"], code, t3000_import.logic_digest)
             return "replace", plan, backup, old_listing, plan.was_on
         plan, backup = t3000_bacnet.plan_upload(client, instance, slot, cfg["program_write_slots"], code, allow_replace=True,
-                                                verified_empty=_verified_empty(hass, instance, slot))
+                                                code_lost=_code_lost(hass, instance, slot))
         return "load", plan, backup, old_listing, False
 
     kind, plan, backup, old_listing, running = await _t3_run(hass, instance, cfg, check)
     return built, code, kind, plan, backup, old_listing, running
+
+
+def _lost_confirm(kind: str, plan, slot: int) -> str | None:
+    """Text to type when the slot reports a program whose code is missing: it is replaced knowingly or not at all."""
+    status = bytes.fromhex(plan.old_status)
+    return f"REPLACE PROGRAM {slot}" if kind == "load" and t3000_bacnet.describe_status(status)["bytes"] and not plan.old_used else None
 
 
 def _same_content(a: dict, b: dict) -> bool:
@@ -3134,7 +3187,7 @@ async def ws_t3_send_preview(hass, connection, msg):
         "token": token, "kind": kind, "same": same, "running": running, "committed": False, "revision": reuse, "new_revision": reuse is None,
         "instance": instance, "program": slot, "new_bytes": len(code), "writes": built["writes"], "reads": built["reads"],
         "modbus_reads": built.get("modbus_reads", []), "panel": built.get("panel"), "listing": built["listing"], "diff": diff,
-        "draft_version": rec.get("draft_version", 0), "expires_in_s": PREVIEW_TTL_S, "exposures": exposures_out, "exposures_pending": pending,
+        "draft_version": rec.get("draft_version", 0), "expires_in_s": PREVIEW_TTL_S, "confirm": _lost_confirm(kind, plan, slot), "exposures": exposures_out, "exposures_pending": pending,
         "warnings": [i["message"] for i in built.get("issues", []) if i["severity"] == "warning"]})
 
 
@@ -3178,11 +3231,11 @@ async def ws_t3_send_check(hass, connection, msg):
     connection.send_result(msg["id"], {
         "token": token, "kind": kind, "same": same, "running": running, "committed": committed, "revision": rev["rev"], "instance": instance,
         "program": slot, "new_bytes": len(code), "writes": built["writes"], "reads": built["reads"], "modbus_reads": built.get("modbus_reads", []),
-        "panel": built.get("panel"), "listing": built["listing"], "diff": diff, "expires_in_s": PREVIEW_TTL_S})
+        "panel": built.get("panel"), "listing": built["listing"], "diff": diff, "expires_in_s": PREVIEW_TTL_S, "confirm": _lost_confirm(kind, plan, slot)})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_send_apply", vol.Required("token"): str,
-                                  vol.Optional("start", default=True): bool, vol.Optional("sheet"): dict})
+                                  vol.Optional("start", default=True): bool, vol.Optional("sheet"): dict, vol.Optional("confirm", default=""): str})
 @websocket_api.async_response
 async def ws_t3_send_apply(hass, connection, msg):
     """Write what was reviewed. Permissions, destination, draft and locks are checked again now; anything that changed
@@ -3195,6 +3248,10 @@ async def ws_t3_send_apply(hass, connection, msg):
         connection.send_error(msg["id"], "plan_required", "Check expired, already used or owned by another user; send again")
         return
     if not _sheet_allowed(hass, connection, msg, p["sheet_id"]):
+        return
+    need = _lost_confirm(p["kind"], p["plan"], p["slot"])
+    if need and msg["confirm"].strip() != need:
+        connection.send_error(msg["id"], "confirm", f"The code of program {p['slot']} is missing in the controller. An operator must type {need} in Send to Controller to replace it")
         return
     repo = _repo(hass)
 
@@ -3328,7 +3385,7 @@ async def _transfer(hass, connection, msg, cfg, send, *, instance, slot, sheet_i
         if o["status"] == "uncertain":
             await repo.note_slot_state(target, {"unknown": True, "error": result.get("error") or start_error})
         elif o["verified"]:
-            await repo.note_slot_state(target, {"on": o["status"] == "running", "logic": logic, "used": used})
+            await _observe(hass, instance, slot, {"on": o["status"] == "running", "logic": logic, "used": used, "metadata": t3000_bacnet.run_size(used), "source": "transfer"})
         await repo.add_audit({"by": by, "action": action, "target": target, "ok": o["verified"] and o["start"] != "failed",
                               "detail": _transfer_text(o, rev, slot, result, start_error)})
         await repo.end_transfer(journal)
@@ -3461,10 +3518,10 @@ async def _program_action(hass, connection, msg, instance: int, slot: int, actio
         return None
     await _panel_changed(hass, instance, slot)
     if action == "remove":
-        await repo.note_slot_state(tgt, {"on": False, "logic": None, "used": 0})
+        await _observe(hass, instance, slot, {"on": False, "logic": None, "used": 0, "metadata": 0, "source": "transfer"})
     else:  # started or stopped: same program, new on/off state
         prev = repo.slot_states().get(tgt) or {}
-        await repo.note_slot_state(tgt, {"on": action == "start", "logic": prev.get("logic"), "used": prev.get("used")})
+        await repo.note_slot_state(tgt, {**{k: prev.get(k) for k in ("logic", "used", "metadata", "inconsistent")}, "on": action == "start"})
     await repo.add_audit({"by": by, "action": f"program_{action}", "target": f"t3000:{instance}:{slot}", "ok": True,
                           "detail": f"Program {slot} {action}"})
     return result

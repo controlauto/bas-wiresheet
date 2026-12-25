@@ -17,7 +17,7 @@ def one(state, size=1407, logic=None, blank=True):
 
 
 def test_verdict_needs_every_read_to_agree():
-    assert readback.verdict([one("inconsistent")] * 3)["state"] == "verified_empty"
+    assert readback.verdict([one("inconsistent")] * 3)["state"] == "code_lost"
     assert readback.verdict([one("inconsistent"), one("populated", logic="a"), one("populated", logic="a")])["state"] == "unstable"
     assert readback.verdict([one("inconsistent", blank=False)] * 3)["state"] == "inconsistent"
     assert readback.verdict([one("empty", 0)] * 3)["state"] == "empty"
@@ -84,10 +84,14 @@ def test_lost_code_is_reported_and_never_treated_as_an_empty_slot(tmp_path, monk
 
         # a controlled check settles it; only then the program can be sent again
         check = (await lab.call("t3_readback_check", instance=h.INSTANCE, slot=1)).result
-        assert check["state"] == "verified_empty" and len(check["reads"]) == readback.READS
+        assert check["state"] == "code_lost" and len(check["reads"]) == readback.READS
         assert lab.repo.slot_states()[TGT]["inconsistent"]  # still not "empty": the program is missing
         p = (await lab.call("t3_send_preview", sheet=sheet)).result
-        r = (await lab.call("t3_send_apply", token=p["token"], sheet=sheet, start=True)).result
+        assert p["confirm"] == "REPLACE PROGRAM 1"  # the code is missing, not the slot empty: replaced knowingly or not at all
+        r = await lab.call("t3_send_apply", token=p["token"], sheet=sheet, start=True)
+        assert r.code == "confirm" and len(lab.controller.writes) == writes
+        p = (await lab.call("t3_send_preview", sheet=sheet)).result
+        r = (await lab.call("t3_send_apply", token=p["token"], sheet=sheet, start=True, confirm=p["confirm"])).result
         assert r["transfer"] == "verified" and bytes(lab.controller.code[0]) == saved
         assert not lab.repo.slot_states()[TGT].get("inconsistent")
         assert (await lab.call("t3_program_read", instance=h.INSTANCE, slot=1)).result["readback"] == "populated"
@@ -104,7 +108,7 @@ def test_a_check_needs_an_editor_and_expires(tmp_path, monkeypatch):
         sheet = await loaded(lab)
         lab.controller.code[0][:] = bytes(2000)
         assert not (await lab.call("t3_readback_check", user=h.OPERATOR, instance=h.INSTANCE, slot=1)).ok
-        assert (await lab.call("t3_readback_check", instance=h.INSTANCE, slot=1)).result["state"] == "verified_empty"
+        assert (await lab.call("t3_readback_check", instance=h.INSTANCE, slot=1)).result["state"] == "code_lost"
         monkeypatch.setattr(readback, "TTL_S", 0)
         await asyncio.sleep(0.01)
         p = await lab.call("t3_send_preview", sheet=sheet)
