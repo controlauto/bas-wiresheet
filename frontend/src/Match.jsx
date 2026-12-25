@@ -4,10 +4,11 @@ import { fmtTime } from "./model.js";
 
 const TEXT = {
   reading: ["", "Checking controller…"], same: ["ok", "Same as controller"], stopped: ["warn", "Same as controller · stopped"], different: ["bad", "Different from controller"],
-  empty: ["warn", "Not on the controller"], unread: ["unk", "Controller not read"], unknown: ["unk", "Cannot compare yet"],
+  empty: ["warn", "Not on the controller"], inconsistent: ["bad", "Inconsistent readback"], unread: ["unk", "Controller not read"], unknown: ["unk", "Cannot compare yet"],
 };
 
 export function matchState(want, r) {
+  if (r.readback === "inconsistent") return "inconsistent"; // a size but no code: not an empty slot
   if (!r.used) return "empty";
   if (!want) return "unknown";
   return r.logic !== want ? "different" : r.on ? "same" : "stopped";
@@ -32,7 +33,7 @@ export function useControllerMatch({ ws, sheet, meta, imported, version, opened,
         if (!imported) { const b = await ws({ type: "bas_wiresheet/t3_compile", sheet: latest.current }).catch((e) => ({ error: e.message })); want = b.logic || null; if (!want) why = b.error || ((b.issues || []).find((i) => i.severity === "error") || {}).message || "The sheet does not compile"; }
         if (stop) return;
         const r = await ws({ type: "bas_wiresheet/t3_program_state", instance: inst, slot, background: true });
-        put({ kind: matchState(want, r), at: r.read_at, on: r.on, used: r.used, why });
+        put({ kind: matchState(want, r), at: r.read_at, on: r.on, used: r.used, sha: r.sha256, why });
       } catch (e) {
         if (stop) return;
         if (/busy/i.test(e.message) && tries++ < 4) timer = setTimeout(go, 4000); // the controller answers one request at a time
@@ -62,6 +63,7 @@ export function MatchDialog({ Modal, ws, match, imported, editor, dirty, canSend
     same: "The controller runs exactly the logic this sheet shows.",
     stopped: "The controller holds exactly the logic this sheet shows, but the program is stopped.",
     different: imported ? "The program on the controller was changed after this sheet was made. The sheet shows the earlier program." : "The controller holds another program than the one this sheet compiles to: the sheet was changed and not sent, or the program was changed elsewhere.",
+    inconsistent: "The controller reports a size for this program, but its code reads empty. This is not proof of an empty slot: nothing is replaced or reconciled until a verified read. The last good copy is kept.",
     empty: "This program slot is empty on the controller.",
     unread: "The controller did not answer, so it is not known whether it runs this program.",
     unknown: "The controller was read, but this sheet gives no program to compare it with.",

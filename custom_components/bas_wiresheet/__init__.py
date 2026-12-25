@@ -515,7 +515,7 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         require_admin=False,
         config={"version": VERSION},
     )
-    for handler in (ws_sim_status, ws_sim_control, ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview, ws_t3_readback_check, ws_project_get, ws_project_save,
+    for handler in (ws_sim_status, ws_sim_control, ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview, ws_t3_readback_check, ws_project_get, ws_project_save, ws_program_versions,
                     ws_t3_send_preview, ws_t3_expose_status, ws_t3_expose_assign, ws_t3_expose_init, ws_t3_expose_set,
                     ws_t3_reconcile_apply, ws_list, ws_get, ws_validate, ws_save_draft, ws_import, ws_commit, ws_restore,
                     ws_deploy_preview, ws_deploy, ws_rollback, ws_target_status, ws_subscribe_live, ws_push_result,
@@ -1153,8 +1153,20 @@ async def ws_project_get(hass, connection, msg):
     programs = await hass.async_add_executor_job(project.index_programs, watch.data, states)
     sheets = await hass.async_add_executor_job(project.index_sheets, [(x["id"], copy.deepcopy(x["draft"])) for x in repo.all_sheets()])
     status = watch.status(_watch_devices(hass))
-    connection.send_result(msg["id"], {"organization": data["project"].data, "controllers": devices, "programs": programs, "sheets": sheets,
+    # what the alarm watch read last; None = not read, so the tree never says "no alarms" without a reading
+    alarms = {str(i): {"at": v["at"], "error": v["error"], "active": None if v["alarms"] is None else sum(1 for a in v["alarms"] if a["active"])}
+              for i, v in data["alarm_watch"].latest.items()}
+    connection.send_result(msg["id"], {"alarms": alarms, "organization": data["project"].data, "controllers": devices, "programs": programs, "sheets": sheets,
                                        "read_state": status["device_state"], "site": hass.config.location_name})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/program_versions", vol.Required("instance"): int,
+                                  vol.Required("slot"): vol.All(int, vol.Range(min=1, max=16))})
+@websocket_api.async_response
+async def ws_program_versions(hass, connection, msg):
+    """Stored copies of a program, newest first, with their listings. Reads no controller."""
+    rows = await hass.async_add_executor_job(hass.data[DOMAIN]["watch"].versions, msg["instance"], msg["slot"])
+    connection.send_result(msg["id"], {"instance": msg["instance"], "slot": msg["slot"], "versions": rows})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/project_save", vol.Required("organization"): dict,
@@ -2132,7 +2144,8 @@ async def ws_t3_program_state(hass, connection, msg):
         status = t3000_bacnet.describe_status(client.read_point(slot - 1))
         code = client.read_code(slot - 1)
         used = t3000_bacnet.code_used_length(code)
-        return {"program": slot, "on": status["on"], "used": used, "logic": t3000_import.logic_digest(code) if used else None,
+        return {"program": slot, "on": status["on"], "used": used, "metadata": status["bytes"], "readback": readback.classify(status["bytes"], code),
+                "sha256": hashlib.sha256(code[:used]).hexdigest() if used else None, "logic": t3000_import.logic_digest(code) if used else None,
                 **t3000_import.program_state(code), "read_at": time.time() * 1000}
 
     try:

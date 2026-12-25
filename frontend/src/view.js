@@ -4,7 +4,8 @@
 export const VIEW_DEFAULTS = {
   constants: "small", // inline: the value is written on the input it feeds · small: a pill · full: a normal block
   compact: true, minimap: true, highlight: true, snap: true, library: true, inspector: true, otherBlocks: false,
-  folders: false, // folders closed into one block each, or every block of the sheet
+  names: "names", // points by name, by address, or both
+  outlines: false, // a frame around the blocks of each section, on the whole sheet
   usedTerminals: true,
   byName: false, // a wire that would cross several others is shown by its name
 };
@@ -14,6 +15,7 @@ export function loadView(storage) {
     const v = JSON.parse(storage.getItem(VIEW_KEY) || "{}"), out = { ...VIEW_DEFAULTS };
     Object.keys(out).forEach((k) => { if (v && typeof v[k] === typeof out[k]) out[k] = v[k]; });
     if (!["inline", "small", "full"].includes(out.constants)) out.constants = VIEW_DEFAULTS.constants;
+    if (!["names", "addresses", "both"].includes(out.names)) out.names = VIEW_DEFAULTS.names;
     return out;
   } catch { return { ...VIEW_DEFAULTS }; }
 }

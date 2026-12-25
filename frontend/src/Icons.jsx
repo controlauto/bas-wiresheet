@@ -22,6 +22,7 @@ const P = {
   range_check: "M4 6h16M4 18h16M12 9v6M12 9l-2 2M12 9l2 2", alarm: bell, status_display: "M4 5h16v11H4zM9 20h6M12 16v4",
   heating_valve: "M4 8l8 5 8-5v9l-8-4-8 4zM12 13V6M9 5h6", cooling_valve: "M4 8l8 5 8-5v9l-8-4-8 4zM12 13V6M9 5h6", economizer: "M4 6h16M4 18h16M6 15l4-6M11 15l4-6M16 15l4-6", oa_reset: "M4 4v16h16M7 7l10 9", hx_steam: "M5 4h14v16H5zM8 8l8 4-8 4M3 8h2M19 16h2",
   lead_lag_pumps: pump, pump_dp_control: pump, fan_proof: fan, freeze_protection: "M12 3v18M4 7.5l16 9M20 7.5l-16 9M9 4l3 3 3-3M9 20l3-3 3 3", vav_reheat: "M3 7h12v10H3zM15 10l6-2v8l-6-2M7 14c1-2 0-3 1-5M11 14c1-2 0-3 1-5", duct_static_reset: "M3 7h18M3 17h18M7 12h9M13 9l3 3-3 3", sat_reset: sensor, hydronic_dp_reset: "M12 5a8 8 0 0 1 8 8H4a8 8 0 0 1 8-8zM12 13l3-4", filter_dp_alarm: "M7 4h10v16H7zM7 9l10-5M7 14l10-5M7 19l10-5",
+  site: "M4 20V8l8-4 8 4v12M4 20h16M9 20v-5h6v5M9 11h.01M15 11h.01", equipment: "M4 7h16v10H4zM8 7V4M16 7V4M8 17v3M16 17v3M9 12h6", shared: "M8 8h12v12H8zM4 16V4h12",
   folder: "M3 6h6l2 3h10v10H3z", sheet: "M4 5h16v14H4zM4 10h16M10 10v9", template: "M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z",
 };
 export function BlockIcon({ type }) {

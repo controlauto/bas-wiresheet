@@ -751,6 +751,8 @@ TOOLS: list[Tool] = [
     _t("list_monitors", BASE, "Trend log definitions of a controller.", INSTANCE, ("t3_monitors",), passthrough("t3_monitors")),
     _t("check_readback", BASE, "Read a program slot several times to settle an inconsistent readback (size recorded, code empty). Read only.", SLOT,
        ("t3_readback_check",), passthrough("t3_readback_check")),
+    _t("program_versions", BASE, "Stored copies of a program slot with their listings, newest first. Reads no controller.", SLOT,
+       ("program_versions",), passthrough("program_versions")),
     _t("project", BASE, "Controllers, equipment organization, and every program and sheet with the points it reads and writes, from stored copies.", {},
        ("project_get",), passthrough("project_get")),
     _t("program_watch", BASE, "Program Watch: stored versions, outside changes and which data is current.", {}, ("program_watch_status",), passthrough("program_watch_status")),

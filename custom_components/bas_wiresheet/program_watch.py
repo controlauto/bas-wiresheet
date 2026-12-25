@@ -58,6 +58,14 @@ class ProgramWatch:
                         "code": code, "read_at": s["read_at"]})
         return out
 
+    def versions(self, instance: int, slot: int) -> list[dict]:
+        s = (self.data["devices"].get(str(instance)) or {}).get(str(slot)) or {}
+        out = []
+        for v in reversed(s.get("versions") or []):
+            row = {k: v.get(k) for k in ("at", "used", "logic", "source")}
+            out.append({**row, "listing": "\n".join(_listing(bytes.fromhex(v["code_hex"]))) if v.get("code_hex") else ""})
+        return out
+
     def last_good(self, instance: int, slot: int) -> dict | None:
         """The newest stored copy with code of a slot, for display and recovery."""
         s = (self.data["devices"].get(str(instance)) or {}).get(str(slot)) or {}

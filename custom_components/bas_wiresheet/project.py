@@ -24,7 +24,7 @@ class ProjectConflict(Exception):
 
 
 def empty() -> dict:
-    return {"version": 0, "site": "", "project": "", "equipment": [], "folders": [], "sections": {}, "dismissed": []}
+    return {"version": 0, "site": "", "project": "", "equipment": [], "folders": [], "sections": {}, "dismissed": [], "library": []}
 
 
 def _text(v: Any, n: int = 80) -> str:
@@ -59,6 +59,14 @@ def clean(org: dict) -> dict:
         if isinstance(names, dict) and REF_RE.match(f"sheet:{sid}"):
             out["sections"][sid] = {_text(k, 40): _text(v) for k, v in names.items() if _text(v)}
     out["dismissed"] = [_text(x, 120) for x in org.get("dismissed") or [] if x][:500]
+    for f in (org.get("library") or [])[:200]:  # reusable groups of blocks: copied into a sheet, never run from here
+        if not isinstance(f, dict) or not ID_RE.match(str(f.get("id") or "")) or f["id"] in seen:
+            raise ValueError("Invalid function block")
+        blocks, wires = f.get("blocks"), f.get("wires")
+        if not isinstance(blocks, list) or not isinstance(wires, list) or not 1 <= len(blocks) <= 200 or not all(isinstance(x, dict) for x in [*blocks, *wires]):
+            raise ValueError("Invalid function block")
+        seen.add(f["id"])
+        out["library"].append({"id": f["id"], "name": _text(f.get("name")) or "Function", "description": _text(f.get("description"), 300), "blocks": blocks, "wires": wires})
     if len(json.dumps(out)) > MAX_BYTES:
         raise ValueError("The project organization is too large")
     return out

@@ -51,3 +51,40 @@ def test_the_tree_never_touches_sheets_or_the_controller(tmp_path):
         assert compiled in (after.get("code_hex"), after["sha256"])
 
     h.run(tmp_path, scenario)
+
+
+def test_function_blocks_are_checked_before_they_are_kept():
+    fn = {"id": "fn1", "name": " Fan  proof ", "blocks": [{"id": "a", "type": "and", "params": {}, "position": {"x": 0, "y": 0}}], "wires": []}
+    kept = project.clean(org(library=[fn]))["library"]
+    assert kept[0]["name"] == "Fan proof" and kept[0]["blocks"][0]["type"] == "and"
+    for bad in ({**fn, "id": "../x"}, {**fn, "blocks": "x"}):
+        with pytest.raises(ValueError):
+            project.clean(org(library=[bad]))
+
+
+def test_sections_and_notes_change_no_code(tmp_path):
+    async def scenario(lab):
+        plain = h.t3_sheet()
+        marked = copy.deepcopy(plain)
+        for i, b in enumerate(marked["blocks"]):
+            b.update(group=f"Section {i}", note="Checked on site", position={"x": 1000 - 50 * i, "y": 77 * i})
+        a, b = [(await lab.call("t3_compile", sheet=s)).result for s in (plain, marked)]
+        assert a["sha256"] == b["sha256"] and a["code_size"] == b["code_size"] if "code_size" in a else a["sha256"] == b["sha256"]
+
+    h.run(tmp_path, scenario)
+
+
+def test_stored_versions_and_alarms_need_no_controller_request(tmp_path):
+    async def scenario(lab):
+        n = lab.controller.requests
+        lab.data["alarm_watch"].latest[h.INSTANCE] = {"at": 1.0, "error": None, "alarms": [{"active": True}, {"active": False}]}
+        assert (await lab.call("project_get")).result["alarms"][str(h.INSTANCE)]["active"] == 1
+        lab.data["alarm_watch"].latest[h.INSTANCE] = {"at": 1.0, "error": "timeout", "alarms": None}
+        assert (await lab.call("project_get")).result["alarms"][str(h.INSTANCE)]["active"] is None
+        code = tc.compile_source("10 VAR1 = 5").hex() if isinstance(tc.compile_source("10 VAR1 = 5"), bytes) else None
+        lab.data["watch"].data["devices"][str(h.INSTANCE)] = {"2": {"versions": [{"at": "2026-01-01", "used": 20, "code_hex": code}, {"at": "2026-01-02", "used": 0}]}}
+        got = (await lab.call("program_versions", instance=h.INSTANCE, slot=2)).result["versions"]
+        assert [v["at"] for v in got] == ["2026-01-02", "2026-01-01"] and got[0]["listing"] == "" and (code is None or "VAR1 = 5" in got[1]["listing"])
+        assert lab.controller.requests == n
+
+    h.run(tmp_path, scenario)
