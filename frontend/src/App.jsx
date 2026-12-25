@@ -1198,6 +1198,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
 
   // ---- persistence ----
   useEffect(() => { if (sheetId && opened) wb.setLastView(sheetId, main === "code" ? "code" : folders ? "sections" : "full"); }, [sheetId, main, folders]); // eslint-disable-line
+  useEffect(() => { if (!sheetId || !opened) return undefined; const h = setTimeout(() => wb.setPlace(sheetId, placeNow()), 1200); return () => clearTimeout(h); }, [sheetId, main, folders, openFn]); // eslint-disable-line -- a reload returns to the same view
   // every save names the draft version it was edited from: a draft changed meanwhile (other tab or operator) is not
   // overwritten; the operator keeps the local changes and chooses Reload or Save as Copy
   const draftVersion = info && info.id === sheetId ? info.draft_version : undefined;
@@ -1758,7 +1759,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
             {imported && <button className="btn primary" onClick={() => setDialog({ kind: "editable" })} title="Make an editable copy of this generated sheet that can be sent to the controller" data-testid="make-editable">Make Editable…</button>}
             {!imported && <button className="btn" onClick={() => setDialog({ kind: "t3compile" })} data-testid="t3-compile">Compile</button>}
             <button className="btn" disabled={sheetLocked || !t3Instance} title="Program status on the controller: start, stop, remove, send" onClick={() => setDialog({ kind: "t3upload" })} data-testid="t3-upload">Controller…</button>
-            {!imported && <button className="btn send" disabled={sheetLocked || mode !== MODE.EDIT || errors.length > 0 || (match && match.kind === "inconsistent")} title={errors.length ? "Fix validation errors first" : match && match.kind === "inconsistent" ? "Blocked: the readback of this slot is inconsistent" : "Preview first: the draft is compiled, the slot is read and the difference is shown"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller…</button>}
+            {!imported && <button className="btn send" disabled={sheetLocked || mode !== MODE.EDIT || errors.length > 0} title={errors.length ? "Fix validation errors first" : match && match.kind === "inconsistent" ? "The readback of this slot is inconsistent. The review refuses it until Check Readback confirms that the code is lost" : "Preview first: the draft is compiled, the slot is read and the difference is shown"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller…</button>}
           </>}
         </div>
         {rescue && rescue.id === sheetId && <div className="rescue" data-testid="rescue"><b>Unsaved work was found</b> from {fmtTime(rescue.at)}.{rescue.newer ? " The saved draft was changed after it, so putting it back would replace those changes when you save." : ""}<button className="btn sm" onClick={restoreWork} data-testid="rescue-restore">Put It Back</button><button className="btn sm" onClick={dropWork} data-testid="rescue-drop">Discard It</button></div>}

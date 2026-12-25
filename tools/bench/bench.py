@@ -22,7 +22,7 @@ from custom_components.bas_wiresheet import t3000_bacnet as tb  # noqa: E402
 from custom_components.bas_wiresheet import t3000_import as imp  # noqa: E402
 from custom_components.bas_wiresheet import t3000_toolchain as tc  # noqa: E402
 
-PAGE = """<!doctype html><meta charset=utf-8><title>Bench</title><style>html,body{margin:0;height:100%;background:#0a0e14}</style>
+PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Bench</title><style>html,body{margin:0;height:100%;background:#0a0e14}</style>
 <bas-wiresheet-panel></bas-wiresheet-panel><script type=module>
 import "/panel.js";
 const as = new URLSearchParams(location.search).get("as") || "admin"; // ?as=viewer: a user who may only look

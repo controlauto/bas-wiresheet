@@ -20,6 +20,15 @@ export function folderName(text) {
  * handles, from the top of their node). Sources stand next to the first node that uses them. Returns {id: {x, y}}.
  */
 export function layoutColumns(items, links, { gapX = 90, gapY = 16, pull = true, fit = null } = {}) {
+  if (fit) { // many nodes without a wire make a grid below the others, in the order of the program, not one tall column
+    const tied = new Set(links.flatMap((l) => [l.a, l.b])), loose = items.filter((n) => !tied.has(n.id) && !n.col);
+    if (loose.length > 5) {
+      const rest = items.filter((n) => !loose.includes(n)), pos = rest.length ? layoutColumns(rest, links, { gapX, gapY, pull, fit }) : {}, w = Math.max(...loose.map((n) => n.w)) + gapX, h = loose.reduce((t, n) => t + n.h + gapY, 0) / loose.length, k = Math.max(2, Math.min(loose.length, Math.round(Math.sqrt((loose.length * h * fit.w) / (fit.h * w)))));
+      const x0 = Math.max(0, ...rest.filter((n) => n.col === "first").map((n) => n.w + gapX)); let y = Math.max(0, ...rest.filter((n) => !n.col).map((n) => pos[n.id].y + n.h + 40));
+      for (let i = 0; i < loose.length; i += k) { const row = loose.slice(i, i + k); row.forEach((n, j) => { pos[n.id] = { x: x0 + j * w, y }; }); y += Math.max(...row.map((n) => n.h)) + gapY; }
+      const end = x0 + k * w; rest.filter((n) => n.col === "last").forEach((n) => { pos[n.id].x = Math.max(pos[n.id].x, end); }); return pos;
+    }
+  }
   const by = new Map(items.map((n) => [n.id, n])), ins = new Map(items.map((n) => [n.id, []])), outs = new Map(items.map((n) => [n.id, []]));
   links.forEach((l) => { if (by.has(l.a) && by.has(l.b) && l.a !== l.b) { ins.get(l.b).push(l); outs.get(l.a).push(l); } });
   const col = new Map(), busy = new Set();

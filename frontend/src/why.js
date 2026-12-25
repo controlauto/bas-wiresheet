@@ -38,7 +38,7 @@ export function why(env, id, port = null, depth = 0, seen = new Set(), given = n
 /** The end of the chain in one line: the values that decided it. */
 export function leaves(n, out = []) { if (!n) return out; const real = n.children.filter((c) => c.type !== "constant"); if (!real.length || n.type === "compare") { if (!out.some((x) => x.id === n.id && x.port === n.port)) out.push(n); } else real.forEach((c) => leaves(c, out)); return out; }
 
-const CAUSE = [["Safety and interlocks", /FREEZE|SMOKE|TRIP|SAFETY|INTERLOCK|HIGH ?LIMIT|LOW ?LIMIT|E-?STOP|\bHLS?\b|\bLLS?\b/i], ["Alarms and faults", /ALARM|FAULT|\bALM\b|FAIL/i], ["Manual overrides", /MANUAL|OVERRIDE|\bOVRD?\b|\bHAND\b|\bHOA\b/i], ["Proof", /PROOF|STATUS|RUNNING|FEEDBACK|\bSTS?\b|\bAFS\b|\bDP ?SW/i], ["Enable conditions", /ENABLE|\bENAB?\b|\bOCC|SCHED|PERMIT|PERMISS|START|\bREQ|CALL/i]];
+const CAUSE = [["Safety and interlocks", /FREEZE|SMOKE|TRIP|SAFETY|INTERLOCK|HIGH ?LIMIT|LOW ?LIMIT|E-?STOP|\bHLS?\b|\bLLS?\b/i], ["Alarms and faults", /ALARM|FAULT|\bALM\b|FAIL/i], ["Manual overrides", /MANUAL|OVERRIDE|\bOVRD?\b|\bHAND\b|\bHOA\b/i], ["Proof", /PROOF|STATUS|RUNNING|FEEDBACK|\bSTS?\b|\bAFS\b|\bDP ?SW/i], ["Enable conditions", /ENAB|\bEN\b|\bOCC|SCHED|PERMIT|PERMISS|START|\bREQ|CALL/i]];
 /** The values of the chain by what they are, told from their names only. A value whose name says nothing is left out. */
 export function causes(root) {
   const seen = new Set(), all = []; const go = (n, d) => { const k = `${n.id}|${n.port}`; if (seen.has(k)) return; seen.add(k); if (d && n.type !== "constant") all.push(n); n.children.forEach((c) => go(c, d + 1)); }; go(root, 0);

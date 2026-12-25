@@ -17,7 +17,11 @@ const SECTION_TAB = { CAL: "SCH" };
 export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Approvals, Modal, TemplateDialog, NewDialog, blankSheet, setTheme, warning }) {
   const editor = boot.role === "editor", hassRef = useRef(hass); hassRef.current = hass;
   const ws = useCallback((m) => hassRef.current.callWS(m), []);
-  const [w, setW] = useState(() => { try { return W.load(window.localStorage); } catch { return W.blank(); } });
+  const [kept, setW] = useState(() => { try { return W.load(window.localStorage); } catch { return W.blank(); } });
+  // on a phone the panes at both sides start closed and lie over the sheet; what is stored for a wide screen stays
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 760), [slim, setSlim] = useState({ tree: false, right: false });
+  useEffect(() => { const f = () => setNarrow(window.innerWidth < 760); window.addEventListener("resize", f); return () => window.removeEventListener("resize", f); }, []);
+  const w = useMemo(() => (narrow ? { ...kept, panels: { ...kept.panels, ...slim } } : kept), [kept, slim, narrow]);
   const [data, setData] = useState(null), [sheets, setSheets] = useState([]), [org, setOrg] = useState(emptyOrg()), [err, setErr] = useState(null);
   const [outlines, setOutlines] = useState({}), [dirty, setDirty] = useState(() => new Set()), [names, setNames] = useState(() => { try { return JSON.parse(window.localStorage.getItem(NAMES) || "{}") || {}; } catch { return {}; } });
   const [where, setWhere] = useState(null), [target, setTarget] = useState(null), [hist, setHist] = useState(W.history), [reveal, setReveal] = useState(null);
@@ -25,7 +29,7 @@ export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Ap
   const [preset, setPreset] = useState({}); // what the points page was asked to show
   const discard = useRef(null), stash = useRef(new Map()), hereRef = useRef(null), seq = useRef(0);
   const notify = (msg, kind = "ok") => { setToast({ msg, kind }); setTimeout(() => setToast(null), 5000); };
-  useEffect(() => { try { W.save(window.localStorage, w); } catch { /* blocked */ } }, [w]);
+  useEffect(() => { try { W.save(window.localStorage, kept); } catch { /* blocked */ } }, [w]);
 
   useEffect(() => { if (setTheme) setTheme(w.theme); }, [w.theme]); // eslint-disable-line
   const reload = useCallback(async () => {
@@ -44,7 +48,7 @@ export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Ap
   const tree = useMemo(() => (data ? buildTree({ data, sheets, org, outlines, dirty }) : []), [data, sheets, org, outlines, dirty]);
   const tab = w.tabs.find((t) => t.key === w.active) || null;
   LEVELS.yellow = Math.min(w.panels.memYellow, w.panels.memOrange); LEVELS.orange = Math.max(w.panels.memYellow, w.panels.memOrange);
-  const setPanel = useCallback((k, v) => setW((o) => ({ ...o, panels: { ...o.panels, [k]: typeof v === "function" ? v(o.panels[k]) : v } })), []);
+  const setPanel = useCallback((k, v) => (narrow && (k === "tree" || k === "right") ? setSlim((o) => ({ tree: false, right: false, [k]: typeof v === "function" ? v(o[k]) : v })) : setW((o) => ({ ...o, panels: { ...o.panels, [k]: typeof v === "function" ? v(o.panels[k]) : v } }))), [narrow]);
   const nameOf = (go) => (go.tab === "sheet" ? (sheets.find((s) => s.id === go.id) || { name: go.id }).name : go.tab === "equipment" ? (org.equipment.find((e) => e.id === go.id) || { name: "Equipment" }).name : go.tab === "controller" ? ((data && data.controllers.find((c) => c.instance === go.instance)) || { name: `Controller ${go.instance}` }).name : go.tab === "program" ? `PRG${go.slot} · ${go.instance}` : TITLES[go.tab] || go.tab);
 
   /* ---- going places ---- */
@@ -171,8 +175,8 @@ export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Ap
     : tab.tab === "functions" ? <FunctionLibrary wb={wb} editor={editor} /> : tab.tab === "templates" ? <div className="app"><div className="wb-empty"><b>Program templates</b><span>A template makes new sheets. It never changes a controller.</span>{editor && <button className="btn primary" onClick={() => setDialog({ kind: "template" })}>New from Template…</button>}</div></div> : null;
 
   const goTree = (g, n) => { // the preferred first view of a program
-    const eq = w.openAs === "overview" && n && n.type === "program" && org.equipment.find((e) => e.members.includes(n.ref)); if (eq && !(tab && tab.key === `equipment:${eq.id}`)) { open({ tab: "equipment", id: eq.id }); return; } open(g); };
-  return <div className={`wb ${focus ? "focus" : ""} theme-${w.theme} density-${w.density}`} data-testid="workbench">
+    const eq = w.openAs === "overview" && n && n.type === "program" && org.equipment.find((e) => e.members.includes(n.ref)); if (eq && !(tab && tab.key === `equipment:${eq.id}`)) { open({ tab: "equipment", id: eq.id }); return; } setSlim({ tree: false, right: false }); open(g); };
+  return <div className={`wb ${focus ? "focus" : ""} ${narrow ? "narrow" : ""} theme-${w.theme} density-${w.density}`} data-testid="workbench">
     {warning}
     <div className="wb-body">
       {!focus && w.panels.tree && data && <><div className="wb-tree" style={{ width: w.panels.treeWidth }}>

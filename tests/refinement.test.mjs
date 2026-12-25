@@ -62,5 +62,5 @@ test("simulation tests: expected against actual, with a power cycle", () => {
 test("light theme: grounds become light, text dark, and text on a solid color stays", () => {
   const lum = (h) => [1, 3, 5].reduce((s, i, k) => s + parseInt(h.slice(i, i + 2), 16) * [0.3, 0.59, 0.11][k], 0);
   assert.ok(lum(lightColor("0d1117")) > 225); assert.ok(lum(lightColor("e6edf3")) < 70); assert.equal(lightColor("0d1117cc").slice(7), "cc");
-  assert.match(lightCss(".a { background: var(--accent); color: #111; }"), /color: #111/); assert.doesNotMatch(lightCss(".b { background: #111; }"), /#111/);
+  assert.match(lightCss(".a { background: var(--accent); color: #111; }"), /color: #111/); assert.doesNotMatch(lightCss(".b { background: #111; }"), /#111/); assert.doesNotMatch(lightCss(":host { --pane2: #1b2430; }"), /1b2430/); assert.match(lightCss(".fp-tab { color: #fff; }"), /#fff/);
 });
