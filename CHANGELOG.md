@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.20.1
+
+**Names of points everywhere.** Several places showed only the address (`VAR25`) although the controller has a label for it.
+
+- Blocks show the name in the title, and the address with the controller's label below it, also on blocks that set a point. A point
+  that has none says *no label*, so it is clear that the name is missing in the controller and not in the sheet.
+- Listings, Control Basic beside the sheet, stored copies, the recovery wizard, references and connected programs name the points of each line.
+- Names that only repeat the address, such as *Object 35* or *IN 5*, no longer hide the label of the controller.
+- A point table that the controller did not answer is asked again, and the names read before are used meanwhile.
+
 ## 0.20.0
 
 **Recover Last Good Program.** A controller can lose the code of a program and still report its size. Such a slot was already blocked;
