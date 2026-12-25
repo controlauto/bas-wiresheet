@@ -112,6 +112,18 @@ async def main(port: int, extra: str | None):
             r = await lab.call("save_draft", sheet=copy.deepcopy(await request.json()), create=True)
             return web.json_response(r, dumps=lambda x: json.dumps(x, default=str))
 
+        async def lose(_request):  # program 2 of the second controller loses its code (again), its record stays ON
+            b.code[1][:] = bytes(2000)
+            b.points[1][:] = tb.status_with(bytes(b.points[1]), on=True)
+            b.on[1] = True
+            lab.data["watch"].data.get("checks", {}).clear()
+            await seed(lab, [a, b])
+            return web.json_response({"ok": True})
+
+        async def forget(_request):  # the confirmation of a Check Readback expires
+            lab.data.get("t3_code_lost", {}).clear()
+            return web.json_response({"ok": True})
+
         app = web.Application(client_max_size=2 ** 26)
         panel = ROOT / "custom_components" / "bas_wiresheet" / "frontend" / "bas-wiresheet-panel.js"
         app.router.add_get("/", lambda r: web.Response(text=PAGE, content_type="text/html"))
@@ -120,6 +132,8 @@ async def main(port: int, extra: str | None):
         app.router.add_get("/writes", lambda r: web.json_response({"code": len(a.writes) + len(b.writes), "points": len(a.point_writes) + len(b.point_writes), "tables": len(a.table_writes) + len(b.table_writes)}))
         app.router.add_post("/ws", ws)
         app.router.add_post("/sheet", test)
+        app.router.add_post("/lose", lose)
+        app.router.add_post("/forget", forget)
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", port).start()

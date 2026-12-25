@@ -741,11 +741,13 @@ def logic_digest(code: bytes) -> str:
     return hashlib.sha256(_mask_intervals(code, base) + repr(names).encode() + struct.pack("<H", timers)).hexdigest()
 
 
-def _mask_intervals(code: bytes, base: int) -> bytes:
-    """The byte code with each INTERVAL's 4-byte countdown zeroed: the controller rewrites it while the program runs."""
-    body = code[2:2 + base]
-    if INTERVAL not in body:
-        return body
+INTERVAL_NEW = struct.pack("<i", -123456789)  # T3000's LONGTIMETEST: the countdown of a program that has not run yet
+
+
+def _interval_countdowns(code: bytes, base: int) -> list[int] | None:
+    """Where each INTERVAL keeps its 4-byte countdown in the code. None: the program could not be followed to the end."""
+    if INTERVAL not in code[2:2 + base]:
+        return []
     seen: list[int] = []
     try:
         try:
@@ -754,11 +756,52 @@ def _mask_intervals(code: bytes, base: int) -> bytes:
             timers = {}
         _statements(code, 2, 2 + base, timers, 0, _locals(code), seen)
     except (Unsupported, IndexError, struct.error, KeyError):
+        return None
+    return seen
+
+
+def _mask_intervals(code: bytes, base: int) -> bytes:
+    """The byte code with each INTERVAL's 4-byte countdown zeroed: the controller rewrites it while the program runs."""
+    body = code[2:2 + base]
+    seen = _interval_countdowns(code, base)
+    if not seen:
         return body
     out = bytearray(body)
     for at in seen:
         out[at - 2:at + 2] = bytes(4)
     return bytes(out)
+
+
+def fresh_image(code: bytes) -> bytes | None:
+    """The same program as it is right after a load: every instruction byte stays, and only what a running program writes
+    into its own code area (INTERVAL countdowns, timer states and counts, local values) goes back to the compiler's
+    initial value. None when those places cannot be told apart from the program."""
+    if not _used(code):
+        return None
+    base = code[0] | code[1] << 8
+    spots = _interval_countdowns(code, base)
+    if spots is None:
+        return None
+    try:
+        timers, local = _timer_table(code), _locals(code)
+    except (Unsupported, IndexError, struct.error):
+        return None
+    out = bytearray(code)
+    for at in spots:
+        out[at:at + 4] = INTERVAL_NEW
+    pos = 2 + base + 3
+    size = code[pos] | code[pos + 1] << 8
+    end = 0
+    for at, v in local.items():  # at: 1-based place of the value in the table
+        width = {0x85: 2, 0x86: 1}.get(v["kind"], 4)
+        out[pos + 2 + at:pos + 2 + at + width] = bytes(width)
+        end = at + width + len(v["name"]) + 1
+    if end != size:
+        return None
+    pos += 2 + size
+    for key in timers:
+        out[pos + 2 + key - 1:pos + 2 + key + 4] = bytes(5)
+    return bytes(out[:pos + 2 + (code[pos] | code[pos + 1] << 8)])
 
 
 def _walk_targets(stmts: list[Stmt], out: set[str]) -> None:

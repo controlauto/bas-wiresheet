@@ -107,6 +107,9 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
   with a backward GOTO, are reported and stay editable as Control Basic. Local variables are available as blocks on T3000 sheets.
 - **Send to Controller**: one step from a T3000 sheet — saves a revision, compiles, shows the change against the
   controller, then loads or replaces the program, verifies it, keeps a backup and starts it.
+- **Recover Last Good Program**: when a controller reports a program but returns no code, the last good copy is validated with T3000's
+  compiler and put back after a typed confirmation, then read back and left stopped. *Program Recovery Center* shows all controllers:
+  [docs/program-recovery.md](docs/program-recovery.md).
 - **Controller faceplates** (*Controller Inputs* and *Controller Outputs*): the controller drawn as terminal strips with
   the point label, live value, status light and hand/auto switch per terminal, plus its ports (Ethernet, COM0-COM2 with
   mode and baud rate) and status lights. Wire straight to a terminal: a wire from an input terminal reads that input, a

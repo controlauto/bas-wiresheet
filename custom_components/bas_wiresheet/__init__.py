@@ -40,7 +40,7 @@ from .const import (
 from . import t3000, t3000_alarms, t3000_bacnet, t3000_basic, t3000_import, t3000_points, t3000_policy, t3000_settings, t3000_sim, t3000_snapshot, t3000_tables, t3000_toolchain
 from .controller_tools import AlarmWatch, SnapshotStore
 from .t3000_policy import make_guard
-from . import exposure, mapping, program_build, program_watch, project, protection, readback, slots
+from . import exposure, mapping, program_build, program_watch, project, protection, readback, recovery, slots
 from .mcp_tools import policy as mcp_policy
 from .program_watch import ProgramWatch
 from .sheet_runner import SheetRunner
@@ -515,7 +515,8 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         require_admin=False,
         config={"version": VERSION},
     )
-    for handler in (ws_sim_status, ws_sim_control, ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview, ws_t3_readback_check, ws_project_get, ws_project_save, ws_program_versions,
+    for handler in (ws_sim_status, ws_sim_control, ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview, ws_t3_readback_check, ws_recovery_status, ws_recovery_versions, ws_recovery_validate,
+                    ws_recovery_preview, ws_recovery_apply, ws_recovery_result, ws_recovery_export, ws_project_get, ws_project_save, ws_program_versions,
                     ws_t3_send_preview, ws_t3_expose_status, ws_t3_expose_assign, ws_t3_expose_init, ws_t3_expose_set,
                     ws_t3_reconcile_apply, ws_list, ws_get, ws_validate, ws_save_draft, ws_import, ws_commit, ws_restore,
                     ws_deploy_preview, ws_deploy, ws_rollback, ws_target_status, ws_subscribe_live, ws_push_result,
@@ -579,6 +580,19 @@ def _require_editor(hass, connection, msg) -> bool:
         return False
     if _role(hass, connection.user) != "editor":
         connection.send_error(msg["id"], "unauthorized", "Editor permission is required for this action")
+        return False
+    return True
+
+
+def _require_person(hass, connection, msg, what: str) -> bool:
+    """A decision that belongs to a person in the Home Assistant interface: never an MCP agent, never an access token."""
+    user = connection.user
+    if user is None or getattr(connection, "bas_mcp", False) or mcp_policy.is_agent(hass.data[DOMAIN]["conf"], user.id):
+        connection.send_error(msg["id"], "unauthorized", f"An MCP agent cannot {what}")
+        return False
+    token = hass.auth.async_get_refresh_token(connection.refresh_token_id) if connection.refresh_token_id else None
+    if token is None or token.token_type != "normal":
+        connection.send_error(msg["id"], "unauthorized", f"Use the Home Assistant interface: access tokens cannot {what}")
         return False
     return True
 
@@ -1165,6 +1179,15 @@ async def ws_project_get(hass, connection, msg):
     watch, repo = data["watch"], _repo(hass)
     states = repo.slot_states()
     programs = await hass.async_add_executor_job(project.index_programs, watch.data, states, watch.verification)
+    readable = _recovery_devices(hass)
+
+    def recoveries():
+        for row in programs:
+            if row["instance"] in readable:
+                r = _recovery_row(hass, row["instance"], row["slot"], readable[row["instance"]])
+                row["recovery"] = {k: r[k] for k in ("state", "state_label", "indicator", "available", "recovery")}
+
+    await hass.async_add_executor_job(recoveries)
     drafts = [(x["id"], copy.deepcopy(x["draft"])) for x in repo.all_sheets()]
     sheets = await hass.async_add_executor_job(project.index_sheets, drafts)
     notes = data.get("compiled", {})
@@ -1246,12 +1269,7 @@ async def ws_mcp_decide(hass, connection, msg):
     if not _require_editor(hass, connection, msg):
         return
     user = connection.user
-    if user is None or mcp_policy.is_agent(hass.data[DOMAIN]["conf"], user.id):
-        connection.send_error(msg["id"], "unauthorized", "An MCP agent cannot approve operations")
-        return
-    token = hass.auth.async_get_refresh_token(connection.refresh_token_id) if connection.refresh_token_id else None
-    if token is None or token.token_type != "normal":
-        connection.send_error(msg["id"], "unauthorized", "Approve from the Home Assistant interface: access tokens cannot approve")
+    if not _require_person(hass, connection, msg, "approve operations"):
         return
     from .mcp_tools import server
     store = server.store(hass.data[DOMAIN])
@@ -1328,22 +1346,25 @@ def _program_export_zip(instance: int, name: str, programs: list[dict], source: 
         for p in programs:
             code = p["code"]
             if not code:
-                meta["programs"].append({"program": p["slot"], "empty": True})
+                meta["programs"].append({"program": p["slot"], **({"code_missing_in_controller": True, "no_stored_copy": True} if p.get("code_missing") else {"empty": True})})
                 continue
             image = code.ljust(t3000_bacnet.CODE_SIZE, b"\0")
             listing = t3000_toolchain.decompile(image)
             safe = _listing_is_safe(image, listing)
             z.writestr(f"PRG{p['slot']:02d}.txt", listing.replace("\r\n", "\n").replace("\n", "\r\n").encode("latin-1", "replace"))
             meta["programs"].append({"program": p["slot"], "description": p.get("description", ""), "label": p.get("label", ""), "on": p.get("on"),
+                                     **({"code_missing_in_controller": True, "copy_at": p.get("copy_at")} if p.get("code_missing") else {}),
                                      "bytes": len(code), "sha256": hashlib.sha256(code).hexdigest(), "logic": t3000_import.logic_digest(image),
                                      "listing_compiles_to_same_logic": safe, "code_hex": code.hex()})
         unsafe = [x["program"] for x in meta["programs"] if x.get("listing_compiles_to_same_logic") is False]
         z.writestr("programs.json", json.dumps(meta, indent=1))
+        missing = [x["program"] for x in meta["programs"] if x.get("code_missing_in_controller")]
         z.writestr("README.txt", (
             f"T3000 programs of controller {instance} ({name}), {source}, exported {meta['exported_at']} by BAS Wire Sheet.\r\n\r\n"
             "PRGnn.txt: program text for the T3000 program editor (open the program in T3000, Load File, then Send).\r\n"
             "Loading a text file changes only that program; it never touches inputs, outputs, variables, schedules or users.\r\n"
             "programs.json: description, label, ON/OFF, size, SHA-256 and the exact byte code of each program.\r\n\r\n"
+            + (f"NOTE: the controller returned no code for programs {', '.join(map(str, missing))}; {'their last good copy is included' if source != 'read from the controller' else 'they are not in this file: export the stored copies instead'}.\r\n\r\n" if missing else "")
             + (f"WARNING: programs {', '.join(map(str, unsafe))}: T3000's listing does not compile back to the same logic "
                "(it drops brackets around AND/OR groups or divisors). Do not load those .txt files into a controller; "
                "use BAS Wire Sheet's Restore or the byte code in programs.json instead.\r\n" if unsafe else
@@ -1366,7 +1387,8 @@ async def ws_program_export(hass, connection, msg):
         if msg["source"] == "controller":
             raw = await _t3_run(hass, instance, cfg, _read_all(instance))
             programs = [{"slot": i + 1, "on": st["on"], "description": st["description"], "label": st["label"],
-                         "code": code[:t3000_bacnet.code_used_length(code)]} for i, (st, code) in enumerate(raw)]
+                         "code": code[:t3000_bacnet.code_used_length(code)],
+                         "code_missing": readback.classify(st["bytes"], code) == readback.INCONSISTENT} for i, (st, code) in enumerate(raw)]
             source = "read from the controller"
         else:
             programs = hass.data[DOMAIN]["watch"].latest(instance)
@@ -2480,6 +2502,8 @@ async def ws_t3_readback_check(hass, connection, msg):
         return
     instance, slot = msg["instance"], msg["slot"]
     reads: list[dict] = []
+    store, watch = hass.data[DOMAIN].setdefault("t3_code_lost", {}), hass.data[DOMAIN]["watch"]
+    store.pop((instance, slot), None)  # an earlier answer does not outlive a check that fails now
     try:
         cfg = _t3_require(hass, instance)
         for n in range(readback.READS):
@@ -2487,14 +2511,15 @@ async def ws_t3_readback_check(hass, connection, msg):
                 await asyncio.sleep(readback.PAUSE_S)
             reads.append(await _t3_run(hass, instance, cfg, lambda c: readback.read_once(c, instance, slot)))
     except T3_ERRORS as err:
+        if not isinstance(err, T3AccessError):
+            await watch.note_check(instance, slot, {"state": "communication_error", "metadata": None, "reads": len(reads), "message": str(err)[:200]})
         connection.send_error(msg["id"], "t3000", f"Read {len(reads) + 1} of {readback.READS} failed: {err}")
         return
     result = readback.verdict(reads)
-    store = hass.data[DOMAIN].setdefault("t3_code_lost", {})
-    store.pop((instance, slot), None)
     if result["state"] == readback.CODE_LOST:
         store[(instance, slot)] = (time.monotonic(), t3000_bacnet.stable_status(bytes.fromhex(reads[-1]["status_hex"])).hex())
     last = reads[-1]
+    await watch.note_check(instance, slot, {"state": result["state"], "metadata": last["bytes"], "reads": len(reads), "message": result["message"]})
     check = await _observe(hass, instance, slot, {"on": last["on"], "logic": last["logic"], "used": last["used"], "metadata": last["bytes"], "source": "readback_check",
                                                   "inconsistent": result["state"] in (readback.INCONSISTENT, readback.CODE_LOST)
                                                   or (result["state"] == readback.UNSTABLE and any(r["state"] == readback.INCONSISTENT for r in reads))})
@@ -2937,6 +2962,9 @@ async def ws_t3_code_check(hass, connection, msg):
             locks(client)
             current = client.read_code(slot - 1)
             if not t3000_bacnet.code_used_length(current):
+                size = t3000_bacnet.describe_status(client.read_point(slot - 1))["bytes"]
+                if size:
+                    raise t3000_bacnet.UploadRefused(f"{readback.message(slot, size)}. Use Recover Last Good Program")
                 raise t3000_bacnet.UploadRefused(f"Program {slot} is empty; use a T3000 sheet and Load Program")
             status = t3000_bacnet.describe_status(client.read_point(slot - 1))
             review = _t3_review_change(current, msg["source"], guard, status, cfg.get("allow_editing_physical_outputs", False),
@@ -3430,6 +3458,326 @@ def _transfer_text(o: dict, rev, slot: int, result: dict, start_error: str | Non
     if o["start"] == "failed":
         return f"{what} loaded and verified, but it did not start ({start_error}); it is {o['status']}. The previous program is kept"
     return f"{what} sent and verified, {o['status']}"
+
+
+# ---------------- Recover Last Good Program ----------------
+# For a slot whose record still gives a program size while its code reads empty. The source is a stored copy of Program
+# Watch, never a sheet. Everything before recovery_apply only reads; apply needs a person, a fresh Check Readback, an
+# unexpired preview and the typed text, writes that one program, reads it back and leaves it stopped.
+
+RECOVERY_SLOT = {vol.Required("instance"): int, vol.Required("slot"): vol.All(int, vol.Range(min=1, max=16))}
+RECOVERY_VERSION = {**RECOVERY_SLOT, vol.Optional("version"): str}
+
+
+def _recovery_devices(hass) -> dict[int, dict]:
+    out = {}
+    for d in t3000.list_devices(hass, hass.data[DOMAIN]["conf"].get("t3000", {})):
+        cfg = _t3_effective(hass, d["instance"]) or {}
+        if cfg.get("allow_program_read"):
+            out[d["instance"]] = {"name": d.get("name") or f"Controller {d['instance']}", "model": _t3_model(hass, d["instance"]), "slots": cfg.get("program_write_slots", [])}
+    return out
+
+
+def _recovery_row(hass, instance: int, slot: int, dev: dict) -> dict:
+    """What is known about one slot, from stored records only. Runs in the executor."""
+    watch, repo = hass.data[DOMAIN]["watch"], _repo(hass)
+    tgt = slots.target(instance, slot)
+    entry, check = watch.entry(instance, slot) or {}, watch.verification(instance, slot, repo.slot_states().get(tgt))
+    last_check = watch.last_check(instance, slot)
+    if last_check and last_check["at"] < (entry.get("good_at") or 0):
+        last_check = None  # code was read after it: it says nothing about a loss since then
+    state = recovery.slot_state(check, last_check)
+    size = check["metadata"]
+    best = None
+    if check["blocked"]:
+        best = recovery.recommend(watch.recovery_versions(instance, slot, repo.program_backups(tgt)), size)
+        good = best and {k: best[k] for k in ("id", "at", "used", "logic", "sha256", "source")}
+    else:
+        v = next((v for v in reversed(entry.get("versions") or []) if v.get("code_hex")), None)
+        good = v and {"id": None, **{k: v.get(k) for k in ("at", "used", "logic", "source")}, "sha256": hashlib.sha256(bytes.fromhex(v["code_hex"])).hexdigest()}
+    fresh = _code_lost(hass, instance, slot)
+    done = next(iter(repo.recoveries(instance, slot)), None)
+    if done and done["status"] == recovery.IN_PROGRESS:
+        text = "in progress"
+    elif done and done["status"] != recovery.VERIFIED and (state != "verified" or recovery.when_ms(done.get("finished_at")) > (check["read_at"] or 0)):
+        text = "failed"
+    else:
+        text = "verified" if done and done["status"] == recovery.VERIFIED and not check["blocked"] else "available" if best else "none"
+    seen = [t for t in (entry.get("good_at"), None if check["blocked"] or not check["used"] else check["read_at"]) if t]
+    label, colour = recovery.STATES[state]
+    return {"instance": instance, "controller": dev["name"], "model": dev["model"], "slot": slot, "description": entry.get("description", ""),
+            "label": entry.get("label", ""), "state": state, "state_label": label, "indicator": colour, "verification": check,
+            "reported_size": size, "code_size": None if check["used"] is None else 0 if check["blocked"] else check["used"],
+            "running": (entry.get("last_seen") or entry).get("on") if entry else None, "last_good_read_at": max(seen) if seen else (good or {}).get("at"),
+            "last_good": good or None, "logic_verified": bool(best) if check["blocked"] else state == "verified", "size_match": recovery.size_matches(best, size),
+            "available": bool(best), "eligibility": recovery.eligibility(state, best, last_check, bool(fresh), slot in dev["slots"]),
+            "check": last_check, "recovery": text, "last_recovery": done}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/recovery_status", vol.Optional("instance"): int,
+                                  vol.Optional("slot"): vol.All(int, vol.Range(min=1, max=16))})
+@websocket_api.async_response
+async def ws_recovery_status(hass, connection, msg):
+    """Health of every program slot and whether a lost program can be recovered. Stored records only: reads no controller."""
+    devices, watch = _recovery_devices(hass), hass.data[DOMAIN]["watch"]
+    known = {(int(i), int(s)) for i, rows in watch.data["devices"].items() for s in rows}
+    known |= {(int(t.split(":")[1]), int(t.split(":")[2])) for t in _repo(hass).slot_states() if t.startswith("t3000:")}
+    want = [(i, s) for i, s in sorted(known) if i in devices and msg.get("instance") in (None, i) and msg.get("slot") in (None, s)]
+    rows = await hass.async_add_executor_job(lambda: [_recovery_row(hass, i, s, devices[i]) for i, s in want])
+    connection.send_result(msg["id"], {"programs": rows, "controllers": [{"instance": i, "name": d["name"], "model": d["model"]} for i, d in devices.items()],
+                                       "check_valid_s": readback.TTL_S})
+
+
+async def _recovery_source(hass, instance: int, slot: int, version_id: str | None) -> tuple[dict, list[dict], dict | None, dict]:
+    """(row, versions, recommended, chosen). Raises when there is nothing to recover from."""
+    devices = _recovery_devices(hass)
+    if instance not in devices:
+        raise T3AccessError(f"Program access is not enabled for device {instance}")
+    watch, backups = hass.data[DOMAIN]["watch"], _repo(hass).program_backups(slots.target(instance, slot))
+    row = await hass.async_add_executor_job(_recovery_row, hass, instance, slot, devices[instance])
+    rows = await hass.async_add_executor_job(watch.recovery_versions, instance, slot, backups)
+    best = recovery.recommend(rows, row["reported_size"])
+    chosen = best if version_id is None else next((v for v in rows if v["id"] == version_id), None)
+    if chosen is None:
+        raise T3AccessError("There is no complete stored copy of this program" if version_id is None else "This stored copy no longer exists; open the versions again")
+    return row, rows, best, chosen
+
+
+def _recovery_version(v: dict, best: dict | None, size: int | None) -> dict:
+    return {**{k: x for k, x in v.items() if k != "code_hex"}, "recommended": bool(best) and v["id"] == best["id"], "size_match": recovery.size_matches(v, size) if v["usable"] else None,
+            "diff": recovery.difference(best, v) if best and v["id"] != best["id"] and v["listing"] else []}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/recovery_versions", **RECOVERY_SLOT})
+@websocket_api.async_response
+async def ws_recovery_versions(hass, connection, msg):
+    """Stored copies of a slot, each with what it is and how it differs from the last good program. Reads no controller."""
+    instance, slot = msg["instance"], msg["slot"]
+    devices = _recovery_devices(hass)
+    if instance not in devices:
+        connection.send_error(msg["id"], "t3000", f"Program access is not enabled for device {instance}")
+        return
+    repo, watch = _repo(hass), hass.data[DOMAIN]["watch"]
+    row = await hass.async_add_executor_job(_recovery_row, hass, instance, slot, devices[instance])
+    rows = await hass.async_add_executor_job(watch.recovery_versions, instance, slot, repo.program_backups(slots.target(instance, slot)))
+    best = recovery.recommend(rows, row["reported_size"])
+    out = [_recovery_version(v, best, row["reported_size"]) for v in rows]
+    short = lambda v: v and {k: v[k] for k in ("id", "at", "used", "kind", "sha256", "source", "by")}  # noqa: E731
+    connection.send_result(msg["id"], {
+        "program": row, "versions": out, "recommended": best["id"] if best else None,
+        # six different things that are easy to take for one another
+        "records": {"controller_state": {k: row[k] for k in ("state", "state_label", "reported_size", "code_size", "running")} | {"at": row["verification"]["read_at"]},
+                    "last_successful_read": row["last_good_read_at"], "last_good_copy": short(best),
+                    "previous_deployed": short(next((v for v in rows if v["origin"] == "panel_backup"), None)),
+                    "seed_programs": [short(v) for v in rows if v["kind"] == recovery.SEED], "recovery_history": repo.recoveries(instance, slot)[:20]}})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/recovery_validate", **RECOVERY_VERSION})
+@websocket_api.async_response
+async def ws_recovery_validate(hass, connection, msg):
+    """Prove what a stored copy is: compile, decompile and recompile, digests, size, points written, locks. The controller
+    is only read, for its equipment and safety locks."""
+    if not _require_editor(hass, connection, msg):
+        return
+    try:
+        row, _rows, best, v = await _recovery_source(hass, msg["instance"], msg["slot"], msg.get("version"))
+        result = await _recovery_validate(hass, row, v)
+    except T3_ERRORS as err:
+        connection.send_error(msg["id"], "t3000", str(err))
+        return
+    result.pop("image")
+    connection.send_result(msg["id"], {**result, "version": _recovery_version(v, best, row["reported_size"]), "program": row})
+
+
+async def _recovery_validate(hass, row: dict, v: dict) -> dict:
+    instance, slot = row["instance"], row["slot"]
+    result = await hass.async_add_executor_job(recovery.validate, v, instance, slot, row["model"], row["reported_size"])
+    checks = result["checks"]
+    try:
+        cfg = _t3_require(hass, instance, slot)
+        checks.append({"key": "slot", "label": "Program slot", "result": "pass", "detail": f"Program {slot} is enabled for writing"})
+        if result["image"]:
+            locks = _lock_check(hass, instance, slot, result["image"])
+
+            def read(client):
+                if client.identify() != instance:
+                    raise t3000_bacnet.UploadRefused("Wrong controller at this address")
+                locks(client)
+
+            await _t3_run(hass, instance, cfg, read)
+            checks.append({"key": "locks", "label": "Equipment and safety locks", "result": "pass", "detail": "No locked equipment or newly written safety point"})
+    except T3AccessError as err:
+        checks.append({"key": "slot", "label": "Program slot", "result": "fail", "detail": str(err)})
+    except T3_ERRORS as err:
+        checks.append({"key": "locks", "label": "Equipment and safety locks", "result": "fail", "detail": str(err)})
+    result["ok"] = result["image"] is not None and not any(c["result"] == "fail" for c in checks)
+    return result
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/recovery_preview", **RECOVERY_VERSION})
+@websocket_api.async_response
+async def ws_recovery_preview(hass, connection, msg):
+    """Exactly what a recovery would write. Reads the controller; writes nothing. A preview asked through MCP carries no
+    token: only a person continues, in the panel."""
+    if not _require_editor(hass, connection, msg):
+        return
+    instance, slot = msg["instance"], msg["slot"]
+    try:
+        row, _rows, best, v = await _recovery_source(hass, instance, slot, msg.get("version"))
+        if not row["eligibility"]["eligible"]:
+            connection.send_error(msg["id"], "not_eligible", row["eligibility"]["reason"])
+            return
+        result = await _recovery_validate(hass, row, v)
+        image = result.pop("image")
+        if not result["ok"]:
+            why = "; ".join(f"{c['label']}: {c['detail']}" for c in result["checks"] if c["result"] == "fail")
+            connection.send_error(msg["id"], "not_valid", f"This copy cannot be loaded. {why}")
+            return
+        cfg, lost = _t3_require(hass, instance, slot), _code_lost(hass, instance, slot)
+        plan, blank = await _t3_run(hass, instance, cfg, lambda c: t3000_bacnet.plan_upload(c, instance, slot, cfg["program_write_slots"], image, code_lost=lost))
+        if any(blank):  # the check found no code at all: anything else is another situation
+            raise t3000_bacnet.UploadRefused("The controller returns code in this slot now. Run Check Readback again")
+    except T3_ERRORS as err:
+        connection.send_error(msg["id"], "t3000", str(err))
+        return
+    status = t3000_bacnet.describe_status(bytes.fromhex(plan.old_status))
+    if not status["bytes"]:
+        connection.send_error(msg["id"], "not_eligible", "The slot is empty now: there is nothing to recover")
+        return
+    ttl = int(min(PREVIEW_TTL_S, readback.TTL_S - (time.monotonic() - hass.data[DOMAIN]["t3_code_lost"][(instance, slot)][0])))
+    reply = {**result, "program": row, "version": _recovery_version(v, best, row["reported_size"]), "expires_in_s": ttl, "confirm": recovery.confirm_text(slot),
+             "before": {"description": status["description"], "on": status["on"], "bytes": status["bytes"], "code": 0},
+             "after": {"description": status["description"], "on": False, "bytes": t3000_bacnet.run_size(len(image)), "code": len(image), "sha256": plan.new_sha, "logic": v["logic"]},
+             "writes": [f"Program {slot}: ON/OFF set to OFF", f"Program {slot}: {len(image)} bytes of code in {plan.packets} packet{'' if plan.packets == 1 else 's'}",
+                        f"Program {slot}: size in its record ({t3000_bacnet.run_size(len(image))} bytes)"],
+             "not_written": ["Other programs", "Inputs, outputs and variables", "Schedules", "PID loops", "Network settings", "Alarms"]}
+    if getattr(connection, "bas_mcp", False):
+        await _repo(hass).add_audit({"by": _user_label(connection), "action": "recovery_prepared", "target": slots.target(instance, slot), "ok": True,
+                                     "detail": f"Program {slot}: recovery of the copy of {v['at']} reviewed through MCP; nothing was written"})
+        reply["next"] = "Only an operator can recover the program: BAS Wire Sheet > Program Recovery Center, with the typed confirmation. MCP cannot do it."
+    else:
+        token = secrets.token_urlsafe(18)
+        plans = hass.data[DOMAIN].setdefault("t3_recovery", {})
+        for old in [k for k, p in plans.items() if p["expires"] < time.time()]:
+            del plans[old]
+        plans[token] = {"user": connection.user.id if connection.user else None, "expires": time.time() + ttl, "instance": instance, "slot": slot,
+                        "plan": plan, "image": image, "blank": blank, "version": v}
+        reply["token"] = token
+    connection.send_result(msg["id"], reply)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/recovery_apply", vol.Required("token"): str, vol.Required("confirm"): str})
+@websocket_api.async_response
+async def ws_recovery_apply(hass, connection, msg):
+    """Load the reviewed copy into the slot that lost its code, read it back and leave the program stopped."""
+    if not _require_editor(hass, connection, msg) or not _require_person(hass, connection, msg, "recover a program"):
+        return
+    plans = hass.data[DOMAIN].setdefault("t3_recovery", {})
+    p = plans.get(msg["token"])
+    if not p or p["expires"] < time.time() or p["user"] != connection.user.id:
+        connection.send_error(msg["id"], "plan_required", "The preview expired, was already used, belongs to another user or was lost in a restart; preview the recovery again")
+        return
+    instance, slot, plan, image, v = p["instance"], p["slot"], p["plan"], p["image"], p["version"]
+    if not _confirmed(hass, msg["confirm"], recovery.confirm_text(slot)):
+        connection.send_error(msg["id"], "confirm", f"Type {recovery.confirm_text(slot)} to confirm")
+        return
+    del plans[msg["token"]]
+    old = bytes.fromhex(plan.old_status)
+    try:  # everything the preview relied on, as it is now
+        cfg = _t3_require(hass, instance, slot)
+        if _code_lost(hass, instance, slot) != t3000_bacnet.stable_status(old).hex():
+            raise T3AccessError("The slot was read again or its Check Readback expired; preview the recovery again")
+        _row, _rows, _best, now = await _recovery_source(hass, instance, slot, v["id"])
+        if now["sha256"] != v["sha256"] or not now["usable"]:
+            raise T3AccessError("The stored copy changed after the preview; preview the recovery again")
+        locks = _lock_check(hass, instance, slot, image)
+    except T3_ERRORS as err:
+        connection.send_error(msg["id"], "preview_stale", f"Nothing was written: {err}")
+        return
+    note: dict[str, Any] = {"checks": [], "error": None}
+
+    def send(client):
+        try:
+            locks(client)
+            others = recovery.other_records(client, slot)
+            result = t3000_bacnet.apply_upload(client, plan, image, p["blank"], plan.token)
+        except Exception as err:
+            note["error"] = str(err)
+            raise
+        if result.get("ok"):
+            try:
+                note["checks"] = recovery.verify_written(client, instance, slot, image, others)
+                bad = [c["label"] for c in note["checks"] if c["result"] == "fail"]
+            except Exception as err:  # noqa: BLE001 - written, and nobody can say what the slot holds
+                bad = [str(err)]
+            if bad:
+                return {"ok": False, "restored": False, "error": f"The program was written but not verified: {'; '.join(bad)}", "restore_error": "Not attempted"}
+        return result
+
+    repo, by = _repo(hass), _user_label(connection)
+    source = {k: v[k] for k in ("id", "at", "used", "logic", "sha256", "origin")}
+    try:  # the record of the slot is all the controller still had; it goes with the recovery, the history is not touched
+        rid = await repo.begin_recovery({"by": by, "instance": instance, "slot": slot, "source": source, "previous_status_hex": plan.old_status,
+                                         "previous_code": "none returned by the controller"})
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "record", f"Nothing was written: the recovery could not be recorded ({err})")
+        return
+    hass.data[DOMAIN]["t3_code_lost"].pop((instance, slot), None)
+    try:
+        res = await _transfer(hass, connection, msg, cfg, send, instance=instance, slot=slot, sheet_id=None, rev=None, content=None, sha=plan.new_sha,
+                              logic=v["logic"], used=len(image), previous=p["blank"], previous_status=plan.old_status, keep_program_backup=False,
+                              start_requested=False, action="program_recovery", by=by)
+    except Exception as err:
+        await repo.end_recovery(rid, {"status": recovery.STATE_UNKNOWN, "written": None, "error": f"The recovery did not finish: {err}"})
+        raise
+    if res is None:
+        await repo.end_recovery(rid, {"status": recovery.FAILED, "written": False, "error": f"Nothing was written: {note['error'] or 'refused before the first write'}"})
+        return
+    status = recovery.VERIFIED if res["ok"] else recovery.FAILED if res["transfer"] == "restored" else recovery.STATE_UNKNOWN
+    if res["ok"]:
+        after = {**t3000_bacnet.describe_status(old), "bytes": t3000_bacnet.run_size(len(image)), "on": False}
+        await hass.data[DOMAIN]["watch"].recovered(instance, slot, image, after)
+    rec = await repo.end_recovery(rid, {"status": status, "written": True, "checks": note["checks"], "error": res.get("error")})
+    connection.send_result(msg["id"], {**res, "recovery": {**rec, "headline": recovery.HEADLINES[status]}})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/recovery_result", vol.Optional("recovery_id"): str, vol.Optional("instance"): int,
+                                  vol.Optional("slot"): vol.All(int, vol.Range(min=1, max=16))})
+@callback
+def ws_recovery_result(hass, connection, msg):
+    """Recorded recoveries, newest first, with their verification. Reads no controller."""
+    rows = [r for r in _repo(hass).recoveries(msg.get("instance"), msg.get("slot")) if msg.get("recovery_id") in (None, r["id"])]
+    connection.send_result(msg["id"], {"recoveries": [{**r, "headline": recovery.HEADLINES[r["status"]]} for r in rows[:100]]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/recovery_export", vol.Required("instance"): int,
+                                  vol.Optional("slot"): vol.All(int, vol.Range(min=1, max=16))})
+@websocket_api.async_response
+async def ws_recovery_export(hass, connection, msg):
+    """Zip of every verified stored copy of a program or of a whole controller. Works while the controller returns no code."""
+    import base64
+    instance, devices = msg["instance"], _recovery_devices(hass)
+    if instance not in devices:
+        connection.send_error(msg["id"], "t3000", f"Program access is not enabled for device {instance}")
+        return
+    watch, repo = hass.data[DOMAIN]["watch"], _repo(hass)
+    found = sorted(int(s) for s in watch.data["devices"].get(str(instance), {}) if msg.get("slot") in (None, int(s)))
+
+    def make():
+        groups = []
+        for s in found:
+            row = _recovery_row(hass, instance, s, devices[instance])
+            rows = watch.recovery_versions(instance, s, repo.program_backups(slots.target(instance, s)))
+            groups.append((row, rows, recovery.recommend(rows, row["reported_size"])))
+        return recovery.export_zip(instance, devices[instance]["name"], groups, datetime.now(UTC).isoformat())
+
+    data, count = await hass.async_add_executor_job(make)
+    if not count:
+        connection.send_error(msg["id"], "no_backup", "There is no verified copy to export yet")
+        return
+    part = f"-PRG{msg['slot']:02d}" if msg.get("slot") else ""
+    connection.send_result(msg["id"], {"filename": f"{instance}{part}-recovery-{datetime.now(UTC).strftime('%Y%m%d-%H%M')}.zip",
+                                       "zip_b64": base64.b64encode(data).decode(), "copies": count})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_upload_apply", vol.Required("token"): str})

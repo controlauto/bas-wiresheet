@@ -95,6 +95,13 @@ second time. Long operations (backup, restore) return a job; follow them with `b
 History records who asked, who approved and what the read-back confirmed. Pending previews do not survive a restart of
 Home Assistant; an interrupted transfer is shown as *not verified* after the restart.
 
+## Lost programs
+
+`bas_get_recovery_status`, `bas_list_recovery_versions`, `bas_check_program_readback`, `bas_validate_recovery`, `bas_preview_program_recovery` and
+`bas_get_recovery_result` diagnose a program whose code the controller lost and prepare its recovery. They write nothing. The preview has
+no token, and there is no operation to approve: an operator recovers the program in *Program Recovery Center* with the typed
+confirmation. The panel command refuses MCP requests, agent accounts and access tokens. See [program-recovery.md](program-recovery.md).
+
 ## Example session
 
 Ask Claude, for instance:

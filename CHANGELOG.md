@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.20.0
+
+**Recover Last Good Program.** A controller can lose the code of a program and still report its size. Such a slot was already blocked;
+now the program can be put back from the copies of Program Watch, on any supported TEMCO controller. See
+[the recovery guide](docs/program-recovery.md).
+
+- A five-step wizard: diagnose, select source, validate, preview, verification. It needs a *Check Readback* in the last 10 minutes and the
+  typed text `RECOVER PROGRAM n`. The program stays stopped until an operator starts it.
+- The stored byte code is loaded as it is. T3000's compiler must prove the same logic first. Timer counts and local values start from
+  zero, as after any load.
+- Seed programs, empty, incomplete and damaged copies, and copies of another controller or slot are recognized and refused.
+- **Program Recovery Center** (*Tools*) for all controllers, signs with words in the project tree, stored copies with their
+  differences, a recovery history, and a ZIP export that works while the controller returns no code.
+- Six MCP tools to diagnose and prepare. None recovers a program: a person does that in the panel.
+
+Changed
+- New stored copies carry their controller, slot and SHA-256. The newest control program is never dropped from the history.
+- A failed *Check Readback* voids an earlier one. The confirmed loss of a program is still shown after a restart.
+- The previous version offered by the MCP tool `restore_previous_program` says when it is only a seed program.
+
+Fixed
+- *Export Stored Programs* left out programs whose code was missing in the controller although a good copy was stored.
+- Loading a program over lost code could be refused because a status byte that the firmware changes by itself was compared.
+- Editing a program with lost code said that the slot was empty.
+
 ## 0.19.1
 
 Refines the workbench. The sheet format, stored sheets, sheet ids and deployment history do not change.

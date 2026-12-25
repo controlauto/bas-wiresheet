@@ -1,6 +1,6 @@
 // Browser regression of the workbench against tools/bench/bench.py (made-up site, simulated controllers).
 //   PLAYWRIGHT=<playwright package folder> CHROME=<chrome> node tools/bench/ui_test.cjs [part] [screenshot folder]
-// Parts: navigate, edit, wires, arrange, simulate, view, sizes. Without a part all of them run, one after the other.
+// Parts: navigate, edit, wires, arrange, view, simulate, refine, recover, recoverfail, sizes. Without a part all of them run, one after the other.
 const assert = require("node:assert/strict"), path = require("node:path");
 const { chromium } = require(process.env.PLAYWRIGHT || "playwright"), URL = process.env.BENCH || "http://127.0.0.1:18919/";
 const [, , part = "all", shots = ""] = process.argv;
@@ -23,7 +23,7 @@ const PARTS = {
   async navigate(browser) {
     const before = await writes(), sheet = async () => { const s = (await call({ type: "bas_wiresheet/get", sheet_id: EDIT })).draft, b = await call({ type: "bas_wiresheet/t3_compile", sheet: s }); return [JSON.stringify(s), b.sha256]; }, was = await sheet();
     const { p, t, crumbs, open, menu, shot, end } = await session(browser);
-    if (await p.locator(".tr.t-equipment").count() === 0) { await t("tree-suggest-all").click(); assert.match(await p.locator(".sg").first().innerText(), /program name/); await shot("suggested-equipment"); await t("suggest-accept").click(); }
+    if (!(await call({ type: "bas_wiresheet/project_get" })).organization.equipment.length) { await t("tree-suggest-all").click(); assert.match(await p.locator(".sg").first().innerText(), /program name/); await shot("suggested-equipment"); await t("suggest-accept").click(); }
     if (!(await p.locator('[data-testid="tree-c:900001"][aria-expanded="true"]').count())) await p.locator('[data-testid="tree-c:900001"] .tr-x').click();
     const eq = p.locator(".tr.t-equipment", { hasText: "AHU-1" }).first(); await eq.click(); assert.ok(!(await crumbs()).endsWith("AHU-1"), "one click never leaves the page"); await eq.dblclick(); await until(async () => (await crumbs()).endsWith("AHU-1"), "equipment page"); await shot("equipment-overview");
     await p.locator('[data-testid="eq-program:900001:3"] .eq-secs button', { hasText: "Economizer" }).dblclick(); await until(async () => /PRG3/.test(await crumbs()), "program"); await p.waitForTimeout(1200); await shot("full-wire-sheet");
@@ -77,7 +77,7 @@ const PARTS = {
   async arrange(browser) {
     const before = await writes(), { p, t, open, menu, shot, end } = await session(browser), org = async () => (await call({ type: "bas_wiresheet/project_get" })).organization; let answer = "yes", asked = "";
     p.on("dialog", (d) => { asked = d.message(); answer === null ? d.dismiss() : d.accept(answer); });
-    if (await p.locator(".tr.t-equipment").count() === 0) { await t("tree-suggest-all").click(); await t("suggest-accept").click(); }
+    if (!(await call({ type: "bas_wiresheet/project_get" })).organization.equipment.length) { await t("tree-suggest-all").click(); await t("suggest-accept").click(); }
     if (!(await p.locator('[data-testid="tree-c:900001"][aria-expanded="true"]').count())) await p.locator('[data-testid="tree-c:900001"] .tr-x').click();
     // rename, move a program to another equipment and back, pin a favorite: the sheets stay as they are
     const drafts = async () => JSON.stringify((await call({ type: "bas_wiresheet/project_get" })).sheets.map((s) => [s.id, s.instance, s.slot, s.blocks])), was = await drafts(), eq = (n) => p.locator(".tr.t-equipment", { hasText: n }).first();
@@ -120,6 +120,31 @@ const PARTS = {
     await p.reload(); await t("breadcrumbs").waitFor(); await open("replace-lost"); await t("t3-send").click(); await p.waitForTimeout(1500); assert.equal(await t("send-confirm").count(), 0); assert.ok(!(await t("send-apply").count()) || (await t("send-apply").isDisabled()), "refused before the check"); await shot("lost-slot-refused"); await p.locator(".modal-h .btn").click();
     const r = await call({ type: "bas_wiresheet/t3_readback_check", instance: 900002, slot: 2 }); await t("t3-send").click(); await t("send-confirm").waitFor({ timeout: 15000 }); assert.ok(await t("send-apply").isDisabled()); await t("send-typed").fill("yes"); assert.ok(await t("send-apply").isDisabled()); await t("send-typed").fill("REPLACE PROGRAM 2"); assert.ok(await t("send-apply").isEnabled()); await shot("lost-slot-confirm");
     assert.equal(await writes(), before, "nothing was written"); await end();
+  },
+  async recover(browser) { // 0.20.0: warning, stored copies, Recovery Center and the five steps, on a simulated controller
+    const lose = () => fetch(`${URL}lose`, { method: "POST" }); await lose(); const before = await writes(), I = 900002;
+    { const { t, menu, end } = await session(browser, undefined, "viewer"); await menu("nav-tools", "view-recovery"); await t(`rc-row-${I}-2`).waitFor(); assert.equal(await t(`rc-recover-${I}-2`).count(), 0); await t(`rc-row-${I}-2`).getByRole("button", { name: "Details" }).click(); await t("inconsistent-note").waitFor(); await until(() => t("recover-open").isDisabled(), "a viewer cannot recover"); assert.ok(await t("check-readback").isDisabled()); await end(); }
+    const { p, t, crumbs, open, menu, shot, end } = await session(browser);
+    await menu("nav-tools", "view-recovery"); await t(`rc-row-${I}-2`).waitFor(); assert.match(await t(`rc-row-${I}-2`).innerText(), /Inconsistent Readback[\s\S]*Recovery Available/); await t("rc-filter-inconsistent").click(); assert.equal(await p.locator('[data-testid^="rc-row-"]').count(), 1); await t("rc-filter-none").click(); await t("rc-none").waitFor(); await t("rc-filter-all").click(); await shot("recovery-center");
+    // the tree says it with a sign and a word, and its menu goes there
+    await t("tree-filter").selectOption("recovery"); const node = p.locator('[data-testid*="program:900002:2"]').first(); await node.waitFor(); assert.match(await node.locator('[data-testid="mark-inconsistent"]').innerText(), /≠[\s\S]*Inconsistent/); await node.click({ button: "right" }); await t("tree-recover").waitFor(); await t("tree-details").click(); assert.match(await crumbs(), /PRG2/); await t("tree-filter").selectOption("");
+    await t("inconsistent-note").waitFor(); assert.match(await t("inconsistent-note").innerText(), /Device instance[\s\S]*Size the controller reports[\s\S]*Code that can be read[\s\S]*Last successful read[\s\S]*Last good copy[\s\S]*Logic verification[\s\S]*Recovery eligibility[\s\S]*Execution/); await shot("recovery-warning");
+    await t("compare-versions").click(); await t("versions-dialog").waitFor(); await t("rc-mode-listing").click(); assert.match(await t("versions-dialog").innerText(), /Current controller state[\s\S]*Seed programs/); await shot("recovery-versions"); await p.locator(".modal-h .btn").click();
+    { const got = p.waitForEvent("download"); await t("export-recovery").click(); assert.match((await got).suggestedFilename(), /900002-PRG02-recovery-.*\.zip/); }
+    // the steps: no way forward without a check, a valid copy and the typed text
+    await t("recover-open").click(); await t("recover-wizard").waitFor(); await t("rc-eligibility").waitFor(); assert.ok(await t("rc-next").isDisabled()); await t("rc-check").click(); await until(() => t("rc-next").isEnabled(), "the check allows it", 15000); await shot("recovery-1-diagnose");
+    await t("rc-next").click(); assert.match(await t("rc-versions").innerText(), /Last good copy/); await shot("recovery-2-source"); await t("rc-next").click(); await t("rc-valid").waitFor({ timeout: 15000 }); assert.match(await t("rc-valid").innerText(), /can be loaded/); assert.equal(await t("rc-check-compile").getAttribute("data-result"), "pass"); await shot("recovery-3-validate");
+    await t("rc-next").click(); await t("rc-change").waitFor({ timeout: 15000 }); assert.ok(await t("rc-apply").isDisabled()); await t("rc-typed").fill("yes"); assert.ok(await t("rc-apply").isDisabled()); assert.equal(await writes(), before, "nothing was written before the confirmation"); await t("rc-typed").fill("RECOVER PROGRAM 2"); await shot("recovery-4-preview");
+    assert.ok(await p.locator(".modal-b").last().evaluate((e) => e.scrollWidth <= e.clientWidth + 1), "the preview fits its window"); await t("rc-apply").click(); await t("rc-result").waitFor({ timeout: 30000 }); assert.equal(await t("rc-result").getAttribute("data-status"), "verified"); assert.match(await t("rc-result").innerText(), /RECOVERY VERIFIED[\s\S]*It is stopped/); await shot("recovery-5-verification");
+    await t("rc-details").click(); await until(async () => !(await t("inconsistent-note").count()), "the warning is gone"); const now = await call({ type: "bas_wiresheet/t3_program_read", instance: I, slot: 2 }); assert.ok(now.used > 0 && !now.status.on, "loaded and stopped"); await open("Diagnostics");
+    await menu("nav-tools", "view-recovery"); await until(async () => /RECOVERY VERIFIED/.test(await t("rc-history").first().innerText()), "in the history"); await menu("nav-tools", "tools-prefs"); await t("pref-theme").selectOption("light"); await p.locator(".modal-h .btn").click(); await shot("recovery-center-light"); await end(); await lose();
+    { const { p: q, t: u, open: o, end: e } = await session(browser, { width: 480, height: 900 }); await u("nav-tools").click(); await u("view-recovery").click(); await u("recovery-center").waitFor(); assert.ok(await q.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "no sideways scroll on a phone"); await e(); void o; }
+  },
+  async recoverfail(browser) { // a preview that went stale: a clear message and nothing written
+    const I = 900002; await fetch(`${URL}lose`, { method: "POST" }); const before = await writes();
+    const { p, t, menu, shot, end } = await session(browser); const to4 = async () => { await menu("nav-tools", "view-recovery"); await t(`rc-recover-${I}-2`).click(); await t("rc-eligibility").waitFor(); if (await t("rc-next").isDisabled()) { await t("rc-check").click(); await until(() => t("rc-next").isEnabled(), "checked", 15000); } await t("rc-next").click(); await t("rc-next").click(); await t("rc-valid").waitFor({ timeout: 15000 }); await t("rc-next").click(); await t("rc-change").waitFor({ timeout: 15000 }); };
+    await to4(); await call({ type: "bas_wiresheet/t3_readback_check", instance: I, slot: 2 }); await fetch(`${URL}lose`, { method: "POST" }); // changed after the preview
+    await fetch(`${URL}forget`, { method: "POST" }); await t("rc-typed").fill("RECOVER PROGRAM 2"); await t("rc-apply").click(); await t("rc-error").waitFor(); assert.match(await t("rc-error").innerText(), /preview the recovery again/i); assert.equal(await t("rc-result").count(), 0); await shot("recovery-stale"); await t("rc-restart").click(); await until(() => t("rc-next").isDisabled(), "a new check is needed"); assert.equal(await writes(), before); await end();
   },
   async sizes(browser) {
     for (const [w, h] of [[1366, 768], [1920, 1080], [2560, 1440]]) {
