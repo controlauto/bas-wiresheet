@@ -48,8 +48,7 @@ def fill(controller, programs, labels):
         kind, index = name.rstrip("0123456789"), int(name.lstrip("INOUTVAR"))
         row = controller.tables[{"OUT": 1, "IN": 2, "VAR": 3}[kind]][index - 1]
         row[: len(label[:19])] = label[:19].encode()
-        at = {"OUT": 19, "IN": 21, "VAR": 21}[kind]
-        row[at: at + 8] = label.replace(" ", "")[:8].encode().ljust(8, b"\0")
+        row[21:29] = label.replace(" ", "")[:8].encode().ljust(8, b"\0")
 
 
 async def seed(lab, controllers, watch_only=False):

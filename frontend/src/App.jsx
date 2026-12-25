@@ -24,6 +24,7 @@ import { InWords } from "./InWords.jsx";
 import { BlockIcon } from "./Icons.jsx";
 import { FolderNode, TagNode, FrameNode } from "./Folders.jsx";
 import { folderName, canvasView, realEnd, arrangeView, arrangeSheet, framesOf, snap } from "./folders.js";
+import { given, shortText } from "./names.js";
 import { glyph, portY, folderPortY, folderRows, HEAD, SUB } from "./glyph.js";
 import { plainLabel, closesLoop } from "./view.js";
 import { assignments, codeMap } from "./codemap.js";
@@ -89,8 +90,11 @@ function fmtPortValue(o) {
 
 /* ======================= block node ======================= */
 /** What the second line of a block says: the kind of block when the title is a name, then its number, address or setting. */
-function subOf(b, def, title) {
+function subOf(b, def, title, c = {}) {
   const p = b.params || {};
+  // a point: its address, then the controller's label when the title is another name, or that the controller has none
+  const at = /^t3_(read|write)$/.test(b.type) ? String(p.point || "").toUpperCase() : b.assign && !/^L:/.test(b.assign) ? String(b.assign) : "";
+  if (at) { const l = c.pointTag ? c.pointTag(at) : null, kind = title === def.label ? "" : def.label; return { kind: b.assign ? "" : kind, what: [title.toUpperCase().includes(at) ? "" : at, l === "" ? "no label" : l && !title.toUpperCase().includes(l.toUpperCase()) ? l : "", b.assign && Array.isArray(b.seq) ? `line ${b.seq[0]}` : ""].filter(Boolean).join(" · ") }; }
   const what = { t3_read: p.point ? String(p.point).toUpperCase() : "No point selected", t3_write: p.point ? String(p.point).toUpperCase() : "No point selected", compare: `A ${OP_TEXT[p.op] || ">"} B`,
     modbus_read: `ID ${p.slave} · ${MB_SHORT[p.register_type] || p.register_type} ${p.address}`, modbus_write: `ID ${p.slave} · ${MB_SHORT[p.register_type] || p.register_type} ${p.address}`,
     entity_input: p.entity_id || "No entity selected", constant: constantText(b), cb_local_read: p.name, cb_local_write: p.name, cb_unmapped: p.code, alarm: p.severity, edge: p.edge }[b.type];
@@ -99,7 +103,7 @@ function subOf(b, def, title) {
 /** The shape of a block: what it shows, its size and where its ports are (glyph.js). */
 function glyphOf(b, c) {
   const def = c.catalog.blocks[b.type]; if (!def) return null;
-  const title = blockTitle(b, def, c, b.id), sub = subOf(b, def, title.text), issues = c.issuesByBlock[b.id] || [], wireAt = (p) => c.wiredIn.has(`${b.id}:${p}`);
+  const title = blockTitle(b, def, c, b.id), sub = subOf(b, def, title.text, c), issues = c.issuesByBlock[b.id] || [], wireAt = (p) => c.wiredIn.has(`${b.id}:${p}`);
   const idle = c.view.compact ? foldedInputs(def.inputs, (p) => wireAt(p) || issues.some((i) => i.port === p)) : [], open = c.unfolded.has(b.id);
   const macro = def.macro ? def.params.slice(0, 3).map((p) => ({ id: `p:${p.id}`, label: p.label.split(" (")[0], set: String((b.params || {})[p.id] ?? p.default) })) : [];
   return { ...glyph(b, def, { title: title.text, sub: sub.kind || sub.what ? "1" : "", folded: open ? [] : idle, canFold: open && idle.length > 0, macro, controller: !!c.t3Instance }), sub: sub.kind || sub.what ? sub : null, none: title.none, folded: !open && idle.length > 0 };
@@ -338,9 +342,8 @@ function pointName(points, point) {
   if (!points || !point) return null;
   const r = points.find((x) => `${x.category}${x.index}` === String(point).toUpperCase());
   if (!r) return null;
-  // the controller label, or its description when the label is still the default point name (e.g. OUT7 "Supply Fan")
-  const own = (t) => t && String(t).trim() && String(t).trim().toUpperCase() !== String(point).toUpperCase() ? String(t).trim() : null;
-  return own(r.label) || own(r.description) || null;
+  // the name in Home Assistant, or the description when the name only repeats the address (OUT7, Object 35)
+  return given(r.label) || given(r.description);
 }
 const MB_SHORT = { holding: "HR", input_register: "IR", coil: "Coil", discrete_input: "DI", holding_float_abcd: "HR float ABCD", holding_float_cdab: "HR float CDAB",
   holding_float_badc: "HR float BADC", holding_float_dcba: "HR float DCBA", input_float_abcd: "IR float ABCD", input_float_cdab: "IR float CDAB",
@@ -847,7 +850,7 @@ const Editor = React.memo(function Editor({ hass, boot, wb, target }) {
   // point tables needed on this sheet: IN and OUT for faceplates, plus the kinds its point blocks use (for their labels)
   const tableKinds = useMemo(() => {
     const k = new Set(hasPanel ? ["IN", "OUT"] : []);
-    (sheet ? sheet.blocks : []).forEach((b) => { const m = (b.type === "t3_read" || b.type === "t3_write") && /^(IN|OUT|VAR)\d+$/i.exec(String((b.params || {}).point || "")); if (m) k.add(m[1].toUpperCase()); });
+    (sheet ? sheet.blocks : []).forEach((b) => { const m = (b.type === "t3_read" || b.type === "t3_write") && /^(IN|OUT|VAR)\d+$/i.exec(String((b.params || {}).point || "")) || /^(IN|OUT|VAR)\d+$/i.exec(String(b.assign || "")); if (m) k.add(m[1].toUpperCase()); });
     return ["IN", "OUT", "VAR"].filter((x) => k.has(x));
   }, [sheet && sheet.blocks, hasPanel]); // eslint-disable-line
   const [t3Table, setT3Table] = useState(null);
@@ -859,14 +862,16 @@ const Editor = React.memo(function Editor({ hass, boot, wb, target }) {
     const load = async () => {
       const get = async (k, background) => { try { return (await ws({ type: "bas_wiresheet/t3_point_table", instance: t3Instance, category: k, background })).points; } catch { return null; } };
       const bg = mode === MODE.LIVE;
+      let missed = false;
       for (const k of tableKinds) { // one table at a time; each one is used as soon as it arrives
         const rows = await get(k, bg);
         if (stop) return;
-        if (rows) wb.learn(t3Instance, rows);
+        if (!rows) missed = true; else wb.learn(t3Instance, rows);
         if (rows) setT3Table((old) => ({ ...(old || {}), [k]: rows, at: Date.now() }));
       }
+      return missed;
     };
-    if (mode !== MODE.LIVE) { load(); return () => { stop = true; }; }
+    if (mode !== MODE.LIVE) { let again = null; const first = async (n) => { if ((await load()) && !stop && n < 2) again = setTimeout(() => first(n + 1), 5000); }; first(0); return () => { stop = true; clearTimeout(again); }; } // a table that was not answered is asked twice more
     const cancel = pollLoop(load, 60000);
     return () => { stop = true; cancel(); };
   }, [t3Instance, tableKinds.join(","), mode, tableTick, ws]); // eslint-disable-line
@@ -1284,11 +1289,15 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     if (fromHa) return fromHa;
     const m = /^(IN|OUT|VAR)(\d+)$/.exec(pt);
     const row = m && t3Table && (t3Table[m[1]] || []).find((r) => Number(r.index) === Number(m[2]));
-    const own2 = (t) => t && String(t).trim() && String(t).trim().toUpperCase() !== pt ? String(t).trim() : null;
-    if (row && (own2(row.label) || own2(row.description))) return own2(row.label) || own2(row.description);
-    const live = (ctlRows || []).find((r) => `${r.category}${r.index}` === pt);
-    return live ? own2(live.label) : null;
-  }, [t3Points, t3Table, ctlRows]);
+    if (row && (given(row.label) || given(row.description))) return given(row.label) || given(row.description);
+    const live = (ctlRows || []).find((r) => `${r.category}${r.index}` === pt), kept = wb.names[`${t3Instance}:${pt}`]; // kept: read before, when the controller does not answer now
+    return (live && given(live.label)) || (kept && (kept.ha || kept.label || kept.description)) || null;
+  }, [t3Points, t3Table, ctlRows, wb.names, t3Instance]);
+  // the label in the controller itself: "" when its table was read and nobody gave one, null when it is not known
+  const pointTag = useCallback((pt) => {
+    const m = /^(IN|OUT|VAR)(\d+)$/.exec(pt || ""), row = m && t3Table && (t3Table[m[1]] || []).find((r) => Number(r.index) === Number(m[2])), kept = wb.names[`${t3Instance}:${pt}`];
+    return row ? given(row.label) || given(row.description) || (pointLabel(pt) ? null : "") : (kept && kept.label) || null;
+  }, [t3Table, wb.names, t3Instance, pointLabel]);
   const labelOf = useMemo(() => {
     const m = {};
     nodes.forEach((n) => { const b = n.data.block, p = b.params || {}, pt = b.type === "entity_input" ? p.entity_id : String(p.point || p.name || "").toUpperCase(); if (pt && /^(t3_|cb_local|entity_input|modbus)/.test(b.type)) { const t = blockTitle(b, catalog.blocks[b.type] || { label: "" }, { pointLabel, hass }, b.id); if (!t.none && t.text !== (catalog.blocks[b.type] || {}).label && t.text.toUpperCase() !== pt) m[pt] = t.text; } if (PANEL_TYPES[b.type]) edges.forEach((e) => { const pin = e.source === b.id ? e.sourceHandle : e.target === b.id ? e.targetHandle : null; if (pin && pointLabel(pin)) m[pin] = pointLabel(pin); }); });
@@ -1316,7 +1325,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const inGroup = () => (openFn ? { group: (groups.get(openFn) || { base: openFn }).base } : {});
   const wiredIn = useMemo(() => new Set(edges.map((e) => `${e.target}:${e.targetHandle}`)), [edges]);
   const wireInto = useMemo(() => Object.fromEntries(edges.map((e) => [`${e.target}:${e.targetHandle}`, e.id])), [edges]);
-  const glyphs = useMemo(() => { const m = new Map(), c = { catalog, issuesByBlock, wiredIn, unfolded, view, t3Instance, pointLabel, hass }; return (b) => { if (!m.has(b)) m.set(b, glyphOf(b, c)); return m.get(b); }; }, [catalog, issuesByBlock, wiredIn, unfolded, view, t3Instance, pointLabel]); // eslint-disable-line
+  const glyphs = useMemo(() => { const m = new Map(), c = { catalog, issuesByBlock, wiredIn, unfolded, view, t3Instance, pointLabel, pointTag, hass }; return (b) => { if (!m.has(b)) m.set(b, glyphOf(b, c)); return m.get(b); }; }, [catalog, issuesByBlock, wiredIn, unfolded, view, t3Instance, pointLabel, pointTag]); // eslint-disable-line
   // the port of any node of the canvas, from the top of the node; the terminals of a faceplate are measured
   const portAt = (view) => { const by = new Map(view.map((n) => [n.id, n])); return (id, port, out) => {
     const n = by.get(id); if (!n) return 40;
@@ -1707,7 +1716,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const pill = dialog && dialog.kind === "send" ? ["review", "Deployment Review", "Nothing is written before you confirm"] : mode === MODE.SIM ? ["sim", "Simulation", "Simulated values, not from the field"] : mode === MODE.LIVE ? ["live", "Live · Read Only", "Values from the field. Nothing is written"] : readOnly || imported ? ["offline", "Offline · Read Only", imported ? "This sheet documents a controller program. Make Editable makes a copy to change" : "This sheet cannot be edited by you"] : ["edit", "Editing", "Changes stay in this sheet until it is sent to a controller"];
 
   const liveText = (p) => { const v = pointValue.get(p) || (mode === MODE.SIM && sim.state && sim.state.points && sim.state.points[p] !== undefined ? { v: sim.state.points[p], q: "good" } : null); return v ? (fmtPortValue(v) || {}).text : null; };
-  const codeView = (full) => <CodeView full={full} sheet={sheet} build={build} imported={imported} pin={selection && selection.pin} label={(p) => labelOf.get(p)} valueOf={mode === MODE.EDIT ? null : liveText} sectionName={(n) => { const f = [...groups.list].reverse().find((x) => !x.own && x.line <= n); return f ? f.name : ""; }}
+  const codeView = (full) => <CodeView full={full} sheet={sheet} build={build} imported={imported} pin={selection && selection.pin} label={(p) => labelOf.get(p)} short={(p) => shortText(wb.names[`${t3Instance}:${p}`]) || labelOf.get(p)} valueOf={mode === MODE.EDIT ? null : liveText} sectionName={(n) => { const f = [...groups.list].reverse().find((x) => !x.own && x.line <= n); return f ? f.name : ""; }}
     selected={selectedNodes.length ? selectedNodes.map((n) => n.id) : selection && selection.kind === "node" ? [selection.id] : []} onClose={() => (full ? showFolders(foldersOn) || setMain("canvas") : wb.setPanel("split", false))} onPoint={(p) => { setRefPoint(p); showSide("references"); }}
     onPick={(ids) => { const seen = ids.filter((id) => nodeById[id]); if (!seen.length) { clearSelection(); return; } const pickOnly = () => { setNodes((ns) => ns.map((n) => (n.selected === seen.includes(n.id) ? n : { ...n, selected: seen.includes(n.id) }))); setSelection(seen.length === 1 ? { kind: "node", id: seen[0] } : null); }; if (full) { pickOnly(); return; }
       const first = seen.find((id) => groups.of(id)) || seen[0], g = foldersOn ? groups.of(first) : null; if (g !== openFn) goFolder(g, first); pickOnly(); if (g === openFn) rf.fitView({ nodes: seen.flatMap(shownAs), padding: 0.5, maxZoom: 1.1, duration: 300 }); }} />;

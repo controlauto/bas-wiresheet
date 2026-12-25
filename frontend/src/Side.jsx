@@ -1,6 +1,7 @@
 // The panels around the wire sheet: header of the program, references, live values, documentation and checks on the
 // right; problems, compiler, watch list, cross-references, memory and history at the bottom.
 import React, { useEffect, useMemo, useState } from "react";
+import { listed } from "./names.js";
 import { MemoryBar, pointName } from "./ProjectViews.jsx";
 import { PointRefs } from "./Points.jsx";
 import { memoryLevel, relatedPrograms, writerState } from "./project.js";
@@ -67,7 +68,7 @@ export function References({ wb, instance, slot, sheetId, points, picked, onHere
   if (instance === null || instance === undefined || !wb.data) return <div className="muted pad">References are for controller programs. This sheet reads Home Assistant.</div>;
   return <div data-testid="references">{pt ? <>{points.length > 1 && <button className="link pad" onClick={() => onPoint(null)}>‹ All points</button>}<PointRefs wb={wb} instance={instance} point={pt} here={{ slot, id: sheetId }} onHere={onHere} /></>
     : <div className="refs"><h4>Points here <em>{points.length}</em></h4>{points.map((p) => { const r = wb.refs.get(`${instance}:${p}`), st = r ? writerState(r, wb.org.dismissed) : null; return <button key={p} className={`live-r ${st ? st.level : ""}`} onClick={() => onPoint(p)}><b className="mono">{p}</b><span>{pointName(wb, instance, p)}</span><em>{r ? `${new Set(r.writers.filter((x) => !x.draft).map((x) => x.slot)).size} w · ${new Set(r.readers.filter((x) => !x.draft).map((x) => x.slot)).size} r` : "not known"}</em></button>; })}
-      <h4>Connected programs</h4>{related.map((r) => <div key={r.ref} className="ref"><span><b>PRG{r.slot}</b> {r.name}<small>{r.to.length ? `gets ${r.to.join(", ")}` : ""}{r.to.length && r.from.length ? "; " : ""}{r.from.length ? `gives ${r.from.join(", ")}` : ""}</small></span><button className="btn sm" onClick={() => { const d = wb.data.sheets.find((s) => s.instance === instance && s.slot === r.slot); wb.open(d ? { tab: "sheet", id: d.id } : { tab: "program", instance, slot: r.slot }); }}>Go</button></div>)}{!related.length && <div className="muted small">None found</div>}</div>}</div>;
+      <h4>Connected programs</h4>{related.map((r) => <div key={r.ref} className="ref"><span><b>PRG{r.slot}</b> {r.name}<small>{r.to.length ? `gets ${listed(r.to, (p) => wb.short(instance, p))}` : ""}{r.to.length && r.from.length ? "; " : ""}{r.from.length ? `gives ${listed(r.from, (p) => wb.short(instance, p))}` : ""}</small></span><button className="btn sm" onClick={() => { const d = wb.data.sheets.find((s) => s.instance === instance && s.slot === r.slot); wb.open(d ? { tab: "sheet", id: d.id } : { tab: "program", instance, slot: r.slot }); }}>Go</button></div>)}{!related.length && <div className="muted small">None found</div>}</div>}</div>;
 }
 
 /* ---- why ---- */

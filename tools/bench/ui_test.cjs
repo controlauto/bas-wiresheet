@@ -129,6 +129,7 @@ const PARTS = {
     // the tree says it with a sign and a word, and its menu goes there
     await t("tree-filter").selectOption("recovery"); const node = p.locator('[data-testid*="program:900002:2"]').first(); await node.waitFor(); assert.match(await node.locator('[data-testid="mark-inconsistent"]').innerText(), /≠[\s\S]*Inconsistent/); await node.click({ button: "right" }); await t("tree-recover").waitFor(); await t("tree-details").click(); assert.match(await crumbs(), /PRG2/); await t("tree-filter").selectOption("");
     await t("inconsistent-note").waitFor(); assert.match(await t("inconsistent-note").innerText(), /Device instance[\s\S]*Size the controller reports[\s\S]*Code that can be read[\s\S]*Last successful read[\s\S]*Last good copy[\s\S]*Logic verification[\s\S]*Recovery eligibility[\s\S]*Execution/); await shot("recovery-warning");
+    await until(async () => /OUT1 DAMPER/.test(await t("listing").innerText()), "the listing names its points");
     await t("compare-versions").click(); await t("versions-dialog").waitFor(); await t("rc-mode-listing").click(); assert.match(await t("versions-dialog").innerText(), /Current controller state[\s\S]*Seed programs/); await shot("recovery-versions"); await p.locator(".modal-h .btn").click();
     { const got = p.waitForEvent("download"); await t("export-recovery").click(); assert.match((await got).suggestedFilename(), /900002-PRG02-recovery-.*\.zip/); }
     // the steps: no way forward without a check, a valid copy and the typed text

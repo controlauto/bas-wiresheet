@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fmtAge, fmtTime, FRESH_CLASS } from "./model.js";
 import { Schedules, PidLoops, Ports, Alarms, Monitors, Backups } from "./ExplorerTables.jsx";
 import { TrendChart } from "./Extras.jsx";
+import { LineNames } from "./ProjectViews.jsx";
 
 const TABS = [
   { id: "IN", label: "Inputs" },
@@ -41,7 +42,7 @@ function ImportResult({ result, onOpenSheet }) {
 
 /* Program listing with the live value of every point, local variable and timer it uses (read from the controller). */
 const POINT_TOKEN = /\b(IN|OUT|VAR)([1-9]\d{0,2})\b/g;
-export function LiveListing({ ws, device, view, labels }) {
+export function LiveListing({ ws, device, view, labels, wb }) {
   const [on, setOn] = useState(false);
   const [vals, setVals] = useState({});
   const [state, setState] = useState(null);
@@ -86,7 +87,7 @@ export function LiveListing({ ws, device, view, labels }) {
           const locs = Object.keys(locals).filter((n) => new RegExp(`\\b${n.replace(/[^A-Za-z0-9_]/g, "")}\\b`).test(line));
           return (
             <div key={i} className="lc-line" data-testid={`t3-live-line-${i}`}>
-              <span className="lc-code">{line}</span>
+              <span className="lc-code">{line}{wb && <LineNames line={line} short={(p) => wb.short(device.instance, p)} />}</span>
               {on && <span className="lc-vals">{pts.map((p) => <span key={p} className={`lc-v ${vals[p] && vals[p].manual ? "man" : ""}`} title={vals[p] && vals[p].manual ? "Manual" : ""}>{p}={fmt(vals[p])}</span>)}
                 {locs.map((n) => <span key={n} className="lc-v loc">{n}={String(locals[n])}</span>)}</span>}
             </div>
@@ -356,7 +357,7 @@ function Discovery({ ws, onClose }) {
   );
 }
 
-function Programs({ ws, device, role, onOpenSheet, labels }) {
+function Programs({ ws, device, role, onOpenSheet, labels, wb }) {
   const [list, setList] = useState(null);
   const [view, setView] = useState(null);
   const [err, setErr] = useState(null);
@@ -401,14 +402,14 @@ function Programs({ ws, device, role, onOpenSheet, labels }) {
           const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([view.listing.replace(/\r?\n/g, "\r\n")], { type: "text/plain" }));
           a.download = `${device.instance}-PRG${String(view.program).padStart(2, "0")}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
         }} title="T3000 program editor > Load File">Download .txt (T3000)</button>}
-        {!view.empty && <LiveListing ws={ws} device={device} view={view} labels={labels} />}
+        {!view.empty && <LiveListing ws={ws} device={device} view={view} labels={labels} wb={wb} />}
         {!view.empty && view.listing_safe === false && <div className="errtxt" data-testid="t3-listing-unsafe">T3000's listing of this program does not compile back to the same logic. Do not open and save it in T3000. Editing is disabled.</div>}
         {!view.empty && canEdit && <CodeEditor key={view.program} ws={ws} device={device} view={view} onDone={() => run(async () => setView(await ws({ type: "bas_wiresheet/t3_program_read", instance: device.instance, slot: view.program })))} />}</div>}
     </div>
   );
 }
 
-export default function Explorer({ hass, role, onOpenSheet, only = null, section = null }) {
+export default function Explorer({ hass, role, onOpenSheet, wb = null, only = null, section = null }) {
   // only: one controller, chosen in the project tree. The device list on the left is then not shown
   const hassRef = useRef(hass);
   hassRef.current = hass;
@@ -524,6 +525,7 @@ export default function Explorer({ hass, role, onOpenSheet, only = null, section
           : tab === "PORT" && selDev ? (selDev.programs && selDev.programs.read ? <Ports ws={ws} device={selDev} canWrite={canWrite && fullAccess} /> : <div className="muted pad">Reading from this controller is not enabled.</div>)
           : tab === "PRG" ? (
           <Programs ws={ws} role={role} onOpenSheet={onOpenSheet} device={(devices || []).find((d) => d.device_id === sel)}
+            wb={wb}
             labels={Object.fromEntries(((data && data.points) || []).filter((p) => p.label && /^[A-Za-z][A-Za-z0-9_]*$/.test(p.label) && p.label.toUpperCase() !== `${p.category}${p.index}`).map((p) => [p.label.toUpperCase(), `${p.category}${p.index}`]))} />
         ) : direct && selDev ? <ControllerPoints ws={ws} instance={selDev.instance} kind={tab} canControl={canWrite && fullAccess} filter={filter} /> : (
           <div className="xp-tablewrap">

@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { LIMIT, acceptSuggestions, memoryLevel, parseRef, programBadges, programRef, programSections, readText, relatedPrograms, suggestEquipment, verifyBadge, writerState } from "./project.js";
 import { fmtTime } from "./model.js";
 import { lineDiff } from "./listing.js";
+import { namesIn, pointText } from "./names.js";
 import { RecoveryBanner } from "./Recovery.jsx";
 
 export function MemoryBar({ used, limit = LIMIT, small, label, levels }) {
@@ -11,7 +12,9 @@ export function MemoryBar({ used, limit = LIMIT, small, label, levels }) {
   return <div className={`mem ${level} ${small ? "sm" : ""}`} title={used == null ? "Size not known" : `${used} of ${limit} bytes, ${limit - used >= 0 ? `${limit - used} left` : `${used - limit} over the limit`}`} data-testid="memory-bar" data-level={level}><div><i style={{ width: `${p}%` }} /></div><span>{label ? `${label} ` : ""}{used == null ? "not known" : `${used} / ${limit} bytes`}{!small && used != null && <em> · {limit - used >= 0 ? `${limit - used} left` : `${used - limit} over`}</em>}</span></div>;
 }
 export const Badge = ({ b }) => <span className={`badge st ${b.cls}`} title={b.title}>{b.text}</span>;
-export const pointName = (wb, i, p) => (wb.names[`${i}:${p}`] || {}).name;
+export const pointName = (wb, i, p) => pointText(wb.names[`${i}:${p}`]);
+/** Names of the points of a line of code, after the line. */
+export const LineNames = ({ line, short }) => { const l = short ? namesIn(line, short) : []; return l.length ? <em className="ln" title={l.map(([p, t]) => `${p}: ${t}`).join("\n")}>{l.map(([p, t]) => <i key={p}><b>{p}</b> {t}</i>)}</em> : null; };
 
 /** What a controller holds: its equipment first, then programs without one. */
 export function ControllerPage({ wb, instance, controller, editor, onSuggest }) {
@@ -57,8 +60,8 @@ export function EquipmentPage({ wb, id, editor }) {
   </div>;
 }
 
-export function Listing({ text, marks, onPoint, testid = "listing" }) {
-  return <pre className="lst" data-testid={testid}>{text.split(/\r?\n/).filter(Boolean).map((l, i) => { const n = Number((/^\s*(\d+)/.exec(l) || [])[1]); return <div key={i} data-line={n} className={`${marks && marks.has(n) ? "on" : ""} ${/^\s*\d+\s+REM/i.test(l) ? "rem" : ""}`}>{onPoint ? l.split(/\b((?:IN|OUT|VAR)\d+)\b/).map((x, k) => (k % 2 ? <a key={k} onDoubleClick={() => onPoint(x)} title="Double-click for its references">{x}</a> : x)) : l}</div>; })}</pre>;
+export function Listing({ text, marks, onPoint, short, testid = "listing" }) {
+  return <pre className="lst" data-testid={testid}>{text.split(/\r?\n/).filter(Boolean).map((l, i) => { const n = Number((/^\s*(\d+)/.exec(l) || [])[1]); return <div key={i} data-line={n} className={`${marks && marks.has(n) ? "on" : ""} ${/^\s*\d+\s+REM/i.test(l) ? "rem" : ""}`}>{onPoint ? l.split(/\b((?:IN|OUT|VAR)\d+)\b/).map((x, k) => (k % 2 ? <a key={k} onDoubleClick={() => onPoint(x)} title={`${short && short(x) ? `${x}: ${short(x)}. ` : ""}Double-click for its references`}>{x}</a> : x)) : l}<LineNames line={l} short={short} /></div>; })}</pre>;
 }
 
 /** One program slot: what is known about it, without assuming more. */
@@ -76,7 +79,7 @@ export function ProgramPage({ wb, ws, instance, slot, editor, notify }) {
       <h4>Sheets of this slot</h4>{mine.map((s) => <div key={s.id} className="kv"><span>{{ documentation: "From controller", editable_copy: "Editable copy", seed: "Seed sheet", program: "Draft program" }[kinds.get(s.id)] || "Sheet"}</span><b><button className="link" onClick={() => wb.open({ tab: "sheet", id: s.id })}>{s.name}</button></b></div>)}{!mine.length && <div className="muted">No wire sheet yet.</div>}
       {editor && <button className="btn" disabled={busy || p.readback === "inconsistent"} title={p.readback === "inconsistent" ? "Blocked while the readback is inconsistent" : "Reads the program (read only) and draws it as a wire sheet"} onClick={() => run(async () => { const r = await ws({ type: "bas_wiresheet/t3_program_to_sheet", instance, slot }); await wb.reload(); notify("The wire sheet was made from the program on the controller"); const id = r.sheet_id || (r.sheet && r.sheet.id); if (id) wb.open({ tab: "sheet", id }); })} data-testid="make-sheet">Draw as Wire Sheet</button>}
       <h4>Connected programs</h4>{related.map((r) => <div key={r.ref} className="kv"><span><button className="link" onClick={() => wb.open({ tab: "program", instance, slot: r.slot })}>PRG{r.slot} {r.name}</button></span><b className="small">{r.to.length ? `gets ${r.to.join(", ")}` : ""}{r.to.length && r.from.length ? "; " : ""}{r.from.length ? `gives ${r.from.join(", ")}` : ""}</b></div>)}{!related.length && <div className="muted">No shared points found.</div>}</section>
-      <section className="grow2"><h4>{good ? `Last good copy · ${good.used} bytes · ${fmtTime(Date.parse(good.at))}` : "Listing"}</h4>{good ? <Listing text={good.listing} onPoint={(pt) => wb.open({ tab: "points", filter: pt, instance, point: pt })} /> : <div className="muted">{v ? "No copy of this program is stored. Check Programs Now in Change History reads and stores it." : "Loading…"}</div>}</section></div></div>;
+      <section className="grow2"><h4>{good ? `Last good copy · ${good.used} bytes · ${fmtTime(Date.parse(good.at))}` : "Listing"}</h4>{good ? <Listing short={(x) => wb.short(instance, x)} text={good.listing} onPoint={(pt) => wb.open({ tab: "points", filter: pt, instance, point: pt })} /> : <div className="muted">{v ? "No copy of this program is stored. Check Programs Now in Change History reads and stores it." : "Loading…"}</div>}</section></div></div>;
 }
 
 /** Every stored version of the programs of a controller, compared with the one before. */
@@ -86,7 +89,7 @@ export function ProgramHistory({ ws, wb, instance }) {
   const cur = v && v[at], old = v && v[at + 1], diff = cur && old ? lineDiff(old.listing, cur.listing) : null;
   return <div className="app page" data-testid="program-history"><header className="eq-head"><h2>Program history</h2><span className="muted">Controller {instance}. Copies stored by Program Watch; opening them reads no controller</span></header><div className="page-cols"><section className="side-list">{list.map((p) => <button key={p.slot} className={p.slot === slot ? "on" : ""} onClick={() => setSlot(p.slot)}>PRG{p.slot} {p.description} <em>{p.versions}</em></button>)}{!list.length && <div className="muted">No stored programs.</div>}</section>
     <section className="side-list">{(v || []).map((x, i) => <button key={i} className={i === at ? "on" : ""} onClick={() => setAt(i)}>{fmtTime(Date.parse(x.at))} <em>{x.used ? `${x.used} bytes` : "empty"} · {x.source}</em></button>)}</section>
-    <section className="grow2">{diff ? <><h4>Changes from the copy before</h4><Diff rows={diff} /></> : cur ? <><h4>First stored copy</h4><Listing text={cur.listing} /></> : null}</section></div></div>;
+    <section className="grow2">{diff ? <><h4>Changes from the copy before</h4><Diff rows={diff} /></> : cur ? <><h4>First stored copy</h4><Listing short={(x) => wb.short(instance, x)} text={cur.listing} /></> : null}</section></div></div>;
 }
 export const Diff = ({ rows }) => <pre className="diff" data-testid="diff">{rows.map((r, i) => <div key={i} className={r.t === "+" ? "add" : r.t === "-" ? "del" : r.t === "@" ? "hunk" : ""}>{r.t} {r.s}</div>)}{!rows.some((r) => r.t === "+" || r.t === "-") && <div>No differences</div>}</pre>;
 
