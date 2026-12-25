@@ -22,6 +22,31 @@ def embedded_origin(sheet: dict) -> bytes | None:
     return bytes.fromhex(text) if HEX_RE.match(text) else None
 
 
+def facts(code: bytes, origin: bytes | None = None, listing: str = "") -> dict[str, Any]:
+    """Counts from the tables of the compiled program, and where its bytes differ from the original."""
+    def tables(c: bytes) -> tuple[set[str], int]:
+        try:
+            names = {v["name"].removeprefix("L:") for v in t3000_import._locals(c).values()}
+        except Exception:  # noqa: BLE001 - counts are information only
+            names = set()
+        try:
+            timers = len(t3000_import._timer_table(c))
+        except Exception:  # noqa: BLE001
+            timers = 0
+        return names, timers
+    names, timers = tables(code)
+    rows = [re.sub(r"^\s*\d+\s*", "", x) for x in listing.splitlines() if x.strip()]
+    out: dict[str, Any] = {"locals": len(names), "temporaries": 0, "timers": timers, "lines": len(rows), "comments": sum(1 for x in rows if x.upper().startswith("REM")),
+                           "gotos": len(re.findall(r"\bGOTO\b", "\n".join(x for x in rows if not x.upper().startswith("REM"))))}
+    if origin:
+        was, was_timers = tables(origin)
+        out["temporaries"] = len(names - was)
+        out["original"] = {"locals": len(was), "timers": was_timers}
+        differ = [i for i in range(max(len(code), len(origin))) if code[i:i + 1] != origin[i:i + 1]]
+        out["bytes_changed"], out["first_change"] = len(differ), differ[0] if differ else None
+    return out
+
+
 def estimate(source: str) -> int | None:
     """Approximate size of a program that does not compile because of its size: compiled in parts and added up."""
     rows = [re.sub(r"^\d+ ", "", x) for x in source.splitlines() if x.strip()]
@@ -51,6 +76,13 @@ def _proof(sheet: dict, built: dict) -> dict:
 
 
 def compile_sheet(sheet: dict, guard, origins: list[bytes], blocked: bool = False) -> dict[str, Any]:
+    out = _compile_sheet(sheet, guard, origins, blocked)
+    if out.get("code_hex"):
+        out["facts"] = facts(bytes.fromhex(out["code_hex"]), embedded_origin(sheet), out.get("listing") or "")
+    return out
+
+
+def _compile_sheet(sheet: dict, guard, origins: list[bytes], blocked: bool = False) -> dict[str, Any]:
     imported_copy = bool((sheet.get("t3000") or {}).get("work_locals"))
     own = embedded_origin(sheet) if imported_copy else None
     notes: list[dict] = []

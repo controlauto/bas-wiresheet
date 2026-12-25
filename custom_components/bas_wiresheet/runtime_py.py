@@ -714,7 +714,8 @@ def _strip(o: dict) -> dict:
 
 
 class Runtime:
-    def __init__(self, sheet: dict) -> None:
+    def __init__(self, sheet: dict, *, feedback: bool = False) -> None:
+        """feedback: simulation only. What the sheet writes to a point is read back in the next scan, as on a controller."""
         if sheet.get("schema") != SCHEMA:
             raise ValueError(f"Unsupported sheet schema: {sheet.get('schema')}")
         sheet, _, self.macro_outputs, _ = _macros().expand(sheet)  # HVAC application blocks -> basic blocks
@@ -726,6 +727,14 @@ class Runtime:
             self.in_wires.setdefault(w["to"]["block"], []).append(w)
         self.ctx: dict[str, Any] = {"samples": {}, "points": {}, "ts_source": {"ok": True, "reason": None}}
         self.state: dict[str, dict] = {}
+        self.writers = []
+        for b in sheet["blocks"] if feedback else []:
+            w = next(iter(self.in_wires.get(b["id"], [])), None)
+            p = b.get("params") or {}
+            if w and b["type"] in ("t3_write", "cb_local_write"):
+                name = str(p.get("point") or "").upper() if b["type"] == "t3_write" else f"L:{str(p.get('name') or '').upper()}"
+                self.writers.append(((b.get("seq") or [0])[0], name, w["from"]["block"], w["from"]["port"]))
+        self.writers.sort(key=lambda x: x[0])
 
     def set_point(self, name: str, value) -> None:
         self.ctx["points"][str(name).upper()] = value
@@ -774,6 +783,10 @@ class Runtime:
         for w in self.sheet.get("wires", []):
             o = outs.get(w["from"]["block"])
             wires[w["id"]] = _strip_val(o.get(w["from"]["port"]) if o else None)
+        for _, name, src, port in self.writers:
+            x = (outs.get(src) or {}).get(port)
+            if is_good(x):
+                self.ctx["points"][name] = float(x["v"])
         return {"schema": SCHEMA, "sheet_id": self.sheet.get("id"), "revision": self.sheet.get("revision"), "now": now,
                 "wires": wires, "blocks": blocks, "displays": displays}
 

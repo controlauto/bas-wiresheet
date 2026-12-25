@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { comparePoints, filterPoints, guessColumns, parseCsv, pointRows, toCsv } from "./pointsdb.js";
 import { fmtTime } from "./model.js";
+import { relatedEquipment } from "./project.js";
 
 const ROW = 27, KIND = { IN: "Input", OUT: "Output", VAR: "Variable" };
 const save = (name, text) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\uFEFF", text], { type: "text/csv" })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
@@ -11,13 +12,14 @@ const save = (name, text) => { const a = document.createElement("a"); a.href = U
 export function PointRefs({ wb, instance, point, onHere, here }) {
   const r = wb.refs.get(`${instance}:${point}`) || { instance, point, writers: [], readers: [] }, n = wb.names[`${instance}:${point}`] || {};
   const row = useMemo(() => pointRows({ data: wb.data, refs: new Map([[`${instance}:${point}`, r]]), names: { [`${instance}:${point}`]: n }, org: wb.org })[0], [wb.data, wb.org, r, n]); // eslint-disable-line
-  const docs = wb.data.sheets.filter((s) => s.instance === instance);
+  const docs = wb.data.sheets.filter((s) => s.instance === instance), related = relatedEquipment(wb.org, instance, r);
   const go = (x) => { const doc = x.kind === "program" && (docs.find((s) => s.slot === x.slot && s.kind === "documentation") || docs.find((s) => s.slot === x.slot)); wb.open(x.kind === "program" ? (doc ? { tab: "sheet", id: doc.id, line: x.lines[0], point } : { tab: "program", instance, slot: x.slot }) : { tab: "sheet", id: x.id, block: x.blocks[0] }); };
   const list = (title, l) => <><h4>{title} <em>{l.length}</em></h4>{l.map((x, i) => { const cur = here && ((x.kind === "program" && x.slot === here.slot) || x.id === here.id); return <div key={i} className={`ref ${cur ? "cur" : ""}`}><span><b>{x.kind === "program" ? `PRG${x.slot}` : x.kind === "ha" ? "Home Assistant" : "Sheet"}</b> {x.kind === "ha" ? "exposed parameter" : x.name}<small>{x.lines ? `line ${x.lines.join(", ")}` : `block ${x.blocks.join(", ")}`}{x.draft && x.kind === "sheet" ? " · draft, not running" : x.on === false ? " · program off" : ""}</small></span><button className="btn sm" onClick={() => (cur && onHere ? onHere(x) : go(x))}>Go</button></div>; })}{!l.length && <div className="muted small">None found</div>}</>;
   return <div className="refs" data-testid="point-refs"><div className="refs-h"><b className="mono">{point}</b> {row && row.name}</div>
     <div className={`own ${row.state.level}`} data-testid="ownership">{row.state.text}</div>
     {row.safety === "Locked" && <div className="own locked" title={row.reason}>Locked{row.reason ? `: ${row.reason}` : ""}</div>}{row.commissioning && <div className="own comm">Commissioning Pending: readings are not evidence of a failure</div>}
     {list("Written by", r.writers)}{list("Read by", r.readers)}
+    {related.length > 0 && <><h4>Related equipment <em>{related.length}</em></h4>{related.map((e) => <div key={e.id} className="ref" data-testid="ref-equipment"><span><b>{e.name}</b><small>{e.how}</small></span><button className="btn sm" onClick={() => wb.open({ tab: "equipment", id: e.id })}>Go</button></div>)}</>}
     <div className="muted small">From the stored copies of the programs and the sheets here. Writers outside this system, such as an operator on another workstation, are not known to it.</div></div>;
 }
 

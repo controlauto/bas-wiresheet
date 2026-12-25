@@ -18,7 +18,7 @@ function Badges({ n }) {
   </>;
 }
 
-export function Tree({ tree, expanded, setExpanded, pinned, onPin, activeKey, reveal, onGo, onRename, onMenu, canEdit, onMove, onHide, tools }) {
+export function Tree({ tree, expanded, setExpanded, pinned, onPin, activeKey, reveal, onGo, onRename, onMenu, canEdit, onMove, onHide, tools, recent = [], onOpen }) {
   const [q, setQ] = useState(""), [state, setState] = useState(""), [sel, setSel] = useState(null), [menu, setMenu] = useState(null), [editing, setEditing] = useState(null);
   const box = useRef(null), [win, setWin] = useState({ top: 0, h: 600 });
   const found = useMemo(() => filterTree(tree, q, { state }), [tree, q, state]);
@@ -26,8 +26,8 @@ export function Tree({ tree, expanded, setExpanded, pinned, onPin, activeKey, re
   const open = useMemo(() => new Set([...expanded, ...found.open]), [expanded, found]);
   const rows = useMemo(() => { const out = []; const go = (l, d) => l.forEach((n) => { const kids = n.children && n.children.length; out.push({ n, d, kids, open: open.has(n.key) }); if (kids && open.has(n.key)) go(n.children, d + 1); }); go(found.tree, 0); return out; }, [found, open]);
   const flip = (key) => setExpanded(open.has(key) ? expanded.filter((k) => k !== key) : [...new Set([...expanded, key])]);
-  const show = (key) => { const hit = byKey.get(key); if (!hit) return; setQ(""); setState(""); setSel(key); setExpanded([...new Set([...expanded, ...hit.path.slice(0, -1).map((n) => n.key)])]); setWin((w) => ({ ...w, want: key, n: (w.n || 0) + 1 })); };
-  useEffect(() => { if (reveal && reveal.key) show(reveal.key); }, [reveal && reveal.n]); // eslint-disable-line
+  const show = (key, soft) => { const hit = byKey.get(key); if (!hit || (soft && (q || state))) return; setQ(""); setState(""); setSel(key); setExpanded([...new Set([...expanded, ...hit.path.slice(0, -1).map((n) => n.key)])]); setWin((w) => ({ ...w, want: key, n: (w.n || 0) + 1 })); };
+  useEffect(() => { if (reveal && reveal.key) show(reveal.key, reveal.soft); }, [reveal && reveal.n]); // eslint-disable-line
   useEffect(() => { // bring the revealed row into view once the list has it
     const el = box.current, i = win.want ? rows.findIndex((r) => r.n.key === win.want) : -1; if (!el || i < 0) return;
     const y = i * ROW; if (y < el.scrollTop || y > el.scrollTop + el.clientHeight - ROW * 2) el.scrollTop = Math.max(0, y - el.clientHeight / 3);
@@ -47,11 +47,12 @@ export function Tree({ tree, expanded, setExpanded, pinned, onPin, activeKey, re
   const from = Math.max(0, Math.floor(win.top / ROW) - 10), to = Math.min(rows.length, Math.ceil((win.top + win.h) / ROW) + 10);
   const fav = pinned.map((k) => byKey.get(k)).filter(Boolean);
   return <aside className="tree" data-testid="project-tree" aria-label="Project">
-    <div className="pane-h">Project<span className="grow" />{tools}<button className="pane-x" onClick={() => setExpanded(["site"])} title="Collapse all" aria-label="Collapse all" data-testid="tree-collapse">⊟</button><button className="pane-x" onClick={onHide} title="Hide the project tree (Ctrl+B)" aria-label="Hide the project tree" data-testid="tree-hide">‹</button></div>
+    <div className="pane-h">Project<span className="grow" />{tools}<button className="pane-x" onClick={() => setExpanded(all.filter((x) => x.node.children && x.node.children.length && x.node.type !== "section").map((x) => x.node.key).slice(0, 500))} title="Expand all" aria-label="Expand all" data-testid="tree-expand">⊞</button><button className="pane-x" onClick={() => setExpanded(["site"])} title="Collapse all" aria-label="Collapse all" data-testid="tree-collapse">⊟</button><button className="pane-x" onClick={onHide} title="Hide the project tree (Ctrl+B)" aria-label="Hide the project tree" data-testid="tree-hide">‹</button></div>
     <div className="tr-find"><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search programs, equipment, OUT3…" data-testid="tree-search" aria-label="Search the project" onKeyDown={(e) => { if (e.key === "Escape") setQ(""); if (e.key === "ArrowDown") { e.preventDefault(); const r = rows.find((x) => x.n.hit) || rows[0]; if (r) { setSel(r.n.key); box.current.focus(); } } }} />
       <select value={state} onChange={(e) => setState(e.target.value)} title="Show only" aria-label="Show only" data-testid="tree-filter"><option value="">All</option><option value="changed">Unsaved changes</option><option value="problems">Problems</option><option value="on">Programs ON</option><option value="commissioning">Commissioning</option></select></div>
     {(q || state) && <div className="muted small tr-hits" data-testid="tree-hits">{found.hits ? `${found.hits} found` : "Nothing found"}</div>}
     {!q && !state && fav.length > 0 && <div className="tr-fav" data-testid="tree-favorites"><div className="tr-fav-h">Favorites</div>{fav.map(({ node: n, path }) => <button key={n.key} onDoubleClick={() => go(n)} onClick={() => show(n.key)} title={path.map((p) => p.label).join(" › ")}><b>★</b>{n.label}</button>)}</div>}
+    {!q && !state && recent.length > 0 && <details className="tr-fav tr-recent" data-testid="tree-recent"><summary className="tr-fav-h">Recently opened</summary>{recent.map((r, i) => <button key={i} onDoubleClick={() => onOpen(r.go)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(r.go); }} title={`Double-click to open ${r.label}`}>{r.label}</button>)}</details>}
     <div className="tr-list" ref={box} tabIndex={0} role="tree" onKeyDown={key} onScroll={(e) => { const top = e.currentTarget.scrollTop; setWin((w) => ({ ...w, top })); }}>
       <div style={{ height: rows.length * ROW, position: "relative" }}>
         {rows.slice(from, to).map(({ n, d, kids, open: o }, i) => <div key={n.key} data-top={i} role="treeitem" aria-expanded={kids ? o : undefined} aria-selected={sel === n.key} aria-level={d + 1} data-testid={`tree-${n.key}`}

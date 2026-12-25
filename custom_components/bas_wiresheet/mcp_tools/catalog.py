@@ -371,6 +371,8 @@ async def p_send(ctx: Ctx, args: dict):
     sheet = await ctx.sheet({"sheet_id": args["sheet_id"]})
     built = await ctx.call("t3_compile", sheet=sheet)
     preview = await ctx.call("t3_send_preview", sheet=sheet)
+    if preview.get("confirm"):  # the slot reports a program whose code is missing: a person decides that in the panel
+        raise CommandError("inconsistent_readback", f"Program {preview['program']} reports a size but its code reads empty. Only an operator can replace it, in the panel, with a typed confirmation")
     target = f"controller {preview['instance']} program {preview['program']}"
     summary = {k: preview.get(k) for k in ("kind", "running", "same", "new_bytes", "writes", "reads", "diff", "listing", "warnings", "revision", "exposures")}
     summary["start_after_sending"] = args.get("start", True)
@@ -843,6 +845,7 @@ TOOLS: list[Tool] = [
 
 # panel commands that are not offered as tools, and why
 NOT_EXPOSED = {
+    "program_accept": "An operator says that a change made outside the panel is known; a person decides it in the panel",
     "project_save": "Arrangement of the navigation tree in the panel (names and folders); the project tool reads it",
     "push_result": "Runtime-to-integration channel of the generated Node-RED tab (admin token), not an operator function",
     "t3_send_check": "Earlier form of Send; send_program uses t3_send_preview",

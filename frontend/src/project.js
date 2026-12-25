@@ -18,13 +18,17 @@ export const memoryLevel = (bytes, limit = LIMIT, at = LEVELS) => {
 };
 
 /* ---- state of a program, each fact on its own ---- */
-const READ = { populated: ["ok", "Program read"], empty: ["", "Empty slot"], inconsistent: ["bad", "Inconsistent readback"] };
+const READ = { populated: ["ok", "Program read"], empty: ["", "Empty slot"], inconsistent: ["bad", "Inconsistent readback"], unproven: ["", "Reads empty, not verified"], unread: ["", "Not read yet"] };
+/** The one verification state of a slot, as the server worked it out: {cls, text, title}. The same words everywhere. */
+export const VERIFY_CLASS = { verified: "ok", empty_confirmed: "", inconsistent: "bad", communication_error: "warn", stale: "warn", external_change: "warn", unverified: "", unknown: "" };
+export const verifyBadge = (v) => (!v ? null : { id: "verification", cls: VERIFY_CLASS[v.state] ?? "", text: v.label, title: `${v.reason || ""}${v.at ? ` Read ${new Date(v.at).toLocaleString("en-US")}` : ""}${v.source ? ` (${v.source})` : ""}` });
 /** [{id, cls, text, title}] for a program row and the sheets of its slot. A sheet that exists proves nothing here. */
 export const alarmBadge = (a) => (!a || !a.active ? [] : [{ id: "alarm", cls: "bad", text: `${a.active} alarm${a.active === 1 ? "" : "s"}`, title: a.error ? "Last reading failed" : `Active in the controller's alarm table. Read ${new Date(a.at * 1000).toLocaleString("en-US")}` }]);
 export function programBadges(p, sheets = []) {
   const out = [];
   if (p.readback === "inconsistent") out.push({ id: "readback", cls: "bad", text: "Inconsistent readback", title: `The controller reports ${p.metadata ?? "a program size"} bytes but the code reads empty. Not treated as an empty slot; the last good copy is kept.` });
-  else if (p.used) out.push({ id: "on", cls: p.on ? "ok" : "warn", text: p.on ? "On" : "Off", title: p.on ? "Program ON at the last read" : "Program OFF at the last read" });
+  else if (p.verification && ["communication_error", "stale", "external_change"].includes(p.verification.state)) out.push(verifyBadge(p.verification));
+  if (p.readback !== "inconsistent" && p.used) out.push({ id: "on", cls: p.on ? "ok" : "warn", text: p.on ? "On" : "Off", title: p.on ? "Program ON at the last read" : "Program OFF at the last read" });
   if (p.commissioning) out.push({ id: "comm", cls: "comm", text: "Commissioning Pending", title: "Commissioning locks apply. Readings are not evidence of an equipment failure" });
   const slots = sheets.flatMap((s) => (s.slots || []).filter((x) => x.target === `t3000:${p.instance}:${p.slot}`));
   if (slots.some((x) => x.conflict || x.status === "uncertain")) out.push({ id: "conflict", cls: "bad", text: "Reconcile", title: "Several sheets claim this slot, or the last transfer was not verified" });
@@ -32,6 +36,35 @@ export function programBadges(p, sheets = []) {
   return out;
 }
 export const readText = (p) => (READ[p.readback] || READ.empty)[1];
+
+/* ---- what a sheet is and in what state: every badge is a fact of its own ---- */
+const SB = (id, cls, text, title) => ({ id, cls, text, title });
+export function sheetBadges(s, { info = {}, program = null, dirty = false } = {}) {
+  const out = [], o = info.origin, c = info.compiled, kind = info.kind || s.kind, slots = s.slots || [], now = program && program.readback === "populated" ? program.logic : null, lost = program && program.readback === "inconsistent";
+  if (kind === "documentation") { out.push(SB("documentation", "", "DOCUMENTATION", "Drawn from a controller program. It cannot be sent")); if (now && info.logic === now) out.push(SB("original", "ok", "ORIGINAL", "The controller held exactly this program at the last read")); }
+  if (kind === "editable_copy") out.push(SB("working", "", "WORKING COPY", "Made from a controller program. The original code is kept with it"));
+  const changed = dirty || (kind === "editable_copy" && (c && o ? c.logic !== o.logic : (s.draft_version || 1) > 1));
+  if (changed) out.push(SB("modified", "warn", "MODIFIED", dirty ? "Has changes that are not saved" : c ? "Its logic differs from the original program" : "Was saved after it was made; not compiled since, so it is not known whether its logic differs"));
+  if (c && !dirty) out.push(SB("compiled", "ok", "COMPILED", `${c.bytes} bytes${c.equivalence === "proven" ? ", read back and equal to the sheet" : ""}`));
+  if (slots.length) out.push(SB("deployed", "", "DEPLOYED", slots.map((x) => `${x.target.replace("t3000:", "Controller ").replace(":", " program ")}${x.rev != null ? `, r${x.rev}` : ""}`).join("; ")));
+  if (slots.some((x) => x.verified && x.verified.matches)) out.push(SB("verified", "ok", "VERIFIED", "The controller ran exactly what was sent from this sheet at the last read"));
+  const mine = kind === "documentation" ? info.logic : o && o.logic, ours = c && now && c.logic === now;
+  if (now && mine && mine !== now && !ours && !slots.some((x) => x.verified && x.verified.matches)) out.push(SB("outdated", "warn", "OUTDATED", "The program on the controller is no longer the one this sheet was made from"));
+  if (slots.some((x) => x.conflict || x.status === "uncertain")) out.push(SB("conflict", "bad", "CONFLICT", "Several sheets claim this slot, or the last transfer was not verified. Use Reconcile"));
+  if (lost) out.push(SB("readback", "bad", "INCONSISTENT READBACK", "The slot reports a size but its code reads empty"));
+  return out;
+}
+/** Which sheet of a slot shows what the controller holds, from evidence only: {id, why} or {id: null, why}. */
+export function authoritative(sheets, index, program) {
+  if (!program || program.readback !== "populated" || !program.logic) return { id: null, why: program && program.readback === "inconsistent" ? "The readback of this slot is inconsistent, so no sheet can be confirmed" : "The slot was not read, so no sheet can be confirmed" };
+  const at = (s) => index.get(s.id) || {}, sent = sheets.find((s) => (s.slots || []).some((x) => x.verified && x.verified.matches)); if (sent) return { id: sent.id, why: "It was sent to this slot, and the controller still holds it" };
+  const doc = sheets.filter((s) => at(s).kind === "documentation" && at(s).logic === program.logic).sort((a, b) => String(b.draft_updated_at).localeCompare(String(a.draft_updated_at)))[0]; if (doc) return { id: doc.id, why: "It was drawn from the program the controller holds" };
+  const same = sheets.find((s) => at(s).compiled && at(s).compiled.logic === program.logic); if (same) return { id: same.id, why: "It compiles to the logic the controller holds" };
+  return { id: null, why: "No sheet has the logic that the controller holds" };
+}
+/** Names used by more than one sheet: these are shown with their id. Nothing is renamed. */
+export const doubleNames = (rows) => { const n = new Map(); rows.forEach((s) => { const k = String(s.name).toLowerCase(); n.set(k, (n.get(k) || 0) + 1); }); return new Set([...n].filter(([, c]) => c > 1).map(([k]) => k)); };
+export const uniqueName = (name, rows, what = "Working Copy") => { const taken = new Set(rows.map((s) => String(s.name).toLowerCase())), base = String(name).replace(/(?: \(editable\)| · (?:Working Copy|Controller Original) \d+)+$/, ""); for (let n = 1; ; n++) { const t = `${base} · ${what} ${String(n).padStart(2, "0")}`; if (!taken.has(t.toLowerCase())) return t; } };
 
 /* ---- who writes and who reads each point ---- */
 /** Map "instance:POINT" -> {instance, point, writers, readers}. Programs come from stored copies of the controller's code. */
@@ -67,6 +100,11 @@ export function writerState(ref, reviewed = []) {
 }
 
 /** Other programs connected to this one by points: [{ref, points: [written here and read there], from: [read here, written there]}] */
+/** The equipment whose programs write or read a point, and through which slots. Drafts do not count: they do not run. */
+export function relatedEquipment(org, instance, r) {
+  const slots = (l, e) => [...new Set(l.filter((x) => x.kind === "program" && !x.draft && e.members.includes(programRef(instance, x.slot))).map((x) => `PRG${x.slot}`))];
+  return org.equipment.map((e) => { const w = slots(r.writers, e), d = slots(r.readers, e); return { id: e.id, name: e.name, how: [w.length && `written by ${w.join(", ")}`, d.length && `read by ${d.join(", ")}`].filter(Boolean).join("; ") }; }).filter((e) => e.how);
+}
 export function relatedPrograms(data, refs, instance, slot) {
   const me = (data.programs || []).find((p) => p.instance === instance && p.slot === slot), by = new Map();
   if (!me || !me.signals) return [];
@@ -159,6 +197,7 @@ export const programSections = (p) => ((p.signals && p.signals.comments) || []).
 export function buildTree({ data: raw, sheets, org, outlines = {}, dirty = new Set() }) {
   const data = { read_state: {}, ...raw };
   const programs = new Map((data.programs || []).map((p) => [programRef(p.instance, p.slot), p])), index = new Map((data.sheets || []).map((s) => [s.id, s]));
+  const twice = doubleNames(sheets), shown = (s) => (twice.has(String(s.name).toLowerCase()) ? `${s.name} [${s.id}]` : s.name), badges = (s) => sheetBadges(s, { info: index.get(s.id), program: programs.get(programRef(s.instance, s.program)), dirty: dirty.has(s.id) });
   const rows = sheets.map((s) => ({ ...s, kind: (index.get(s.id) || {}).kind || (s.mode === "t3000" ? "program" : "monitoring"), blocks: (index.get(s.id) || {}).blocks }));
   const inSlot = (i, n) => rows.filter((s) => s.instance === i && s.program === n), equipped = new Map();
   org.equipment.forEach((e) => e.members.forEach((r) => equipped.set(r, [...(equipped.get(r) || []), e])));
@@ -169,11 +208,11 @@ export function buildTree({ data: raw, sheets, org, outlines = {}, dirty = new S
       ...o.loose.map((b) => blockNode(sid, b, at))];
   };
   const KIND = { documentation: "From controller", editable_copy: "Editable copy", seed: "Seed sheet", program: "Draft program", monitoring: "Monitoring" };
-  const sheetNode = (s, at) => ({ key: `${at}/w:${s.id}`, type: "sheet", kind: s.kind, label: s.name, note: KIND[s.kind], ref: sheetRef(s.id), dirty: dirty.has(s.id), search: s.id, go: { tab: "sheet", id: s.id }, badges: (s.slots || []).some((x) => x.conflict || x.status === "uncertain") ? [{ id: "conflict", cls: "bad", text: "Reconcile", title: "Several sheets claim this slot, or the last transfer was not verified" }] : [], children: sectionNodes(s.id, `${at}/w:${s.id}`) });
+  const sheetNode = (s, at) => ({ key: `${at}/w:${s.id}`, type: "sheet", kind: s.kind, label: shown(s), sheetName: s.name, note: KIND[s.kind], ref: sheetRef(s.id), dirty: dirty.has(s.id), search: s.id, go: { tab: "sheet", id: s.id }, badges: badges(s).filter((b) => b.cls), title: badges(s).map((b) => b.text).join(" · "), children: sectionNodes(s.id, `${at}/w:${s.id}`) });
   const programNode = (p, at, extra = {}) => {
     const mine = inSlot(p.instance, p.slot), doc = mine.find((s) => s.kind === "documentation") || mine[0], ref = programRef(p.instance, p.slot), key = `${at}/${ref}`, rest = mine.filter((s) => s !== doc);
     const open = doc && outlines[doc.id];
-    return { key, type: "program", label: p.description || (doc ? doc.name : p.used ? `Program ${p.slot}` : "Unnamed program"), slot: p.slot, note: `PRG${p.slot}`, bytes: p.used, limit: p.limit || LIMIT, ref, dirty: mine.some((s) => dirty.has(s.id)), badges: programBadges(p, mine), title: `Controller ${p.instance} · Program ${p.slot}${doc ? ` · ${KIND[doc.kind]}: ${doc.name}` : ""}`,
+    return { key, type: "program", label: `PRG${p.slot} – ${p.description || (doc ? doc.name : p.used ? "no name" : "unnamed program")}`, slot: p.slot, bytes: p.used, limit: p.limit || LIMIT, ref, dirty: mine.some((s) => dirty.has(s.id)), badges: programBadges(p, mine), title: `Controller ${p.instance} · Program ${p.slot}${doc ? ` · ${KIND[doc.kind]}: ${doc.name}` : ""}`,
       go: doc ? { tab: "sheet", id: doc.id } : { tab: "program", instance: p.instance, slot: p.slot }, search: `prg${p.slot} ${p.instance} ${doc ? `${doc.id} ${doc.name}` : ""}`, points: p.signals ? [...new Set([...Object.keys(p.signals.writes), ...Object.keys(p.signals.reads)])] : [],
       children: [...(open ? sectionNodes(doc.id, key) : programSections(p).map((x) => ({ key: `${key}/s:${x.key}`, type: "section", label: x.name, title: x.text, note: `line ${x.line}`, go: doc ? { tab: "sheet", id: doc.id, line: x.line } : { tab: "program", instance: p.instance, slot: p.slot, line: x.line } }))), ...rest.map((s) => sheetNode(s, key))], ...extra };
   };
@@ -189,15 +228,15 @@ export function buildTree({ data: raw, sheets, org, outlines = {}, dirty = new S
     const member = (r, e) => { const x = parseRef(r), several = (equipped.get(r) || []).length > 1; if (x.kind === "sheet") { const s = rows.find((q) => q.id === x.id); return s ? { ...sheetNode(s, `${at}/e:${e.id}`), member: { equipment: e.id, ref: r } } : null; }
       const p = programs.get(r) || list.find((q) => programRef(q.instance, q.slot) === r) || missing(r); return programNode(p, `${at}/e:${e.id}`, { member: { equipment: e.id, ref: r }, ...(several ? { shared: (equipped.get(r) || []).filter((o) => o !== e).map((o) => o.name) } : {}) }); };
     const free = list.filter((p) => !equipped.has(programRef(p.instance, p.slot)));
-    return { key: at, type: "controller", label: c.name || `Controller ${c.instance}`, note: `${c.model || "Model not set"} · ${c.instance}`, state, instance: c.instance, simulated: !!c.simulated, go: { tab: "controller", instance: c.instance, section: "DIA" }, search: `${c.instance} ${c.model || ""}`,
+    return { key: at, type: "controller", label: c.name || `Controller ${c.instance}`, note: `${c.model || "Model not set"} · ${c.instance}`, state, instance: c.instance, simulated: !!c.simulated, go: { tab: "controller", instance: c.instance, section: "OVR" }, search: `${c.instance} ${c.model || ""}`,
       badges: [...alarmBadge((data.alarms || {})[c.instance]), { id: "access", cls: can === "Read-only" ? "" : "edit", text: can, title: can === "Read-only" ? "Programs and points of this controller are not written from here" : "Writes are allowed by the configuration. Safety and commissioning locks always apply" }, ...(bad ? [{ id: "readback", cls: "bad", text: `${bad} inconsistent`, title: "Programs whose size and code do not agree" }] : []), ...(pending ? [{ id: "comm", cls: "comm", text: "Commissioning", title: "Has equipment with Commissioning Pending" }] : [])],
       children: [...[...eq].sort((a, b) => !!a.shared - !!b.shared).map((e) => ({ key: `${at}/e:${e.id}`, type: e.shared ? "shared" : "equipment", label: e.name, equipment: e.id, rename: { kind: "equipment", id: e.id }, drop: e.id, instance: c.instance, note: `${e.members.length}`, go: { tab: "equipment", id: e.id }, badges: e.commissioning === "pending" ? [{ id: "comm", cls: "comm", text: "Commissioning Pending", title: "Marked by an engineer" }] : [], children: e.members.map((r) => member(r, e)).filter(Boolean) })),
         ...(eq.length ? (free.length ? [{ key: `${at}/free`, type: "group", label: "Not assigned", note: `${free.length}`, children: free.map((p) => programNode(p, `${at}/free`)) }] : []) : free.map((p) => programNode(p, at))),
-        { key: `${at}/res`, type: "group", label: "Controller data", children: RESOURCES.map(([id, label]) => ({ key: `${at}/r:${id}`, type: "resource", icon: id, label, go: { tab: "controller", instance: c.instance, section: id } })) }] };
+        ...RESOURCES.map(([id, label]) => ({ key: `${at}/r:${id}`, type: "resource", icon: id, label, go: { tab: "controller", instance: c.instance, section: id } }))] };
   };
   const known = new Set((data.controllers || []).map((c) => c.instance));
   const ghosts = [...new Set([...rows.filter((s) => s.mode === "t3000" && s.instance !== null && s.instance !== undefined).map((s) => s.instance), ...(data.programs || []).map((p) => p.instance)])].filter((i) => !known.has(i)).map((i) => ({ instance: i, name: `Controller ${i}`, model: null, online: "unknown", caps: {} }));
-  const list = [...(data.controllers || []), ...ghosts], folder = (f) => ({ key: `f:${f.id}`, type: "folder", label: f.name, rename: { kind: "folder", id: f.id }, folder: f.id, children: f.items.map((r) => { const x = parseRef(r); if (x.kind === "sheet") { const s = rows.find((q) => q.id === x.id); return s && { ...sheetNode(s, `f:${f.id}`), member: { folder: f.id, ref: r } }; } return { ...programNode(programs.get(r) || missing(r), `f:${f.id}`), member: { folder: f.id, ref: r } }; }).filter(Boolean) });
+  const list = [...(data.controllers || []), ...ghosts], folder = (f) => ({ key: `f:${f.id}`, type: "folder", label: f.name, rename: { kind: "folder", id: f.id }, folder: f.id, drop: { folder: f.id }, children: f.items.map((r) => { const x = parseRef(r); if (x.kind === "sheet") { const s = rows.find((q) => q.id === x.id); return s && { ...sheetNode(s, `f:${f.id}`), member: { folder: f.id, ref: r } }; } return { ...programNode(programs.get(r) || missing(r), `f:${f.id}`), member: { folder: f.id, ref: r } }; }).filter(Boolean) });
   const plain = rows.filter((s) => s.mode !== "t3000"), lost = rows.filter((s) => s.mode === "t3000" && (s.instance === null || s.instance === undefined));
   return [{ key: "site", type: "site", label: org.site || data.site || "Site", rename: { kind: "site" }, children: list.filter((c) => !c.simulated).map(controllerNode) },
     ...(list.some((c) => c.simulated) ? [{ key: "virtual", type: "group", label: "Virtual Controllers", children: list.filter((c) => c.simulated).map(controllerNode) }] : []),

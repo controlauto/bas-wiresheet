@@ -10,6 +10,7 @@ It never changes a program. Names, equipment, sections and tabs are stored besid
 | Left: project tree (`Ctrl+B`) | Site, controllers, equipment, programs, sections, controller data |
 | Center: tabs | Sheets, equipment pages, points, history, templates |
 | Right (`]`) | Properties, References, Live, Docs, Checks |
+| Toolbar | Overview, Sections, Logic, Code, Simulation, Monitor, and how you are working now |
 | Bottom | Simulation or monitoring, Problems, Compiler, Watch, Why, Cross-references, Memory, History |
 
 `\` hides everything except the sheet. Panels can be resized, and the browser keeps their size.
@@ -26,7 +27,28 @@ as shared. Dragging a program to another unit changes the tree only.
 
 The sections of a program come from its REM comments. *Sections* shows them as boxes with the signals between them; a
 double-click opens one. Signals that leave a section end in a named tag: a double-click on the tag goes to the other end.
-*Full Wire Sheet* shows every block and is how a sheet opens.
+*Logic* shows every block. With values on
+the sheet, a section also shows whether they are good and whether an alarm in it is on.
+
+New users start with Sections. *Tools > Preferences* sets the first view: equipment overview, sections, full wire sheet, Control
+Basic or the last one used. Whoever already had a workspace keeps the full wire sheet. A zoom you set is remembered per section.
+
+## Control Basic and execution flow
+
+*Code* shows the whole program; *Split Code* (`C`) shows it beside the sheet. A line, its blocks and its terminals point at each other.
+A terminal lists every line that sets it: normal, conditional, manual override, safety override, and which one is final. These kinds
+are told from conditions, comments and names, and each says why.
+
+*Execution Flow* draws which lines always run together and where each `GOTO` goes. A jump is control flow and is never drawn as a
+signal. The mapping is counted apart for logic blocks, terminals, statements, control flow, comments, lines that no path reaches and
+unsupported lines, and everything without a match is named.
+
+## Sheets of one slot
+
+A copy gets a unique name (*Working Copy 01*, *Controller Original 01*). Sheets that already share a name keep it and are shown with
+their id. The marks (ORIGINAL, DOCUMENTATION, WORKING COPY, MODIFIED, COMPILED, VERIFIED, DEPLOYED, OUTDATED, CONFLICT, INCONSISTENT
+READBACK) come from evidence only: a compile counts as long as the draft is the one that was compiled. *Compare Sheets of This Slot*
+names the sheet that shows what the controller holds, or says that none is confirmed.
 
 ## References
 
@@ -52,12 +74,22 @@ Safety and commissioning locks are not part of the checks and cannot be skipped 
 ### Inconsistent readback
 
 A slot that reports a program size but returns no code is **not** an empty slot. The panel keeps the last good copy, shows it, and
-blocks reconcile and replacement. *Check Readback* reads the size and the code three times and writes nothing.
+blocks reconcile and replacement. *Check Readback* reads the size and the code three times and writes nothing. Only after such a check
+can *Send to Controller* replace a program whose code is lost, and the operator must type `REPLACE PROGRAM` and the slot number.
+
+Every place in the panel shows the same state for a slot: verified, not verified, empty confirmed, inconsistent, communication error,
+stale (older than 48 hours), external change or unknown, with the reason, the time and where it was read.
 
 ## Program memory
 
 A slot holds 2000 bytes. The bar shows the original program and the edited one, from the actual compiler result. The warning
 levels are in *Tools > Memory Warning Levels*. A program that does not fit is never divided over several slots.
+
+## Simulation
+
+What a program writes is read back in the next scan, as on a controller. *Timeline* shows the outputs over time, *Power Cycle* starts
+timers, latches and locals again, and *Tests* repeat typed inputs and compare expected with actual values. `tests/test_sequences.py`
+runs 14 control sequences in T3000's interpreter and in the blocks, scan by scan.
 
 ## Comparing point lists
 
@@ -68,6 +100,11 @@ by address and lists what differs. It changes nothing.
 
 - An edited copy of a program with a backward `GOTO` cannot be compiled. The sheet says so, and the original listing stays the reference.
 - The simulator runs the logic of the sheet. Network points, Modbus devices, the controller's own PID loops and firmware behavior are not simulated.
+- A timer in the blocks can end up to one scan earlier than in the compiled code.
+- What a controller keeps after a power loss depends on its firmware. *Power Cycle* assumes that point values stay and the rest is lost.
+- Kinds of assignment and the groups in *Why* come from names and comments. A point without a telling name is not classified.
+- Sheets of 1,000 blocks open in about 2 seconds, but dragging a block in them is slow. A program slot rarely holds more than 300.
+- Simulation tests, unsaved work, colors and density are kept in the browser.
 - One simulated scan is half a second or one second. A controller's scan time depends on its load.
 - *Why* explains the blocks of the open sheet. For a value from another program, it names the point; open its references to go on.
 - Reading EPLAN projects directly is not supported; export the schedule as CSV.
@@ -75,4 +112,4 @@ by address and lists what differs. It changes nothing.
 
 ## Regression in a browser
 
-`tools/bench/bench.py` serves the panel with a made-up site and two simulated controllers. `tools/bench/ui_test.cjs` drives it.
+`tools/bench/bench.py` serves the panel with a made-up site and two simulated controllers. `tools/bench/ui_test.cjs` drives it, and `tools/bench/acceptance.cjs` measures sheets of 50 to 1,000 blocks and takes the acceptance screenshots.

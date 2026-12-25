@@ -82,3 +82,8 @@ test("no frames when folders are mixed on the sheet, and an empty sheet has a la
   assert.equal(F.framesOf([n("a", "A", 0), n("b", "B", 200), n("c", "A", 400)]).length, 0);
   assert.deepEqual(F.arrangeSheet([], [], () => 0, []), {}); assert.deepEqual(F.arrangeView([], [], () => 0), {});
 });
+
+test("many sections without a wire between them fill the window instead of one column", () => {
+  const nodes = Array.from({ length: 100 }, (_, i) => ({ id: `n${i}`, w: 340, h: 150 })), at = F.layoutColumns(nodes, [], { fit: { w: 1300, h: 900 } }), xs = new Set(Object.values(at).map((p) => p.x)), H = Math.max(...Object.values(at).map((p) => p.y)) + 150, W = Math.max(...xs) + 340;
+  assert.ok(xs.size > 5 && W / H > 0.8 && W / H < 2.6, `${W} x ${H}`); assert.equal(new Set(Object.values(at).map((p) => `${p.x},${p.y}`)).size, 100, "none on top of another"); assert.ok(at.n0.y <= at.n1.y && at.n0.x < at.n1.x, "in the order of the program");
+});

@@ -57,14 +57,14 @@ test("tree: controllers, equipment, shared references, virtual controllers, inco
   assert.deepEqual(all.filter((n) => n.type === "resource" && n.key.startsWith("c:900001")).length, P.RESOURCES.length);
   assert.equal(new Set(all.map((n) => n.key)).size, all.length, "keys are unique");
   const open = P.buildTree({ data: DATA, sheets: ROWS, org: { ...org, sections: { p1: { line10: "Start" } } }, outlines: { p1: { sections: [{ key: "line10", name: "x", blocks: [{ id: "b1", title: "AND", type: "and" }] }], loose: [] } } });
-  const b = P.flatten(open).find((x) => x.node.type === "block"); assert.deepEqual(b.path.map((n) => n.label), ["Demo", "Plant", "AHU-1", "AHU-1 FANS", "Start", "AND"]);
+  const b = P.flatten(open).find((x) => x.node.type === "block"); assert.deepEqual(b.path.map((n) => n.label), ["Demo", "Plant", "AHU-1", "PRG1 – AHU-1 FANS", "Start", "AND"]);
 });
 
 test("tree search: by name, slot, point and state, with the parents of each hit", () => {
   const tree = P.buildTree({ data: DATA, sheets: ROWS, org: P.emptyOrg() });
-  assert.ok(label(P.filterTree(tree, "alarms").tree).includes("AHU-1 ALARMS")); assert.ok(!label(P.filterTree(tree, "alarms").tree).includes("HX-1 PUMPS"));
+  assert.ok(label(P.filterTree(tree, "alarms").tree).includes("PRG2 – AHU-1 ALARMS")); assert.ok(!label(P.filterTree(tree, "alarms").tree).includes("PRG3 – HX-1 PUMPS"));
   const byPoint = P.filterTree(tree, "out1"); assert.equal(byPoint.hits, 2); assert.ok(byPoint.open.has("c:900001"));
-  assert.ok(label(P.filterTree(tree, "", { state: "problems" }).tree).includes("OLD")); assert.equal(P.filterTree(tree, "zzz").hits, 0);
+  assert.ok(label(P.filterTree(tree, "", { state: "problems" }).tree).includes("PRG5 – OLD")); assert.equal(P.filterTree(tree, "zzz").hits, 0);
 });
 
 test("references: writers and readers across programs, and what several writers mean", () => {

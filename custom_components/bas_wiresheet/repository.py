@@ -81,6 +81,10 @@ class SheetRepository:
             })
         return sorted(out, key=lambda x: x["name"].lower())
 
+    def names(self) -> set[str]:
+        """Names in use, in lower case: a new copy never gets one of them."""
+        return {str(s["draft"].get("name") or s["id"]).lower() for s in self._data["sheets"].values()}
+
     @staticmethod
     def _verified(state: dict | None, assoc: dict) -> dict | None:
         if not state:
@@ -92,7 +96,9 @@ class SheetRepository:
             return {"at": state.get("at"), "on": state.get("on"), "inconsistent": True, "metadata": state.get("metadata"), "empty": False, "matches": False,
                     "last_good": {"at": good.get("at"), "matches": bool(good.get("logic")) and good.get("logic") == assoc.get("logic")} if good else None}
         same = bool(state.get("logic")) and state.get("logic") == assoc.get("logic")
-        return {"at": state.get("at"), "on": state.get("on"), "empty": not state.get("logic"), "matches": same}
+        proven = state.get("metadata") == 0  # no code with a size that was not compared proves nothing
+        return {"at": state.get("at"), "on": state.get("on"), "empty": not state.get("logic") and proven, "matches": same,
+                **({"unproven": True} if not state.get("logic") and not proven else {})}
 
     def get(self, sheet_id: str) -> dict:
         s = self._data["sheets"].get(sheet_id)
@@ -366,13 +372,14 @@ class SheetRepository:
             new = {"at": _now(), "ts": _time.time(), "unknown": True, "error": str(state.get("error") or "")[:200],
                    "on": None, "logic": None, "used": None}
         else:
-            new = {"at": _now(), "ts": _time.time(), "on": bool(state.get("on")), "logic": state.get("logic"), "used": state.get("used")}
+            new = {"at": _now(), "ts": _time.time(), "on": bool(state.get("on")), "logic": state.get("logic"), "used": state.get("used"), "metadata": state.get("metadata")}
             if state.get("inconsistent"):
                 # the controller says it holds a program and answered no code: what was verified before is kept beside it
-                good = old if old and old.get("logic") else (old or {}).get("last_good")
-                new.update({"inconsistent": True, "metadata": state.get("metadata"),
+                good = (old if old and old.get("logic") else (old or {}).get("last_good")) or state.get("last_good")
+                new.update({"inconsistent": True,
                             "last_good": {k: good.get(k) for k in ("at", "logic", "used", "on")} if good else None})
         if old and bool(old.get("unknown")) == bool(new.get("unknown")) and old.get("on") == new["on"] and bool(old.get("inconsistent")) == bool(new.get("inconsistent")) and old.get("logic") == new["logic"] \
+                and old.get("metadata") == new.get("metadata") and old.get("last_good") == new.get("last_good") \
                 and _time.time() - old.get("ts", 0) < SLOT_STATE_REFRESH_S:
             return
         states[tgt] = new
