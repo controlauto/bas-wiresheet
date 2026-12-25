@@ -100,6 +100,11 @@ export function writerState(ref, reviewed = []) {
 }
 
 /** Other programs connected to this one by points: [{ref, points: [written here and read there], from: [read here, written there]}] */
+/** The equipment whose programs write or read a point, and through which slots. Drafts do not count: they do not run. */
+export function relatedEquipment(org, instance, r) {
+  const slots = (l, e) => [...new Set(l.filter((x) => x.kind === "program" && !x.draft && e.members.includes(programRef(instance, x.slot))).map((x) => `PRG${x.slot}`))];
+  return org.equipment.map((e) => { const w = slots(r.writers, e), d = slots(r.readers, e); return { id: e.id, name: e.name, how: [w.length && `written by ${w.join(", ")}`, d.length && `read by ${d.join(", ")}`].filter(Boolean).join("; ") }; }).filter((e) => e.how);
+}
 export function relatedPrograms(data, refs, instance, slot) {
   const me = (data.programs || []).find((p) => p.instance === instance && p.slot === slot), by = new Map();
   if (!me || !me.signals) return [];

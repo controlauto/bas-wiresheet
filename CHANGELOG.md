@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.19.1
+
+Refines the workbench. The sheet format, stored sheets, sheet ids and deployment history do not change.
+
+**One truth about each program slot**
+- Every view shows the same state of a slot: verified, not verified, empty confirmed, inconsistent, communication error, stale,
+  external change or unknown, with the reason, the time and the source. Old Program Watch records no longer pass as current, and
+  Live Monitoring no longer clears an inconsistent readback.
+- A slot whose code was lost can only be replaced after *Check Readback* has confirmed the loss, and after typing
+  `REPLACE PROGRAM n`. Nothing is restored automatically. The other cases of *Send to Controller* are confirmed as before.
+- *Accept This Change* makes a change found outside the panel the new reference.
+
+**Views**
+- *Overview, Sections, Logic, Code, Simulation, Monitor* in one selector, and a mark that says how you are working. New users start
+  with Sections; whoever had a workspace keeps the full wire sheet. *Tools > Preferences*: first view, dark or light, density.
+- Zoom is remembered per section, a reload returns to the same view, and unsaved work is offered back after the browser closed.
+- Section boxes with description, state, data quality and alarm. A layout for phones (reading).
+
+**Sheets of one slot**
+- New copies get unique names. States come from evidence. *Compare Sheets of This Slot* shows which sheet is what the controller
+  holds. Existing names and copies are never changed, merged or deleted.
+
+**Code, blocks and execution**
+- Terminals of the controller drawing are mapped to every line that sets them: normal, conditional, manual, safety, final.
+- *Execution Flow* draws each `GOTO`, what it skips and the lines no path reaches. Coverage is counted per kind, and what has no match is named.
+- The *Compiler* panel compares original and generated program: size, locals, temporaries, timers, first different byte.
+- Trace upstream or downstream, go to source or destination, final assignment, safety overrides, related equipment of a point.
+  *Why* sorts causes and says whether the values are simulated or live.
+
+**Simulation**
+- What a program writes is now read back in the next scan. Before, sequences that read their own outputs or variables were simulated wrong.
+- Timeline, power cycle, saved state, and tests with expected and actual values.
+
+See [the acceptance matrix](docs/acceptance-0.19.1.md) for what was tested, and what was not.
+
 ## 0.19.0
 
 An engineering workbench around the wire sheet. The sheet format, the compiler rules and running programs do not change,

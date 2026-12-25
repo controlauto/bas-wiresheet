@@ -64,3 +64,9 @@ test("light theme: grounds become light, text dark, and text on a solid color st
   assert.ok(lum(lightColor("0d1117")) > 225); assert.ok(lum(lightColor("e6edf3")) < 70); assert.equal(lightColor("0d1117cc").slice(7), "cc");
   assert.match(lightCss(".a { background: var(--accent); color: #111; }"), /color: #111/); assert.doesNotMatch(lightCss(".b { background: #111; }"), /#111/); assert.doesNotMatch(lightCss(":host { --pane2: #1b2430; }"), /1b2430/); assert.match(lightCss(".fp-tab { color: #fff; }"), /#fff/);
 });
+
+test("equipment related to a point: only what its running programs show", () => {
+  const org = { equipment: [{ id: "a", name: "AHU-1", members: ["program:1:2", "program:1:3"] }, { id: "b", name: "HX-1", members: ["program:1:6"] }, { id: "c", name: "Other", members: ["program:2:2"] }] };
+  const r = { writers: [{ kind: "program", slot: 2, lines: [10] }], readers: [{ kind: "program", slot: 3, lines: [20] }, { kind: "sheet", slot: 6, draft: true, blocks: ["x"] }] };
+  assert.deepEqual(P.relatedEquipment(org, 1, r), [{ id: "a", name: "AHU-1", how: "written by PRG2; read by PRG3" }]);
+});

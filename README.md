@@ -38,8 +38,9 @@ and TEMCO controllers on **BACnet MS/TP** behind a BACnet router are supported.
 
 **Workbench**
 - Project tree by equipment, tabs, breadcrumbs, search over all programs, sections, Control Basic beside the sheet, references
-  between programs, one table of all points, and separate checks before a program can be sent. See
-  [The engineering workbench](docs/workbench.md).
+  between programs, one table of all points, and separate checks before a program can be sent. Execution flow of every `GOTO`,
+  comparison of the sheets of a slot, repeatable simulation tests, dark and light colors. See
+  [The engineering workbench](docs/workbench.md) and the [acceptance matrix](docs/acceptance-0.19.1.md).
 
 **Controllers (TEMCO only)**
 - **Explorer**: inputs, outputs and variables of each controller with value, units, auto/manual, port type, freshness.
