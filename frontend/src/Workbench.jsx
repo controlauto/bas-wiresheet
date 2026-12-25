@@ -1,0 +1,196 @@
+// The workbench around the editor: project tree on the left, tabs, breadcrumbs, back and forward. It decides what is
+// shown; it never changes a sheet, a program slot or the order in which anything runs.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Tree } from "./Tree.jsx";
+import * as W from "./workspace.js";
+import { LEVELS, buildTree, crossReferences, emptyOrg, flatten, newItemId, pathTo, programRef } from "./project.js";
+import { EquipmentPage, ProgramPage, ProgramHistory, Diagnostics, SuggestDialog } from "./ProjectViews.jsx";
+import { PointsDatabase } from "./Points.jsx";
+import { FunctionLibrary } from "./Functions.jsx";
+
+const TITLES = { points: "I/O and Variables", explorer: "T3000 Explorer", history: "Change History", simulator: "Simulator", approvals: "MCP Approvals", templates: "Templates", functions: "My Function Blocks" };
+const NAMES = "bas_wiresheet.names"; // point names read from controllers, kept in this browser
+const SECTION_TAB = { CAL: "SCH" };
+
+export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Approvals, Modal, TemplateDialog, warning }) {
+  const editor = boot.role === "editor", hassRef = useRef(hass); hassRef.current = hass;
+  const ws = useCallback((m) => hassRef.current.callWS(m), []);
+  const [w, setW] = useState(() => { try { return W.load(window.localStorage); } catch { return W.blank(); } });
+  const [data, setData] = useState(null), [sheets, setSheets] = useState([]), [org, setOrg] = useState(emptyOrg()), [err, setErr] = useState(null);
+  const [outlines, setOutlines] = useState({}), [dirty, setDirty] = useState(() => new Set()), [names, setNames] = useState(() => { try { return JSON.parse(window.localStorage.getItem(NAMES) || "{}") || {}; } catch { return {}; } });
+  const [where, setWhere] = useState(null), [target, setTarget] = useState(null), [hist, setHist] = useState(W.history), [reveal, setReveal] = useState(null);
+  const [toast, setToast] = useState(null), [dialog, setDialog] = useState(null), [quick, setQuick] = useState(false), [menu, setMenu] = useState(null);
+  const [preset, setPreset] = useState({}); // what the points page was asked to show
+  const discard = useRef(null), stash = useRef(new Map()), hereRef = useRef(null), seq = useRef(0);
+  const notify = (msg, kind = "ok") => { setToast({ msg, kind }); setTimeout(() => setToast(null), 5000); };
+  useEffect(() => { try { W.save(window.localStorage, w); } catch { /* blocked */ } }, [w]);
+
+  const reload = useCallback(async () => {
+    try { const [p, l] = await Promise.all([ws({ type: "bas_wiresheet/project_get" }), ws({ type: "bas_wiresheet/list" })]); setData(p); setOrg(p.organization); setSheets(l.sheets); setErr(null); return l.sheets; } catch (e) { setErr(e.message); return []; }
+  }, [ws]);
+  useEffect(() => { reload().then((l) => setW((o) => { // tabs of sheets that no longer exist are dropped; an empty workspace opens the first sheet
+    const tabs = o.tabs.filter((t) => t.tab !== "sheet" || l.some((s) => s.id === t.id)), active = tabs.some((t) => t.key === o.active) ? o.active : tabs.length ? tabs[0].key : null;
+    const next = { ...o, tabs, active }; return tabs.length || !l.length ? next : W.openTab(next, { tab: "sheet", id: l[0].id }, l[0].name); })); }, []); // eslint-disable-line
+  // names of points as Home Assistant has them: no controller is asked
+  useEffect(() => { if (!data) return; let stop = false; Promise.all(data.controllers.filter((c) => c.device_id).map((c) => ws({ type: "bas_wiresheet/t3_points", device_id: c.device_id }).then((r) => r.points.map((p) => [`${c.instance}:${p.category}${p.index}`, p])).catch(() => []))).then((l) => { if (!stop) setNames((o) => ({ ...o, ...Object.fromEntries(l.flat().map(([k, p]) => [k, { name: p.label, description: p.description, unit: p.units, entity: p.entity_id, port: p.port, protection: p.protection, reason: p.protection_reason }])) })); }); return () => { stop = true; }; }, [data && data.controllers.length, ws]); // eslint-disable-line
+  const learn = useCallback((instance, rows) => setNames((o) => { const n = { ...o }; let change = false; rows.forEach((r) => { const k = `${instance}:${r.category}${r.index}`, name = r.description || r.label; if (!name) return; const v = { ...(o[k] || {}), name: (o[k] || {}).entity ? o[k].name : name, label: r.label, description: r.description || (o[k] || {}).description, range: r.range_name, kind: r.digital_analog, protection: r.protection, reason: r.protection_reason }; if (JSON.stringify(v) !== JSON.stringify(o[k])) { n[k] = v; change = true; } }); return change ? n : o; }), []);
+  useEffect(() => { const t = setTimeout(() => { try { window.localStorage.setItem(NAMES, JSON.stringify(names)); } catch { /* blocked */ } }, 1500); return () => clearTimeout(t); }, [names]);
+  const nameText = useMemo(() => Object.fromEntries(Object.entries(names).map(([k, v]) => [k, v.name])), [names]);
+
+  const refs = useMemo(() => (data ? crossReferences(data) : new Map()), [data]);
+  const tree = useMemo(() => (data ? buildTree({ data, sheets, org, outlines, dirty }) : []), [data, sheets, org, outlines, dirty]);
+  const tab = w.tabs.find((t) => t.key === w.active) || null;
+  LEVELS.yellow = Math.min(w.panels.memYellow, w.panels.memOrange); LEVELS.orange = Math.max(w.panels.memYellow, w.panels.memOrange);
+  const setPanel = useCallback((k, v) => setW((o) => ({ ...o, panels: { ...o.panels, [k]: typeof v === "function" ? v(o.panels[k]) : v } })), []);
+  const nameOf = (go) => (go.tab === "sheet" ? (sheets.find((s) => s.id === go.id) || { name: go.id }).name : go.tab === "equipment" ? (org.equipment.find((e) => e.id === go.id) || { name: "Equipment" }).name : go.tab === "controller" ? ((data && data.controllers.find((c) => c.instance === go.instance)) || { name: `Controller ${go.instance}` }).name : go.tab === "program" ? `PRG${go.slot} · ${go.instance}` : TITLES[go.tab] || go.tab);
+
+  /* ---- going places ---- */
+  const here = () => (!tab ? null : tab.tab === "sheet" && hereRef.current && hereRef.current().go.id === tab.id ? hereRef.current() : { go: tab.tab === "controller" ? { tab: "controller", instance: tab.instance, section: tab.section } : { ...tab, label: undefined }, label: tab.label });
+  const show = (go, label) => { if (go.tab === "points") setPreset(go); setMenu(null); setQuick(false); setW((o) => W.remember(W.openTab(o, go, label || nameOf(go)), { go: { ...go, vp: undefined }, label: label || nameOf(go) })); if (go.tab === "sheet") setTarget({ ...go, n: ++seq.current }); };
+  const open = (go, label) => { setHist((h) => W.leave(h, here())); show(go, label); };
+  const goBack = () => { const r = W.back(hist, here()); if (r.to) { setHist(r.h); show(r.to.go); } }, goForward = () => { const r = W.forward(hist, here()); if (r.to) { setHist(r.h); show(r.to.go); } };
+  const markHere = useCallback((place) => setHist((h) => W.leave(h, place)), []);
+  const activate = (t) => { if (t.key === w.active) return; setHist((h) => W.leave(h, here())); setW((o) => ({ ...o, active: t.key })); if (t.tab === "sheet") setTarget({ tab: "sheet", id: t.id, n: ++seq.current, keep: true }); };
+  const close = (t) => {
+    if (t.tab === "sheet" && dirty.has(t.id) && !window.confirm(`${t.label} has changes that are not saved. Close it and lose them?`)) return;
+    stash.current.delete(t.id); if (t.tab === "sheet") { setDirty((o) => { const n = new Set(o); n.delete(t.id); return n; }); setOutlines((o) => { const { [t.id]: _, ...n } = o; return n; }); }
+    const next = W.closeTab(w, t.key), to = next.tabs.find((x) => x.key === next.active); if (t.key === w.active && t.tab === "sheet") discard.current = t.id;
+    setW(next); if (to && to.tab === "sheet" && t.key === w.active) setTarget({ tab: "sheet", id: to.id, n: ++seq.current, keep: true });
+  };
+  useEffect(() => { if (!dirty.size) return undefined; const h = (e) => { e.preventDefault(); e.returnValue = ""; }; window.addEventListener("beforeunload", h); return () => window.removeEventListener("beforeunload", h); }, [dirty.size]);
+  useEffect(() => { if (tab && tab.tab === "sheet" && !target) setTarget({ tab: "sheet", id: tab.id, n: ++seq.current, keep: true }); }, [tab]); // eslint-disable-line
+
+  /* ---- the organization: only the tree ---- */
+  const saveOrg = async (next, text) => {
+    const was = org; setOrg({ ...next });
+    try { const r = await ws({ type: "bas_wiresheet/project_save", organization: next, expected_version: was.version }); setOrg(r.organization); if (text) notify(text); return true; }
+    catch (e) { notify(e.message, "bad"); await reload(); return false; }
+  };
+  const move = (item, equipment) => { // from the tree: to another equipment. Programs, slots and sheets stay as they are
+    const next = { ...org, equipment: org.equipment.map((e) => { let m = e.members; if (item.from && item.from.equipment === e.id && e.id !== equipment) m = m.filter((r) => r !== item.ref); if (e.id === equipment && !m.includes(item.ref)) m = [...m, item.ref]; return { ...e, members: m }; }) };
+    saveOrg(next, "Moved in the tree. The program and its slot did not change");
+  };
+  const rename = (n, text) => {
+    const r = n.rename;
+    if (r.kind === "site") saveOrg({ ...org, site: text });
+    else if (r.kind === "equipment") saveOrg({ ...org, equipment: org.equipment.map((e) => (e.id === r.id ? { ...e, name: text } : e)) });
+    else if (r.kind === "folder") saveOrg({ ...org, folders: org.folders.map((e) => (e.id === r.id ? { ...e, name: text } : e)) });
+    else if (r.kind === "section") saveOrg({ ...org, sections: { ...org.sections, [r.sheet]: { ...(org.sections[r.sheet] || {}), [r.key]: text } } });
+  };
+  const addEquipment = (instance, members = []) => { const id = newItemId(org); saveOrg({ ...org, equipment: [...org.equipment, { id, name: "New equipment", instance, members, shared: false, commissioning: "" }] }); };
+  const treeMenu = (n) => {
+    const out = [];
+    if (n.type === "program") out.push({ label: "Program and Slot Details", onClick: () => open({ tab: "program", instance: Number(n.ref.split(":")[1]), slot: n.slot }), testid: "tree-details" }, { label: "Show Points Used", onClick: () => open({ tab: "points", filter: `prg${n.slot}`, instance: Number(n.ref.split(":")[1]) }) });
+    if (editor && n.ref) {
+      const inst = n.type === "program" ? Number(n.ref.split(":")[1]) : null, list = org.equipment.filter((e) => (inst === null || e.instance === inst) && !e.members.includes(n.ref));
+      if (list.length) out.push("-", { head: "Also show under" }, ...list.slice(0, 12).map((e) => ({ label: e.name, onClick: () => move({ ref: n.ref }, e.id) })));
+      if (inst !== null) out.push({ label: "New Equipment With This…", onClick: () => addEquipment(inst, [n.ref]), testid: "tree-new-eq" });
+      const folders = org.folders.filter((f) => !f.items.includes(n.ref)); folders.slice(0, 8).forEach((f) => out.push({ label: `Add to Folder ${f.name}`, onClick: () => saveOrg({ ...org, folders: org.folders.map((x) => (x === f ? { ...x, items: [...x.items, n.ref] } : x)) }) }));
+      if (n.member) out.push({ label: "Remove From Here", onClick: () => saveOrg({ ...org, equipment: org.equipment.map((e) => (e.id === n.member.equipment ? { ...e, members: e.members.filter((r) => r !== n.ref) } : e)), folders: org.folders.map((f) => (f.id === n.member.folder ? { ...f, items: f.items.filter((r) => r !== n.ref) } : f)) }, "Removed from this place in the tree. The program did not change"), testid: "tree-remove" });
+    }
+    if (editor && n.type === "controller") out.push("-", { label: "New Equipment", onClick: () => addEquipment(n.instance), testid: "tree-add-eq" }, { label: "Suggest Equipment…", onClick: () => setDialog({ kind: "suggest", instance: n.instance }), testid: "tree-suggest" });
+    if (editor && n.type === "site") out.push("-", { label: "New Folder", onClick: () => saveOrg({ ...org, folders: [...org.folders, { id: newItemId(org, "f"), name: "New folder", items: [] }] }) }, { label: "Suggest Equipment…", onClick: () => setDialog({ kind: "suggest" }) });
+    if (editor && (n.equipment || n.folder)) out.push("-", n.equipment && { label: org.equipment.find((e) => e.id === n.equipment).shared ? "Not a Shared Group" : "Mark as Shared Programs", onClick: () => saveOrg({ ...org, equipment: org.equipment.map((e) => (e.id === n.equipment ? { ...e, shared: !e.shared } : e)) }) },
+      { label: n.equipment ? "Delete This Equipment" : "Delete This Folder", danger: true, title: "Only the grouping: programs and sheets stay", onClick: () => saveOrg({ ...org, equipment: org.equipment.filter((e) => e.id !== n.equipment), folders: org.folders.filter((f) => f.id !== n.folder) }, "The grouping was deleted. Programs and sheets did not change"), testid: "tree-delete-group" });
+    return out;
+  };
+
+  /* ---- where am I ---- */
+  const crumbs = useMemo(() => {
+    if (!tab) return [];
+    const t = tab.tab === "sheet" ? sheets.find((s) => s.id === tab.id) : null, slotRef = tab.tab === "program" ? programRef(tab.instance, tab.slot) : t && t.instance != null && t.program ? programRef(t.instance, t.program) : null;
+    let path = pathTo(tree, (n) => (tab.tab === "sheet" ? n.go && n.go.tab === "sheet" && n.go.id === tab.id && ["program", "sheet"].includes(n.type) : tab.tab === "equipment" ? n.equipment === tab.id : tab.tab === "controller" ? n.key === `c:${tab.instance}/r:${tab.section || "DIA"}` : n.ref && n.ref === slotRef));
+    if (!path.length && slotRef) path = pathTo(tree, (n) => n.ref === slotRef);
+    const out = path.filter((n) => !/\/(free|res)$/.test(n.key)).map((n) => ({ key: n.key, label: n.type === "program" ? `PRG${n.slot} ${n.label}` : n.label, go: n.type === "site" ? null : n.go }));
+    if (tab.tab === "sheet" && where && where.id === tab.id && where.section) out.push({ key: "section", label: where.section.name, title: where.section.text, go: { tab: "sheet", id: tab.id, section: where.section.key } });
+    if (!out.length) out.push({ key: tab.key, label: tab.label });
+    return out;
+  }, [tab, tree, where, sheets]);
+  const activeNode = useMemo(() => { if (!tab) return null; const list = flatten(tree).map((x) => x.node); const same = (n) => n.go && n.go.tab === tab.tab && n.go.id === tab.id && n.go.instance === tab.instance;
+    if (tab.tab === "sheet") return list.find((n) => n.go && n.go.tab === "sheet" && n.go.id === tab.id && where && where.id === tab.id && where.section && n.go.section === where.section.key && n.type === "section") || list.find((n) => n.go && n.go.tab === "sheet" && n.go.id === tab.id && ["program", "sheet"].includes(n.type));
+    if (tab.tab === "controller") return list.find((n) => n.key === `c:${tab.instance}/r:${tab.section || "DIA"}`); return list.find(same); }, [tab, tree, where]);
+  const locate = useCallback((block) => { if (!tab) return; const list = flatten(tree).map((x) => x.node), n = (block && list.find((x) => x.type === "block" && x.go.id === tab.id && x.go.block === block)) || activeNode; if (n) { setPanel("tree", true); setReveal({ key: n.key, n: ++seq.current }); } }, [tab, tree, activeNode, setPanel]);
+  const followed = useRef(null); // the tree follows the place that is open
+  useEffect(() => { const at = tab && `${tab.key}/${tab.tab === "controller" ? tab.section || "" : ""}`; if (activeNode && tab && followed.current !== at) { followed.current = at; setReveal({ key: activeNode.key, n: ++seq.current }); } }, [activeNode, tab]);
+  const marked = tab && w.bookmarks.some((b) => b.label === crumbs.map((c) => c.label).slice(-2).join(" › "));
+  const bookmark = () => { const p = here(), label = crumbs.map((c) => c.label).slice(-2).join(" › "); setW((o) => ({ ...o, bookmarks: o.bookmarks.some((b) => b.label === label) ? o.bookmarks.filter((b) => b.label !== label) : [...o.bookmarks, { ...p, label }] })); };
+
+  useEffect(() => {
+    const h = (e) => {
+      const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), take = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+      if (mod && !e.shiftKey && (k === "k" || k === "p")) { take(); setQuick(true); } else if (mod && k === "b") { take(); setPanel("tree", (v) => !v); }
+      else if (e.altKey && k === "arrowleft") { take(); goBack(); } else if (e.altKey && k === "arrowright") { take(); goForward(); }
+    };
+    window.addEventListener("keydown", h, true); return () => window.removeEventListener("keydown", h, true);
+  });
+  const drag = (key, from, sign, min, max) => (e) => { e.preventDefault(); const x0 = e.clientX, v0 = w.panels[key]; const mv = (ev) => setPanel(key, Math.max(min, Math.min(max, v0 + sign * (ev.clientX - x0)))); const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); }; window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); };
+
+  const placesRef = useRef(w.places); placesRef.current = w.places;
+  const readNames = async (instance) => { try { for (const k of ["IN", "OUT", "VAR"]) learn(instance, (await ws({ type: "bas_wiresheet/t3_point_table", instance, category: k })).points); return true; } catch (e) { notify(e.message, "bad"); return false; } };
+  const wb = useMemo(() => ({ readNames, models: (boot.catalog || {}).t3_models || {}, discard, removed: (id) => { discard.current = id; const next = W.closeTab(w, `sheet:${id}`), to = next.tabs.find((x) => x.key === next.active); setW(next); if (to && to.tab === "sheet") setTarget({ tab: "sheet", id: to.id, n: ++seq.current, keep: true }); }, data, sheets, org, refs, names, learn, nameText, saveOrg, open, markHere, setOutline: (id, o) => setOutlines((x) => (JSON.stringify(x[id]) === JSON.stringify(o) ? x : { ...x, [id]: o })), setDirty: (id, on) => setDirty((o) => { if (o.has(id) === on) return o; const n = new Set(o); if (on) n.add(id); else n.delete(id); return n; }),
+    setWhere: (x) => setWhere((o) => (JSON.stringify(o) === JSON.stringify(x) ? o : x)), locate, reload, placeOf: (id) => placesRef.current[id], setPlace: (id, p) => setW((o) => ({ ...o, places: { ...o.places, [id]: p } })), watch: w.watch, setWatch: (id, l) => setW((o) => ({ ...o, watch: { ...o.watch, [id]: l } })), panels: w.panels, setPanel, here: hereRef, stash: stash.current,
+    back: hist.past.length ? { go: goBack } : null }), [data, sheets, org, refs, names, nameText, w.watch, w.panels, hist, locate, tab]); // eslint-disable-line
+  const focus = w.panels.focus, recent = w.recent.filter((r) => r.go.tab !== "sheet" || sheets.some((s) => s.id === r.go.id));
+  const jump = (list, empty) => <div className="wb-menu" data-testid="wb-menu">{list.length ? list.map((r, i) => <button key={i} onClick={() => open(r.go)}>{r.label}</button>) : <div className="muted small pad">{empty}</div>}</div>;
+  const extra = [["points", "I/O and Variables"], ["explorer", "T3000 Explorer"], ["history", "Change History"], ...((boot.simulators || []).length ? [["simulator", "Simulator"]] : []), ...(boot.mcp && boot.mcp.enabled && editor ? [["approvals", "MCP Approvals"]] : [])];
+  const ctl = tab && tab.tab === "controller" && data ? data.controllers.find((c) => c.instance === tab.instance) : null;
+  const page = !tab ? <div className="app"><div className="wb-empty"><b>Nothing is open</b><span>Double-click a program in the project tree, or press Ctrl+K to search.</span></div></div>
+    : tab.tab === "equipment" ? <EquipmentPage key={tab.key} wb={wb} id={tab.id} editor={editor} Modal={Modal} />
+    : tab.tab === "program" ? <ProgramPage key={tab.key} wb={wb} ws={ws} instance={tab.instance} slot={tab.slot} editor={editor} notify={notify} />
+    : tab.tab === "points" ? <PointsDatabase wb={wb} ws={ws} preset={preset} />
+    : tab.tab === "controller" ? (tab.section === "HIS" ? <ProgramHistory key={tab.key} ws={ws} wb={wb} instance={tab.instance} /> : !tab.section || tab.section === "DIA" ? <Diagnostics key={tab.key} ws={ws} wb={wb} instance={tab.instance} controller={ctl} editor={editor} /> : <div className="app"><Explorer key={tab.key} hass={hass} role={boot.role} only={tab.instance} section={SECTION_TAB[tab.section] || tab.section} onOpenSheet={async (id) => { await reload(); open({ tab: "sheet", id }, id); }} /></div>)
+    : tab.tab === "explorer" ? <div className="app"><Explorer hass={hass} role={boot.role} onOpenSheet={async (id) => { await reload(); open({ tab: "sheet", id }, id); }} /></div>
+    : tab.tab === "history" ? <History hass={hass} role={boot.role} /> : tab.tab === "simulator" ? <Simulator hass={hass} admin={!!boot.is_admin} /> : tab.tab === "approvals" ? <Approvals hass={hass} />
+    : tab.tab === "functions" ? <FunctionLibrary wb={wb} editor={editor} /> : tab.tab === "templates" ? <div className="app"><div className="wb-empty"><b>Program templates</b><span>A template makes new sheets. It never changes a controller.</span>{editor && <button className="btn primary" onClick={() => setDialog({ kind: "template" })}>New from Template…</button>}</div></div> : null;
+
+  return <div className={`wb ${focus ? "focus" : ""}`} data-testid="workbench">
+    {warning}
+    <div className="wb-body">
+      {!focus && w.panels.tree && data && <><div className="wb-tree" style={{ width: w.panels.treeWidth }}>
+        <Tree tree={tree} expanded={w.expanded} setExpanded={(l) => setW((o) => ({ ...o, expanded: l }))} pinned={w.pinned} onPin={(k) => setW((o) => ({ ...o, pinned: W.toggleIn(o.pinned, k) }))} activeKey={activeNode && activeNode.key} reveal={reveal} onGo={(g) => open(g)} onRename={rename} onMenu={treeMenu} canEdit={editor} onMove={move} onHide={() => setPanel("tree", false)}
+          tools={<>{editor && <button className="pane-x" onClick={() => setDialog({ kind: "suggest" })} title="Group programs by equipment" aria-label="Suggest equipment" data-testid="tree-suggest-all">✦</button>}<button className="pane-x" onClick={reload} title="Refresh" aria-label="Refresh the tree">↻</button></>} /></div>
+        <div className="wb-split v" onPointerDown={drag("treeWidth", 0, 1, 200, 560)} title="Drag to resize" /></>}
+      <div className="wb-main">
+        {!focus && <div className="wb-tabs" role="tablist">
+          {!w.panels.tree && <button className="wb-ico" onClick={() => setPanel("tree", true)} title="Show the project tree (Ctrl+B)" data-testid="show-tree">☰</button>}
+          <button className="wb-ico" disabled={!hist.past.length} onClick={goBack} title={hist.past.length ? `Back to ${hist.past[hist.past.length - 1].label} (Alt+←)` : "Back"} aria-label="Back" data-testid="nav-back">←</button>
+          <button className="wb-ico" disabled={!hist.future.length} onClick={goForward} title={hist.future.length ? `Forward to ${hist.future[0].label} (Alt+→)` : "Forward"} aria-label="Forward" data-testid="nav-forward">→</button>
+          <div className="wb-tablist">{w.tabs.map((t) => <div key={t.key} role="tab" aria-selected={t.key === w.active} className={`wb-tab ${t.key === w.active ? "on" : ""}`} title={t.label} data-testid={`tab-${t.key}`} onClick={() => activate(t)} onAuxClick={(e) => { if (e.button === 1) close(t); }}>
+            {t.tab === "sheet" && dirty.has(t.id) && <b className="tr-dirty" title="Unsaved changes">●</b>}<span>{t.tab === "sheet" || t.tab === "equipment" || t.tab === "controller" ? nameOf(t) : t.label}</span><button onClick={(e) => { e.stopPropagation(); close(t); }} title="Close" aria-label={`Close ${t.label}`} data-testid={`close-${t.key}`}>×</button></div>)}</div>
+          <button className="wb-ico wide" onClick={() => setQuick(true)} title="Search everything (Ctrl+K)" data-testid="quick-open">⌕ Search</button>
+          <div className="wb-drop"><button className="wb-ico wide" onClick={() => setMenu(menu === "recent" ? null : "recent")} data-testid="nav-recent">Recent ▾</button>{menu === "recent" && jump(recent, "Nothing opened yet")}</div>
+          <div className="wb-drop"><button className="wb-ico wide" onClick={() => setMenu(menu === "marks" ? null : "marks")} data-testid="nav-bookmarks">Bookmarks ▾</button>{menu === "marks" && jump(w.bookmarks, "Use the star beside the location to keep a place")}</div>
+          <div className="wb-drop"><button className="wb-ico wide" onClick={() => setMenu(menu === "tools" ? null : "tools")} data-testid="nav-tools">Tools ▾</button>{menu === "tools" && <div className="wb-menu">{extra.map(([id, label]) => <button key={id} onClick={() => open({ tab: id }, label)} data-testid={`view-${id === "explorer" ? "t3000" : id}`}>{label}</button>)}<button onClick={() => { setMenu(null); setDialog({ kind: "memory" }); }} data-testid="tools-memory">Memory Warning Levels…</button></div>}</div>
+        </div>}
+        {tab && <nav className="wb-crumbs" aria-label="Location" data-testid="breadcrumbs">
+          {focus && <button className="wb-ico" disabled={!hist.past.length} onClick={goBack} title="Back" aria-label="Back">←</button>}
+          {crumbs.map((c, i) => <React.Fragment key={c.key}>{i > 0 && <i>›</i>}{c.go && i < crumbs.length - 1 ? <button onClick={() => open(c.go)} title={c.title || `Open ${c.label}`}>{c.label}</button> : i < crumbs.length - 1 ? <span>{c.label}</span> : <b title={c.title}>{c.label}</b>}</React.Fragment>)}
+          <button className={`wb-star ${marked ? "on" : ""}`} onClick={bookmark} title={marked ? "Remove the bookmark" : "Bookmark this place"} aria-label="Bookmark" data-testid="bookmark">{marked ? "★" : "☆"}</button>
+          <button className="wb-star" onClick={() => locate(where && where.block)} title="Show this in the project tree" aria-label="Show in tree" data-testid="reveal">⌖</button>
+          <span className="grow" />{focus && <button className="btn sm" onClick={() => setPanel("focus", false)} data-testid="focus-off">Leave Focus Mode</button>}</nav>}
+        {err && <div className="notel pad">The project could not be read: {err}</div>}
+        <div className="wb-page">{tab && tab.tab === "sheet" ? (target && <Editor hass={hass} boot={boot} wb={wb} target={target} />) : page}</div>
+      </div>
+    </div>
+    {quick && data && <QuickOpen tree={tree} refs={refs} names={names} onClose={() => setQuick(false)} onGo={(g) => open(g)} />}
+    {dialog && dialog.kind === "suggest" && data && <SuggestDialog Modal={Modal} data={data} org={org} names={nameText} instance={dialog.instance} onClose={() => setDialog(null)} onAccept={async (next) => { setDialog(null); await saveOrg(next, "Equipment added to the tree. Programs, slots and sheets did not change"); }} />}
+    {dialog && dialog.kind === "memory" && <Modal title="Memory Warning Levels" onClose={() => setDialog(null)}><div className="row">{[["memYellow", "Yellow from"], ["memOrange", "Orange from"]].map(([k, label]) => <label key={k}>{label} <input type="number" min="1" max="100" value={w.panels[k]} onChange={(e) => { const v = Number(e.target.value); if (v >= 1 && v <= 100) setPanel(k, v); }} data-testid={k} /> %</label>)}</div><div className="muted small pad">Percent of the 2000 bytes of a program slot. Red always means that the program does not fit. Kept in this browser.</div></Modal>}
+    {dialog && dialog.kind === "template" && <TemplateDialog ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (req) => { const r = req.template ? (await ws({ type: "bas_wiresheet/create_from_template", template_id: req.template, sheet_id: req.id, name: req.name, values: req.values })).created : [(await ws({ type: "bas_wiresheet/save_draft", sheet: req.sheets[0], create: true })) && req.sheets[0].id]; setDialog(null); await reload(); open({ tab: "sheet", id: r[0] }, r[0]); }} />}
+    {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
+  </div>;
+}
+
+/** Search over everything: programs, sheets, sections, equipment and points. */
+function QuickOpen({ tree, refs, names, onClose, onGo }) {
+  const [q, setQ] = useState(""), [at, setAt] = useState(0), box = useRef(null);
+  const list = useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean), seen = new Set(), out = [];
+    flatten(tree).forEach(({ node: n, path }) => { if (!n.go) return; const id = JSON.stringify(n.go), text = `${n.label} ${n.note || ""} ${n.search || ""} ${path.map((p) => p.label).join(" ")}`.toLowerCase(); if (seen.has(id) || !words.every((x) => text.includes(x)) || (!words.length && n.type === "block")) return; seen.add(id); out.push({ go: n.go, label: n.label, where: path.slice(0, -1).map((p) => p.label).join(" › "), type: n.type, rank: words.length && n.label.toLowerCase().startsWith(words[0]) ? 0 : n.type === "block" ? 2 : 1 }); });
+    if (words.length) [...refs.values()].forEach((r) => { const name = (names[`${r.instance}:${r.point}`] || {}).name || ""; if (words.every((x) => `${r.point} ${name} ${r.instance}`.toLowerCase().includes(x))) out.push({ go: { tab: "points", filter: r.point, instance: r.instance, point: r.point }, label: `${r.point}${name ? ` · ${name}` : ""}`, where: `Point of controller ${r.instance}: ${r.writers.length} writers, ${r.readers.length} readers`, type: "point", rank: r.point.toLowerCase() === words[0] ? 0 : 1 }); });
+    return out.sort((a, b) => a.rank - b.rank).slice(0, 60);
+  }, [q, tree, refs, names]);
+  useEffect(() => { setAt(0); }, [q]); useEffect(() => { const el = box.current && box.current.querySelector(".on"); if (el) el.scrollIntoView({ block: "nearest" }); }, [at]);
+  return <div className="modal-bg top" onMouseDown={(e) => e.target === e.currentTarget && onClose()}><div className="wb-quick" role="dialog" aria-label="Search" data-testid="quick">
+    <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Program, equipment, section, block, OUT3, controller number…" data-testid="quick-input" onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") onClose(); if (e.key === "ArrowDown") { e.preventDefault(); setAt(Math.min(list.length - 1, at + 1)); } if (e.key === "ArrowUp") { e.preventDefault(); setAt(Math.max(0, at - 1)); } if (e.key === "Enter" && list[at]) onGo(list[at].go); }} />
+    <div ref={box}>{list.map((r, i) => <button key={i} className={i === at ? "on" : ""} onMouseEnter={() => setAt(i)} onClick={() => onGo(r.go)}><b>{r.label}</b><span>{r.where}</span><em>{r.type}</em></button>)}{!list.length && <div className="muted pad">Nothing found.</div>}</div></div></div>;
+}

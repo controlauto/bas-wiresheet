@@ -9,6 +9,7 @@ slot access, point protection and Commissioning Pending locks apply to all of th
 | `list_sheets` | Find sheets with their recorded slots, verification and conflicts. | `list` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `get_sheet` | Draft, revisions, deployments, access and runtime of a sheet, or one revision. | `get` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `export_sheet` | The sheet as importable JSON. | `get` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `simulator_status` | Virtual controllers running inside Home Assistant: simulated sensors, outputs, variables and programs (read only). | `sim_status` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `block_catalog` | All blocks, including HVAC components; give type for ports and parameters. | `catalog` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `list_templates` | Templates, or the inputs of one template. | `templates` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools), real MCP client (mcp_e2e) |
 | `check_template_values` | Check a T3000 template's point mapping without saving anything. | `create_from_template` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools), real MCP client (mcp_e2e) |
@@ -42,6 +43,9 @@ slot access, point protection and Commissioning Pending locks apply to all of th
 | `controller_settings` | Panel number and RS-485 ports. | `t3_settings` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `list_alarms` | Controller alarm table. | `t3_alarms` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `list_monitors` | Trend log definitions of a controller. | `t3_monitors` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `check_readback` | Read a program slot several times to settle an inconsistent readback (size recorded, code empty). Read only. | `t3_readback_check` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `program_versions` | Stored copies of a program slot with their listings, newest first. Reads no controller. | `program_versions` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
+| `project` | Controllers, equipment organization, and every program and sheet with the points it reads and writes, from stored copies. | `project_get` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `program_watch` | Program Watch: stored versions, outside changes and which data is current. | `program_watch_status` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
 | `audit_history` | History of changes, filtered by user, controller, sheet or result. | `history` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools), real MCP client (mcp_e2e) |
 | `list_backups` | Controller backups. | `t3_snapshots` | MCP enabled; same read access as the panel | Read only | Passed: simulator (test_mcp_tools) |
@@ -107,8 +111,10 @@ slot access, point protection and Commissioning Pending locks apply to all of th
 
 | Command | Reason |
 |---|---|
+| `project_save` | Arrangement of the navigation tree in the panel (names and folders); the project tool reads it |
 | `push_result` | Runtime-to-integration channel of the generated Node-RED tab (admin token), not an operator function |
 | `t3_send_check` | Earlier form of Send; send_program uses t3_send_preview |
+| `sim_control` | Simulated field changes on a virtual controller: panel Simulator view or the simulator_set_input service (administrators) |
 | `t3_program_control` | Start/stop/remove by sheet; the slot tools start_program, stop_program and remove_program cover it |
 | `mcp_approvals`, `mcp_decide` | The operator's side of the approval; deliberately not available to a client |
 

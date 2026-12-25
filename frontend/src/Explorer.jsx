@@ -396,7 +396,7 @@ function Programs({ ws, device, role, onOpenSheet, labels }) {
         <tbody>{list.map((p) => <tr key={p.program}><td>PRG{p.program}</td><td>{p.label || "—"}</td><td>{p.description || "—"}</td><td>{p.bytes}</td><td>{p.bytes ? (p.on ? "ON" : "OFF") : "Empty"}</td>
           <td><button className="btn sm" disabled={busy} onClick={() => run(async () => setView(await ws({ type: "bas_wiresheet/t3_program_read", instance: device.instance, slot: p.program })))} data-testid={`t3-view-${p.program}`}>View</button>
             {editor && p.bytes > 0 && <button className="btn sm" disabled={busy} onClick={() => run(async () => setMade(await ws({ type: "bas_wiresheet/t3_program_to_sheet", instance: device.instance, slot: p.program })))} data-testid={`t3-to-sheet-${p.program}`}>Create Wire Sheet</button>}</td></tr>)}</tbody></table>}
-      {view && <div data-testid="t3-prg-view"><h3>Program {view.program}</h3><div className="muted small">{view.empty ? "Empty" : `${view.used} bytes · SHA-256 ${view.sha256}`}</div>{!view.empty && !(canEdit) && <pre className="mono small">{view.listing}</pre>}
+      {view && <div data-testid="t3-prg-view"><h3>Program {view.program}</h3>{view.readback === "inconsistent" && <div className="notel" data-testid="t3-inconsistent"><b>Inconsistent readback.</b> {view.message}</div>}<div className="muted small">{view.readback === "inconsistent" ? "Code not read" : view.empty ? "Empty" : `${view.used} bytes · SHA-256 ${view.sha256}`}</div>{!view.empty && !(canEdit) && <pre className="mono small">{view.listing}</pre>}
         {!view.empty && <button className="btn sm" style={{ margin: "4px 0" }} data-testid="t3-download-txt" onClick={() => {
           const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([view.listing.replace(/\r?\n/g, "\r\n")], { type: "text/plain" }));
           a.download = `${device.instance}-PRG${String(view.program).padStart(2, "0")}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -408,14 +408,16 @@ function Programs({ ws, device, role, onOpenSheet, labels }) {
   );
 }
 
-export default function Explorer({ hass, role, onOpenSheet }) {
+export default function Explorer({ hass, role, onOpenSheet, only = null, section = null }) {
+  // only: one controller, chosen in the project tree. The device list on the left is then not shown
   const hassRef = useRef(hass);
   hassRef.current = hass;
   const ws = (m) => hassRef.current.callWS(m);
   const [devices, setDevices] = useState(null);
   const [sel, setSel] = useState(null);
   const [data, setData] = useState(null);
-  const [tab, setTab] = useState("IN");
+  const [tab, setTab] = useState(section || "IN");
+  useEffect(() => { if (section) setTab(section); }, [section]);
   const [filter, setFilter] = useState("");
   const [err, setErr] = useState(null);
   const [now, setNow] = useState(Date.now());
@@ -429,9 +431,9 @@ export default function Explorer({ hass, role, onOpenSheet }) {
 
   useEffect(() => {
     ws({ type: "bas_wiresheet/t3_devices" })
-      .then((r) => { setDevices(r.devices); if (r.devices.length && !r.devices.some((d) => d.device_id === sel)) setSel(r.devices[0].device_id); })
+      .then((r) => { setDevices(r.devices); if (only !== null) { const d = r.devices.find((x) => x.instance === only); setSel(d ? d.device_id : null); if (!d) setErr(`Controller ${only} is not available here. Its stored programs and sheets can still be opened from the project tree.`); return; } if (r.devices.length && !r.devices.some((d) => d.device_id === sel)) setSel(r.devices[0].device_id); })
       .catch((e) => setErr(e.message));
-  }, [devTick]); // eslint-disable-line
+  }, [devTick, only]); // eslint-disable-line
   // controllers reached by IP only have no Home Assistant entities: show their own point tables
   useEffect(() => { const d = (devices || []).find((x) => x.device_id === sel); if (d && d.direct) setDirect(true); }, [sel, devices]);
 
@@ -466,8 +468,8 @@ export default function Explorer({ hass, role, onOpenSheet }) {
   }, [data]);
 
   return (
-    <div className="xp" data-testid="t3-explorer">
-      <aside className="lib">
+    <div className={`xp ${only !== null ? "one" : ""}`} data-testid="t3-explorer">
+      {only === null && <aside className="lib">
         <div className="pane-h">Network</div>
         {!devices && !err && <div className="muted pad">Loading devices…</div>}
         {devices && !devices.length && <div className="muted pad">No BACnet devices found in Home Assistant.</div>}
@@ -483,7 +485,7 @@ export default function Explorer({ hass, role, onOpenSheet }) {
           <button className="btn sm" onClick={() => setAdding(!adding)} data-testid="t3-add-ip">Add by IP</button></>}</div>
         {adding && <AddByIp ws={ws} onAdded={(inst) => { setAdding(false); setDevTick((x) => x + 1); setSel(null); setTimeout(() => setDevTick((x) => x + 1), 1500); }} />}
         <div className="muted small pad">TEMCO controllers from the BACnet/IP integration (BACnet/IP and MS/TP through a router), and controllers added by IP address (no router or BACnet/IP entry needed, for example a Tstat10 on Wi-Fi). Discover Devices lists every TEMCO controller that answers on the network.</div>
-      </aside>
+      </aside>}
       <section className="xp-main">
         <div className="xp-head">
           {dev ? (

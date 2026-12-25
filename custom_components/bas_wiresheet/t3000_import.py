@@ -261,6 +261,7 @@ class _Graph:
         self.initial: dict[str, float] = {}
         self.line = 0
         self.read_of: dict[str, str] = {}
+        self.events: list[tuple] = []  # conditions and assigned values of the line being read, in statement order
 
     def block(self, typ: str, label: str | None = None, **params) -> str:
         self.n += 1
@@ -435,8 +436,10 @@ class _Graph:
                 raise Unsupported("jump inside a compound statement")
             if s.kind == "assign":
                 self.env[s.target] = self.to_num(self.expr(s.expr))
+                self.events.append(("assign", s.target, self.env[s.target]))
                 continue
             cond = self.to_bool(self.expr(s.expr))
+            self.events.append(("cond", cond))
             base = dict(self.env)
             self.run(s.then)
             then_env = self.env
@@ -586,8 +589,10 @@ class _Paths:
 
 
 def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instance: int, slot: int, labels: dict[str, str] | None = None,
-                  faceplates: bool = False, model: str | None = None) -> dict:
+                  faceplates: bool = False, model: str | None = None, trace: list | None = None) -> dict:
     """Return {'sheet', 'report'}. Never raises for unsupported code: those lines become Unmapped Code blocks.
+    trace: receives one record per program line (statements, the blocks their expressions became, point values after
+    the line), which is what t3000_anchor needs to write an edited program back in its original structure.
     faceplates: physical inputs and outputs are drawn on Controller Inputs / Outputs faceplates (panels.collapse)."""
     if not _used(code):
         raise ValueError("The program is empty or its header is not valid")
@@ -623,14 +628,20 @@ def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instan
         body = re.sub(r"^\d+\s*", "", text)
         if body.upper().startswith("REM"):
             rems.append({"seq": [num, graph.n], "text": body.rstrip()})  # comments come back in place in an editable copy
+            if trace is not None:
+                trace.append({"num": num, "start": start, "text": body, "kind": "rem"})
             continue
         if not guard:
             mapped += 1
+            if trace is not None:
+                trace.append({"num": num, "start": start, "text": body, "kind": "dead"})
             continue
+        graph.events, stmts, always = [], [], guard == paths.ALWAYS
         graph.line, graph.reads, graph.consts = num, {}, {}  # each line gets its own read and constant blocks
         saved = (dict(graph.env), len(graph.blocks), len(graph.wires), graph.n, dict(graph.reads), dict(graph.consts), guard, {k: list(v) for k, v in pending.items()}, paths.snapshot())
         try:
-            for st in _statements(code, start, stop, timers, num, table):
+            stmts = _statements(code, start, stop, timers, num, table)
+            for st in stmts:
                 if not guard:
                     break
                 if st.kind == "end":
@@ -640,6 +651,7 @@ def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instan
                     guard = paths.NEVER
                 elif st.kind == "if" and len(st.then) == 1 and st.then[0].kind in ("goto", "end") and not st.other:
                     c = graph.to_bool(graph.expr(st.expr))
+                    graph.events.append(("cond", c))
                     taken, guard = paths.split(guard, c)
                     if st.then[0].kind == "goto":
                         jump(int(st.then[0].target), idx, taken)
@@ -647,12 +659,17 @@ def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instan
                     graph.guarded(st, paths.ref(guard))
             if body.upper() != "END":
                 mapped += 1
+            if trace is not None:
+                trace.append({"num": num, "start": start, "text": body, "kind": "code", "stmts": stmts, "events": graph.events, "always": always,
+                              "env": dict(graph.env)})
         except (Unsupported, IndexError, struct.error, KeyError) as err:
             graph.env, n_blocks, n_wires, graph.n, graph.reads, graph.consts, guard, pending, refs = saved
             paths.restore(refs)
             graph.blocks, graph.wires = graph.blocks[:n_blocks], graph.wires[:n_wires]
             graph.block("cb_unmapped", f"Line {num}", code=text)
             unmapped.append({"line": num, "text": text, "reason": str(err)})
+            if trace is not None:
+                trace.append({"num": num, "start": start, "text": body, "kind": "unmapped"})
             for m in re.finditer(r"\b([A-Z_][A-Z0-9_]*)\s*=(?!=)", body):
                 if m.group(1) not in ("IF", "THEN", "ELSE"):
                     dirty.add(m.group(1))
@@ -676,7 +693,8 @@ def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instan
     sheet = {"schema": "bas-wiresheet/1", "id": sheet_id, "name": name, "mode": "t3000",
              "description": f"Generated from T3000 program {slot} of controller {instance}. Documentation of the existing program; it cannot be loaded back.",
              "equipment": [], "t3000": {"device_instance": instance, "program_slot": slot, "work_vars": [], "imported": True,
-                                                     "timers": dict(graph.timer_of), "logic": logic_digest(code), "rems": rems},
+                                                     "timers": dict(graph.timer_of), "logic": logic_digest(code), "rems": rems,
+                                                     "origin": origin_of(code, listing)},
              "blocks": graph.blocks, "wires": graph.wires}
     if faceplates:
         sheet = panels.collapse(sheet, model)
@@ -684,6 +702,23 @@ def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instan
     return {"sheet": sheet, "report": {"lines": total, "mapped": mapped, "unmapped": unmapped, "complete": not unmapped and not timer_error,
                                        "blocks": len(sheet["blocks"]), "wires": len(sheet["wires"]), "notes": notes,
                                        "too_large": len(graph.blocks) > MAX_IMPORT_BLOCKS}}
+
+
+def origin_of(code: bytes, listing: str) -> dict:
+    """The original program as read: the authoritative reference of a generated sheet and of its editable copies."""
+    used = code[:_total(code)]
+    return {"code_hex": used.hex(), "bytes": len(used), "listing": listing, "logic": logic_digest(code)}
+
+
+def _total(code: bytes) -> int:
+    """Program length with its local variable and timer tables."""
+    try:
+        pos = 2 + (code[0] | code[1] << 8) + 3
+        pos += 2 + (code[pos] | code[pos + 1] << 8)
+        pos += 2 + (code[pos] | code[pos + 1] << 8)
+        return min(pos, len(code))
+    except IndexError:
+        return len(code)
 
 
 def logic_digest(code: bytes) -> str:

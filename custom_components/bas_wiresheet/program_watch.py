@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from . import t3000_bacnet, t3000_import, t3000_toolchain
+from . import readback, t3000_bacnet, t3000_import, t3000_toolchain
 
 _LOGGER = logging.getLogger(__name__)
 STORE_KEY = "bas_wiresheet.programs"
@@ -58,6 +58,23 @@ class ProgramWatch:
                         "code": code, "read_at": s["read_at"]})
         return out
 
+    def versions(self, instance: int, slot: int) -> list[dict]:
+        s = (self.data["devices"].get(str(instance)) or {}).get(str(slot)) or {}
+        out = []
+        for v in reversed(s.get("versions") or []):
+            row = {k: v.get(k) for k in ("at", "used", "logic", "source")}
+            out.append({**row, "listing": "\n".join(_listing(bytes.fromhex(v["code_hex"]))) if v.get("code_hex") else ""})
+        return out
+
+    def last_good(self, instance: int, slot: int) -> dict | None:
+        """The newest stored copy with code of a slot, for display and recovery."""
+        s = (self.data["devices"].get(str(instance)) or {}).get(str(slot)) or {}
+        v = next((v for v in reversed(s.get("versions") or []) if v.get("code_hex")), None)
+        if not v:
+            return None
+        code = bytes.fromhex(v["code_hex"])
+        return {"at": v["at"], "used": v["used"], "logic": v["logic"], "source": v["source"], "listing": "\r\n".join(_listing(code)), "code_hex": v["code_hex"]}
+
     def status(self, watched: list[int] | None = None) -> dict:
         """Each stored copy says whether it is current: "current" (read by the last check), "unknown" (the last read
         failed: the copy is what was there before) or "not_watched" (the controller is disabled or no longer readable)."""
@@ -71,7 +88,7 @@ class ProgramWatch:
         for inst, slots in self.data["devices"].items():
             for slot, s in sorted(slots.items(), key=lambda x: int(x[0])):
                 out.append({"instance": int(inst), "slot": int(slot), "used": s["used"], "on": s["on"], "read_at": s["read_at"],
-                            "logic": s["logic"], "state": devices[inst]["state"],
+                            "inconsistent": bool(s.get("inconsistent")), "metadata": s.get("metadata"), "logic": s["logic"], "state": devices[inst]["state"],
                             "versions": [{k: v[k] for k in ("at", "used", "logic", "source")} for v in s["versions"]]})
         return {"programs": out, "runs": self.data["runs"][-20:], "running": self.running, "device_state": devices}
 
@@ -102,7 +119,23 @@ class ProgramWatch:
                              "code_hex": code[:used].hex() if used else "", "source": "first read"}
                     if prev is None:
                         known[str(slot)] = {"used": used, "on": status["on"], "read_at": started, "logic": logic, "versions": [entry] if used else [],
-                                            "description": status.get("description", ""), "label": status.get("label", "")}
+                                            "description": status.get("description", ""), "label": status.get("label", ""),
+                                            "metadata": int(status.get("bytes") or 0),
+                                            "inconsistent": readback.classify(int(status.get("bytes") or 0), code) == readback.INCONSISTENT}
+                        continue
+                    size = int(status.get("bytes") or 0)
+                    was = bool(prev.get("inconsistent"))
+                    prev["metadata"] = size
+                    prev["inconsistent"] = readback.classify(size, code) == readback.INCONSISTENT
+                    if prev["inconsistent"]:
+                        # an empty answer with a program size in the record is not an erased program: the last good copy,
+                        # its history and its digest stay, and the operator is told once
+                        prev.update({"on": status["on"], "read_at": started})
+                        if not was:
+                            summary["inconsistent"] = summary.get("inconsistent", 0) + 1
+                            text = readback.message(slot, size)
+                            await audit({"by": "program watch", "action": "readback_inconsistent", "target": f"t3000:{inst}:{slot}", "ok": False, "detail": text})
+                            _notify(self.hass, inst, slot, text, [])
                         continue
                     changed = prev["logic"] != logic
                     if changed:
@@ -136,7 +169,7 @@ class ProgramWatch:
 def _notify(hass: HomeAssistant, inst: int, slot: int, detail: str, diff: list[str]) -> None:
     from homeassistant.components import persistent_notification
     persistent_notification.async_create(
-        hass, f"{detail}.\n\nDifference:\n```\n" + "\n".join(diff[:40]) + "\n```\n\nSee BAS Wire Sheet > History.",
+        hass, f"{detail}\n\nSee BAS Wire Sheet > History." if not diff else f"{detail}.\n\nDifference:\n```\n" + "\n".join(diff[:40]) + "\n```\n\nSee BAS Wire Sheet > History.",
         title=f"Controller {inst} program {slot} changed", notification_id=f"bws_program_{inst}_{slot}")
 
 

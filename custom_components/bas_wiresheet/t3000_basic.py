@@ -1084,8 +1084,22 @@ def _skip_runs(lines: list[str], min_run: int = 3) -> list[str]:
     return out
 
 
-def generate(sheet: dict, guard: Guard, rems: bool = True) -> dict[str, Any]:
-    """Return {'source', 'issues', 'reads', 'writes', 'work_vars'}. Source is empty when there are errors."""
+def _squeeze(gen: _Gen, lines: list[str]) -> list[str]:
+    """Shorter text for the same logic, for programs over the size limit: a work variable that only holds 0 or 1 is
+    tested as it is (IF WK1), without the comparison with 0 (6 bytes each), and a double NOT is dropped."""
+    flags = {w for w in {*gen.work_used, *gen.work_locals_used} if gen.is_flag(w)}
+    out = []
+    for line in lines:
+        if not line.startswith("REM"):
+            line = re.sub(r"\( ([A-Z]+\d+) > 0 \)", lambda m: m.group(1) if m.group(1) in flags else m.group(0), line)
+            line = re.sub(r"^IF \( NOT \( NOT (\([^()]*\)|\w+) \) \) THEN", r"IF \1 THEN", line)
+        out.append(line)
+    return out
+
+
+def generate(sheet: dict, guard: Guard, rems: bool = True, squeeze: bool = False) -> dict[str, Any]:
+    """Return {'source', 'issues', 'reads', 'writes', 'work_vars'}. Source is empty when there are errors.
+    squeeze: only for programs that do not fit; others keep the text (and so the logic digest) they always had."""
     sheet, morigin, _, macro_issues = macros.expand(sheet, expose=True)  # HVAC application blocks -> basic blocks (exposed params read their VAR)
     sheet, origin, pin_issues = panels.expand(sheet)  # controller faceplates -> T3000 Read / Write blocks
     pin_issues = macro_issues + pin_issues
@@ -1106,6 +1120,8 @@ def generate(sheet: dict, guard: Guard, rems: bool = True) -> dict[str, Any]:
             gen.lines, used = _write_through(gen.lines, set(gen.work_used) | set(gen.work_locals_used), gen.state_map)
             gen.work_used = [w for w in gen.work_used if w in used]
         lines = _skip_runs(gen.lines) if gen.inplace else gen.lines
+        if squeeze:
+            lines = _squeeze(gen, lines)
         numbered = [f"{(n + 1) * 10} {re.sub(r'GOTO @(\d+)', lambda m: f'GOTO {(int(m.group(1)) + 1) * 10}', line)}" for n, line in enumerate(lines)]
         numbered.append(f"{(len(lines) + 1) * 10} END")
         source = "\r\n".join(numbered) + "\r\n"

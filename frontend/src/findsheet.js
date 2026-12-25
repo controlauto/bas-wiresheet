@@ -46,8 +46,8 @@ export function slotSummary(s, now = Date.now()) {
   if (v) {
     const age = v.at ? Math.max(0, Math.round((now - Date.parse(v.at)) / 60000)) : null;
     const when = age === null ? "" : age < 1 ? " · just now" : ` · ${age} min ago`;
-    verified = v.unknown ? `Unknown: last read or write failed${when}` : v.empty ? `Empty slot${when}` : !v.matches ? `Other program in the slot${when}` : `${v.on ? "Running" : "Stopped"}${when}`;
+    verified = v.inconsistent ? `Inconsistent readback: size recorded, code empty${when}` : v.unknown ? `Unknown: last read or write failed${when}` : v.empty ? `Empty slot${when}` : !v.matches ? `Other program in the slot${when}` : `${v.on ? "Running" : "Stopped"}${when}`;
   }
   return { recorded: `${s.rev == null ? "No revision" : `r${s.rev}`} · ${recorded}`, verified,
-    mismatch: s.status === "uncertain" || !!(v && (v.unknown || !v.matches || v.on !== (s.status === "running"))) };
+    mismatch: s.status === "uncertain" || !!(v && (v.unknown || v.inconsistent || !v.matches || v.on !== (s.status === "running"))) };
 }

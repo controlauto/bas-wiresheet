@@ -87,6 +87,10 @@ class SheetRepository:
             return None
         if state.get("unknown"):
             return {"at": state.get("at"), "unknown": True, "error": state.get("error"), "on": None, "empty": False, "matches": False}
+        if state.get("inconsistent"):
+            good = state.get("last_good") or {}
+            return {"at": state.get("at"), "on": state.get("on"), "inconsistent": True, "metadata": state.get("metadata"), "empty": False, "matches": False,
+                    "last_good": {"at": good.get("at"), "matches": bool(good.get("logic")) and good.get("logic") == assoc.get("logic")} if good else None}
         same = bool(state.get("logic")) and state.get("logic") == assoc.get("logic")
         return {"at": state.get("at"), "on": state.get("on"), "empty": not state.get("logic"), "matches": same}
 
@@ -363,7 +367,12 @@ class SheetRepository:
                    "on": None, "logic": None, "used": None}
         else:
             new = {"at": _now(), "ts": _time.time(), "on": bool(state.get("on")), "logic": state.get("logic"), "used": state.get("used")}
-        if old and bool(old.get("unknown")) == bool(new.get("unknown")) and old.get("on") == new["on"] and old.get("logic") == new["logic"] \
+            if state.get("inconsistent"):
+                # the controller says it holds a program and answered no code: what was verified before is kept beside it
+                good = old if old and old.get("logic") else (old or {}).get("last_good")
+                new.update({"inconsistent": True, "metadata": state.get("metadata"),
+                            "last_good": {k: good.get(k) for k in ("at", "logic", "used", "on")} if good else None})
+        if old and bool(old.get("unknown")) == bool(new.get("unknown")) and old.get("on") == new["on"] and bool(old.get("inconsistent")) == bool(new.get("inconsistent")) and old.get("logic") == new["logic"] \
                 and _time.time() - old.get("ts", 0) < SLOT_STATE_REFRESH_S:
             return
         states[tgt] = new

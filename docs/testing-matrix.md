@@ -1,4 +1,4 @@
-# Test matrix (0.11.0)
+# Test matrix (0.11.0, workbench rows 0.19.0)
 
 Evidence levels: **Repo** = unit tests of the repository; **Sim** = in-process Home Assistant core with the simulated TEMCO
 controller, simulated Node-RED or the T3000 Control Basic interpreter; **Isolated HA** = a running Home Assistant with a
@@ -8,6 +8,10 @@ merely exists does not count. Nothing in this release was written to physical eq
 
 | Module | Repo | Sim | Isolated HA | HA read | Hardware | Notes / evidence |
 |---|---|---|---|---|---|---|
+| Project tree, equipment, tabs, breadcrumbs, workspace (0.19.0) | Passed | Passed | Not Tested | Not Tested | n/a | `workbench.test.mjs`, `test_project.py`, `tools/bench/ui_test.cjs` parts navigate, arrange, view: browser on the simulated site |
+| Sections, Control Basic view, references, points table (0.19.0) | Passed | Passed | Not Tested | Not Tested | n/a | Same files; no controller write and the same compiled code after navigation |
+| Checks and inconsistent readback (0.19.0) | Passed | Passed | Not Tested | Not Tested | Not Tested | `test_readback.py`: code lost on a simulated controller |
+| Large sheets, 50 to 1,000 blocks (0.19.0) | n/a | Passed | Not Tested | Not Tested | n/a | Browser on the simulated site: 1,000 blocks open in about 2 s |
 | Editor, blocks, wires | Passed | Passed | Passed (browser) | Not Tested | n/a | JS suites; MCP `edit_sheet`. Canvas gestures beyond the flows listed: Not Tested |
 | Templates and point mapping | Passed | Passed | Passed (browser, MCP) | Not Tested | Not Tested | `test_audit_templates.py`; dialog and server agree on 13 cases |
 | Import / export JSON | Passed | Passed | Not Tested | Not Tested | n/a | `test_audit_templates.py`, `test_mcp_tools.py` |

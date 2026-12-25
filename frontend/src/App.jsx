@@ -22,19 +22,25 @@ import { Menu, ContextMenu, Palette, FindBar, InlineValue, SetValue, ConstantPil
 import { buildSteps, pointKey, commonPrefix, cardText, OP_TEXT } from "./steps.js";
 import { InWords } from "./InWords.jsx";
 import { BlockIcon } from "./Icons.jsx";
-import { FolderNode, TagNode, FrameNode, Navigator, TemplateList } from "./Folders.jsx";
+import { FolderNode, TagNode, FrameNode } from "./Folders.jsx";
 import { folderName, canvasView, realEnd, arrangeView, arrangeSheet, framesOf, snap } from "./folders.js";
 import { glyph, portY, folderPortY, folderRows, HEAD, SUB } from "./glyph.js";
-import { sheetGroups, plainLabel, closesLoop } from "./view.js";
+import { plainLabel, closesLoop } from "./view.js";
 import { ControllerMatch, MatchDialog, useControllerMatch } from "./Match.jsx";
 import { traceSignal } from "./trace.js";
 import { CompareDialog, DraftConflictDialog, ExposeDialog, FindSheetDialog, ReconcileDialog, isDraftConflict } from "./Ops.jsx";
 import SCENARIOS from "./scenarios.js";
 import Explorer from "./Explorer.jsx";
+import { Workbench } from "./Workbench.jsx";
+import { CodeView } from "./CodeView.jsx";
+import { Checks, Compiler, CrossRefs, Docs, LivePanel, Memory, ProgramHeader, References, SheetEvents, SimLimits, Watch, WhyPanel, checksOf } from "./Side.jsx";
+import { addFunction, fromFunction, toFunction } from "./functions.js";
+import { compatibleReplacement, insertIntoWire, suggestionsFor } from "./editing.js";
+import { programRef } from "./project.js";
 import { History, TrendChart, buildDocument, SheetRuntime, TemplateDialog } from "./Extras.jsx";
 
-const unsaved = { current: false }; // changes not in the saved draft: asked about before another sheet or view replaces them
-const leaveOk = () => !unsaved.current || window.confirm("This sheet has changes that are not saved. Discard them?");
+
+
 import { Ctx } from "./ctx.js";
 const useCtx = () => useContext(Ctx);
 const CONTROLLER_TEXT = {
@@ -125,6 +131,7 @@ function BlockNode({ id, data, selected }) {
       <div className="blk-head">
         <span className="blk-icon"><BlockIcon type={b.type} /></span>
         <span className={`blk-name ${g.none ? "muted" : ""}`} data-testid={`title-${id}`} title={g.title}>{g.title}</span>
+        {b.note && <span className="blk-note" title={b.note} data-testid={`note-${id}`}>✎</span>}
         {issues.length > 0 && <span className="blk-flag">!</span>}
         {eq && <span className="blk-flag comm" title={`${b.params.equipment}: ${eq.status} since ${eq.since}`}>CP</span>}
       </div>
@@ -140,11 +147,11 @@ function BlockNode({ id, data, selected }) {
         if (r.kind === "out") {
           const u = resolvePortUnit(b, p, c.hass);
           return <div key={`o${p.id}`} className="slot out" title={`${p.label}: ${type.label || t}`}><span>{p.label}</span><span data-testid={`pv-${id}-${p.id}`} className="svs">{show(out && out.outputs[p.id])}{idle && u && <em>{u}</em>}</span>
-            <Handle type="source" position={Position.Right} id={p.id} style={{ "--port": type.color }} /></div>;
+            <Handle type="source" position={Position.Right} id={p.id} className={`pt-${t}`} style={{ "--port": type.color }} /></div>;
         }
         const fixed = c.inline.at[`${id}:${p.id}`] && c.nodeById[c.inline.at[`${id}:${p.id}`].id], wire = c.wireInto[`${id}:${p.id}`];
         return <div key={`i${p.id}`} className={`slot in ${issues.some((i) => i.port === p.id) ? "bad" : ""}`} title={`${p.label}: ${type.label || t}${p.required ? "" : ", optional"}`}>
-          <Handle type="target" position={Position.Left} id={p.id} style={{ "--port": type.color }} />
+          <Handle type="target" position={Position.Left} id={p.id} className={`pt-${t}${wire ? " wired" : ""}`} style={{ "--port": type.color }} />
           <span>{p.label}</span>
           {fixed ? <InlineValue constant={fixed} c={c} /> : b.type === "t3_write" && calc !== undefined && calc !== null ? <b className={`sv ${off ? "diff" : "num"}`} title={off ? "The point does not have the value that the logic gives" : "Result of the logic"} data-testid={`calc-${id}`}>{Number(calc.toFixed ? calc.toFixed(2) : calc)}</b>
             : wire && c.mode === MODE.EDIT && c.namedInto[`${id}:${p.id}`] ? <i className="ref" title={`From ${c.namedInto[`${id}:${p.id}`]}`} data-testid={`ref-${id}-${p.id}`}>‹ {c.namedInto[`${id}:${p.id}`]}</i> : wire ? show(c.snapshot && c.snapshot.wires[wire]) : !c.readOnly && (t === "number" || t === "boolean") ? <SetValue id={id} port={p.id} type={t} c={c} /> : null}
@@ -305,10 +312,11 @@ function blockTitle(b, def, c, id) {
     const pt = p.point ? String(p.point).toUpperCase() : "";
     // the controller's label or description of the point; a block name that only repeats the point number does not count
     const name = (c.pointLabel && c.pointLabel(pt)) || own(String(b.label || "").replace(new RegExp(`^${pt}\\b\\s*`, "i"), ""), [pt, def.label]);
+    const as = c.view && c.view.names; if (name && pt && as === "addresses") return { text: pt }; if (name && pt && as === "both") return { text: `${pt} ${name}` };
     return name ? { text: name } : { text: pt || def.label };
   }
   if (b.type === "status_display") return { text: own(p.label, []) || own(b.label, []) || def.label };
-  if (b.assign) { const pt = String(b.assign); return { text: `Set ${(!/^L:/.test(pt) && c.pointLabel && c.pointLabel(pt)) || pt.replace(/^L:/, "")}` }; }
+  if (b.assign) { const pt = String(b.assign); const nm = !/^L:/.test(pt) && c.pointLabel && c.pointLabel(pt), as = c.view && c.view.names; return { text: `Set ${!nm || as === "addresses" ? pt.replace(/^L:/, "") : as === "both" ? `${pt} ${nm}` : nm}` }; }
   if (b.type === "constant") return { text: own(b.label, [p.value, `${p.value} ${p.unit || ""}`, def.label]) || def.label };
   if (b.type === "cb_local_read" || b.type === "cb_local_write") return { text: own(b.label, [p.name, def.label]) || p.name || def.label };
   if (b.type === "entity_input") {
@@ -477,10 +485,11 @@ function useSimulation(sheet, active) {
     setTick((x) => x + 1);
   }, [sheet]);
   useEffect(() => { if (active) build(sim.current && sim.current.scenario); }, [active, sheetKey]); // eslint-disable-line
-  const advance = useCallback((sec) => {
+  const advance = useCallback((sec, ms = 1000) => { // ms: time between two scans
     const s = sim.current; if (!s || !s.rt) return;
+    const outs = (x) => { const m = new Map(); Object.entries((x && x.blocks) || {}).forEach(([id, b]) => { const o = b.outputs || {}, k = Object.keys(o)[0]; if (k) m.set(id, o[k].v); }); return m; }, before = outs(s.snapshot);
     for (let i = 0; i < sec; i++) {
-      s.clock += 1000;
+      s.clock += ms; s.scans = (s.scans || 0) + 1;
       while (s.ei < s.events.length && s.start + s.events[s.ei].t * 1000 <= s.clock) {
         const ev = s.events[s.ei++];
         s.src.apply(ev, s.start + ev.t * 1000);
@@ -488,6 +497,7 @@ function useSimulation(sheet, active) {
       }
       s.snapshot = s.rt.tick(s.clock);
     }
+    s.changed = [...outs(s.snapshot)].filter(([id, v]) => before.has(id) && before.get(id) !== v).map(([id, v]) => ({ id, from: before.get(id), to: v }));
     setTick((x) => x + 1);
   }, []);
   useEffect(() => {
@@ -520,7 +530,8 @@ function useSimulation(sheet, active) {
   return api;
 }
 
-function SimPanel({ sim, sheet, label }) {
+function SimPanel({ sim, sheet, label, name, onPick }) {
+  const word = (v) => (v === true ? "On" : v === false ? "Off" : typeof v === "number" ? String(Math.round(v * 100) / 100) : v === null || v === undefined ? "no value" : String(v));
   const s = sim.state;
   const [manual, setManual] = useState({});
   if (!s) return null;
@@ -538,13 +549,15 @@ function SimPanel({ sim, sheet, label }) {
           </select>
         </label>
         <button className="btn" onClick={() => sim.play(!s.playing)}>{s.playing ? "Pause" : "Run"}</button>
+        <button className="btn" onClick={() => sim.advance(1, 500)} title="Runs every block once, half a second later" data-testid="scan1">1 Scan</button>
         <button className="btn" onClick={() => sim.advance(1)}>Step 1 s</button>
         <button className="btn" onClick={() => sim.advance(15)}>+15 s</button>
         <button className="btn" onClick={() => sim.advance(60)} data-testid="adv60">+60 s</button>
         <label>Speed <select value={s.speed} onChange={(e) => sim.speed(Number(e.target.value))}>{[1, 5, 15, 60].map((n) => <option key={n} value={n}>{n}x</option>)}</select></label>
         <button className="btn" onClick={sim.reset}>Reset</button>
-        <span className="mono simclock">Sim Clock {fmtTime(s.clock)} · T+{Math.round((s.clock - s.start) / 1000)} s</span>
+        <span className="mono simclock">Sim Clock {fmtTime(s.clock)} · T+{Math.round((s.clock - s.start) / 100) / 10} s · Scan {s.scans || 0}</span>
       </div>
+      {s.changed && <div className="small sim-changed" data-testid="sim-changed">{s.changed.length ? <>Changed in the last step: {s.changed.slice(0, 12).map((c) => <button key={c.id} className="link" onClick={() => onPick(c.id)}>{name(c.id)} {word(c.from)} → {word(c.to)}</button>)}{s.changed.length > 12 ? ` and ${s.changed.length - 12} more` : ""}</> : <span className="muted">Nothing changed in the last step.</span>}</div>}
       {s.scenario && <div className="muted small">{s.scenario.description}</div>}
       {sheet.mode === "t3000" && <table className="simtab" data-testid="sim-t3-points"><thead><tr><th>Controller Point</th><th>Simulated Value</th></tr></thead>
         <tbody>{[...new Set([...RT.expandPanels(sheet).sheet.blocks.filter((b) => b.type === "t3_read" && b.params.point).map((b) => b.params.point.toUpperCase()), ...sheet.blocks.filter((b) => b.type === "modbus_read").map((b) => RT.modbusKey(b.params))])].map((pt) => (
@@ -650,10 +663,10 @@ function wireGeometry(internals, edges) {
   return { rects, wires, key, ports: hb };
 }
 
-function Editor({ hass, boot, initialSheet }) {
+const Editor = React.memo(function Editor({ hass, boot, wb, target }) {
   const { catalog, role, targets, production } = boot;
   const rf = useReactFlow();
-  const [sheets, setSheets] = useState([]);
+  const sheets = wb.sheets, panels = wb.panels;
   const [sheetId, setSheetId] = useState(null);
   const [meta, setMeta] = useState(null);
   const [nodes, setNodes] = useState([]);
@@ -679,7 +692,7 @@ function Editor({ hass, boot, initialSheet }) {
   const [unfolded, setUnfolded] = useState(() => new Set());
   const [menu, setMenu] = useState(null); // right-click menu
   const [palette, setPalette] = useState(null); // add-block palette
-  const [finding, setFinding] = useState(false);
+  const [finding, setFinding] = useState(false), [linking, setLinking] = useState(""); // a wire is being drawn: the ports it fits are lit
   const pointer = useRef(null); // last pointer position over the canvas
   const constClick = useRef(0); // a value on an input was clicked (read by onNodeClick)
   const fileInput = useRef(null);
@@ -688,19 +701,13 @@ function Editor({ hass, boot, initialSheet }) {
   // runs late (slow browser) must never place its blocks in the sheet that is open now.
   const loads = useRef(0);
   const [opened, setOpened] = useState(0);
-  const [trail, setTrail] = useState([]), [peek, setPeek] = useState(null), [arrived, setArrived] = useState(null); // places left behind; what the navigator points at on another level; the block a jump led to
+  const [folders, setFolders] = useState(false); // the sheet as its sections, or every block (Full Wire Sheet)
+  const [arrived, setArrived] = useState(null); // places left behind; what the navigator points at on another level; the block a jump led to
   const viewportPending = useRef(null);
   const fitPending = useRef(0); // fit that sheet once its blocks have been measured
   const issueAt = useRef(-1);
   const packPending = useRef(0); // lay out that generated sheet once its blocks have been measured
   const far = useViewportStore((st) => st.transform[2] < 0.42);
-  useEffect(() => { unsaved.current = dirty; return () => { unsaved.current = false; }; }, [dirty]);
-  useEffect(() => {
-    if (!dirty) return undefined;
-    const h = (e) => { e.preventDefault(); e.returnValue = ""; };
-    window.addEventListener("beforeunload", h);
-    return () => window.removeEventListener("beforeunload", h);
-  }, [dirty]);
   const sheetLocked = !!(info && info.can_edit === false);
   const readOnly = role !== "editor" || mode !== MODE.EDIT || sheetLocked;
   const wrapper = useRef(null);
@@ -711,22 +718,44 @@ function Editor({ hass, boot, initialSheet }) {
   hassRef.current = hass;
   const ws = useCallback((msg) => hassRef.current.callWS(msg), []);
 
-  const refreshList = useCallback(async () => { const r = await ws({ type: "bas_wiresheet/list" }); setSheets(r.sheets); return r.sheets; }, [ws]);
+  const refreshList = useCallback(async () => { return wb.reload(); }, [wb.reload]);
 
+  const blank = () => { setSelection(null); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); setDialog(null); issueAt.current = -1; packed.current = null; packPending.current = 0; };
   const loadSheet = useCallback(async (id, sheetObj) => {
     const n = ++loads.current;
     const d = await ws({ type: "bas_wiresheet/get", sheet_id: id });
     if (n !== loads.current) return; // another sheet was opened meanwhile
+    const kept = !sheetObj && wb.stash.get(id), same = kept && (kept.dirty || kept.info.draft_version === d.draft_version); // changes that were not saved come back with their undo steps
+    wb.stash.delete(id); blank(); setOpened(n); setSheetId(id); setInfo(same && kept.dirty ? kept.info : d); fitPending.current = n;
+    if (same) { setMeta(kept.meta); setNodes(kept.nodes); setEdges(kept.edges); setDirty(kept.dirty); hist.current = kept.hist; return; }
     const s = sheetObj || d.draft;
     const { blocks, wires, ...m } = s;
     const f = sheetToFlow(s);
-    setOpened(n); setMeta(m); setNodes(hasImportLayout(f.nodes) ? spreadColumns(f.nodes, f.edges) : f.nodes); setEdges(f.edges); setInfo(d); setSheetId(id); setSelection(null); setOpenFn(null); setTrail([]); setPeek(null); setDirty(false); setTraceStart(null); setUnfolded(new Set()); setMenu(null); setPalette(null); issueAt.current = -1; packed.current = null; packPending.current = 0; fitPending.current = n;
+    setMeta(m); setNodes(hasImportLayout(f.nodes) ? spreadColumns(f.nodes, f.edges) : f.nodes); setEdges(f.edges); setDirty(false);
     hist.current = { past: [], future: [] };
     if (!f.nodes.length) rf.setViewport({ x: 0, y: 0, zoom: 1 });
-  }, [ws, rf]);
-
-  useEffect(() => { refreshList().then((l) => { if (l.length) loadSheet(initialSheet && l.some((x) => x.id === initialSheet) ? initialSheet : l[0].id); }); }, []); // eslint-disable-line
-
+  }, [ws, rf]); // eslint-disable-line
+  // ---- tabs: only the open sheet is drawn; what is left behind keeps its changes, its undo steps and its place ----
+  const placeNow = () => ({ fn: openFn, folders, vp: rf.getViewport() });
+  const putAway = useRef(() => {});
+  putAway.current = () => {
+    if (!sheetId || !meta) return;
+    if (wb.discard.current === sheetId) { wb.discard.current = null; return; }
+    wb.stash.set(sheetId, { info, meta, nodes: nodes.map((x) => (x.selected || x.dragging ? { ...x, selected: false, dragging: false } : x)), edges: edges.map((x) => (x.selected ? { ...x, selected: false } : x)), dirty, hist: hist.current });
+    wb.setPlace(sheetId, placeNow());
+  };
+  useEffect(() => () => { putAway.current(); loads.current += 1; wb.here.current = null; }, []); // eslint-disable-line
+  const goal = useRef(null); // where to go in the sheet once it is there
+  useEffect(() => {
+    if (!target) return;
+    const bare = !target.vp && !target.block && target.section === undefined && target.line === undefined, at = bare ? wb.placeOf(target.id) : null;
+    if (target.id !== sheetId) {
+      putAway.current(); goal.current = { ...target, ...(at || {}) };
+      setFolders(!!(goal.current.folders)); setOpenFn(goal.current.fn || null); if (goal.current.vp) viewportPending.current = goal.current.vp;
+      loadSheet(target.id).catch((e) => { goal.current = null; notify(e.message, "bad"); });
+    } else if (!bare) { goal.current = target; bump((x) => x + 1); }
+  }, [target && target.n]); // eslint-disable-line
+  const [, bump] = useState(0);
   // backend validation (debounced)
   useEffect(() => {
     if (!sheet) return undefined;
@@ -799,6 +828,7 @@ function Editor({ hass, boot, initialSheet }) {
       for (const k of tableKinds) { // one table at a time; each one is used as soon as it arrives
         const rows = await get(k, bg);
         if (stop) return;
+        if (rows) wb.learn(t3Instance, rows);
         if (rows) setT3Table((old) => ({ ...(old || {}), [k]: rows, at: Date.now() }));
       }
     };
@@ -866,8 +896,10 @@ function Editor({ hass, boot, initialSheet }) {
     ? { data: t3LiveSnapshot(sheet, livePoints, Date.now(), RT, t3Ctl, t3Build && t3Build.state_map, t3Build && t3Build.logic), received_at: Date.now() } : null),
   [mode, meta, livePoints, sheet, t3Ctl, t3Build]);
 
+  const [build, setBuild] = useState(undefined), [building, setBuilding] = useState(false), [simRun, setSimRun] = useState(null), [whyOf, setWhyOf] = useState(null), [refPoint, setRefPoint] = useState(null);
   const sim = useSimulation(sheet || { blocks: [], wires: [] }, mode === MODE.SIM && !!sheet);
 
+  const latestSheet = useRef(null); latestSheet.current = sheet; const imported0 = !!(meta && meta.t3000 && meta.t3000.imported);
   // ---- history ----
   const snapshotState = () => ({ nodes, edges, meta, places });
   // key: edits with the same key in quick succession (typing in one field) are one undo step
@@ -944,15 +976,17 @@ function Editor({ hass, boot, initialSheet }) {
       if (mod && k === "f") { take(); setFinding(true); return; }
       if (mod && k === "s") { take(); if (sheet && mode === MODE.EDIT && !sheetLocked && role === "editor") saveDraft().catch((x) => notify(x.message, "bad")); return; }
       if (!mod && !e.altKey) {
-        if (k === "escape") { if (menu) setMenu(null); else if (finding) setFinding(false); else if (traceStart) setTraceStart(null); else if (peek) setPeek(null); else if (selection || selectedNodes.length) clearSelection(); else if (openFn) goFolder(null); return; }
-        if (k === "b" && back) { take(); goBack(); return; }
+        if (k === "escape") { if (menu) setMenu(null); else if (finding) setFinding(false); else if (traceStart) setTraceStart(null); else if (panels.focus) wb.setPanel("focus", false); else if (selection || selectedNodes.length) clearSelection(); else if (openFn) goFolder(null); return; }
+        if (k === "b" && wb.back) { take(); wb.back.go(); return; }
+        if (k === "c") { take(); wb.setPanel("split", !panels.split); return; }
         if (k === "/" && !readOnly) { take(); openPalette(); return; }
         if (k === "?") { take(); setDialog({ kind: "shortcuts" }); return; }
         
         if (k === "[") { take(); setView("library", !view.library); return; }
-        if (k === "]") { take(); setView("inspector", !view.inspector); return; }
+        if (k === "]") { take(); wb.setPanel("right", !panels.right); return; }
+        if (k === "\\") { take(); wb.setPanel("focus", !panels.focus); return; }
         if (k === "t") { take(); tidy(); return; }
-        if (k === "f") { take(); rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }); return; }
+        if (k === "f") { take(); fitAll(300); return; }
       }
       if ((e.ctrlKey || e.metaKey) && k === "z" && !e.shiftKey) { e.preventDefault(); if (!readOnly || localPos) undo(); }
       else if ((e.ctrlKey || e.metaKey) && (k === "y" || (k === "z" && e.shiftKey))) { e.preventDefault(); if (!readOnly || localPos) redo(); }
@@ -997,7 +1031,7 @@ function Editor({ hass, boot, initialSheet }) {
   }, []);
 
   useEffect(() => { if (!arrived) return undefined; const t = setTimeout(() => setArrived(null), 2400); return () => clearTimeout(t); }, [arrived]);
-  const pickRef = useRef(() => false), pendingRef = useRef(null);
+  const pickRef = useRef(() => false), pendingRef = useRef(null), fitIds = useRef(null);
   const selectNode = (id) => { setNodes((ns) => ns.map((n) => (n.selected === (n.id === id) ? n : { ...n, selected: n.id === id }))); setEdges((es) => es.map((x) => (x.selected ? { ...x, selected: false } : x))); setSelection({ kind: "node", id }); };
   const clearSelection = () => { setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setEdges((es) => es.map((x) => (x.selected ? { ...x, selected: false } : x))); setSelection(null); };
 
@@ -1084,6 +1118,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   };
   const onDrop = (e) => {
     e.preventDefault();
+    const fid = e.dataTransfer.getData("application/x-bas-function"), fnBlock = fid && (wb.org.library || []).find((f) => f.id === fid); if (fnBlock) { insertFunction(fnBlock, rf.screenToFlowPosition({ x: e.clientX, y: e.clientY })); return; }
     const type = e.dataTransfer.getData("application/x-bas-block");
     if (!type || readOnly) return;
     addBlock(type, rf.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
@@ -1148,7 +1183,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     if (kind === "block") {
       if (!nodes.some((n) => n.id === id)) return false;
       const g = foldersOn ? groups.of(id) : null; if (g !== openFn) goFolder(g, id); else mark();
-      setPeek(null); selectNode(id); setArrived(id); if (g === openFn) rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 });
+      selectNode(id); setArrived(id); if (g === openFn) rf.fitView({ nodes: shownAs(id), padding: 0.6, maxZoom: 1.2, duration: 300 });
       return true;
     }
     const e = edges.find((x) => x.id === id);
@@ -1160,9 +1195,10 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     rf.fitView({ nodes: [...shownAs(e.source), { id: e.target }], padding: 0.4, maxZoom: 1.2, duration: 300 });
     return true;
   };
+  const openOther = async (id, name) => { await refreshList(); wb.open({ tab: "sheet", id }, name || id); };
   const saveAsCopy = async (id, name) => {
     await ws({ type: "bas_wiresheet/save_draft", sheet: { ...sheet, id, name }, create: true });
-    setDialog(null); await refreshList(); await loadSheet(id); notify(`Your changes were saved as ${name}`);
+    setDialog(null); await openOther(id, name); notify(`Your changes were saved as ${name}`);
   };
   const commit = async (note) => {
     if (dirty && !(await saveVersioned(sheet))) return;
@@ -1183,7 +1219,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
       let r;
       try { r = await ws({ type: "bas_wiresheet/import", sheet: obj, ...(obj && obj.id === sheetId ? { expected_version: draftVersion } : {}) }); }
       catch (e) { if (conflictPrompt(e)) return; throw e; }
-      await refreshList(); await loadSheet(r.imported);
+      if (r.imported === sheetId) { wb.stash.delete(sheetId); await refreshList(); await loadSheet(r.imported); } else { wb.stash.delete(r.imported); await openOther(r.imported); }
       notify(r.valid ? `Imported ${r.imported}` : `Imported ${r.imported} with validation errors`, r.valid ? "ok" : "warn");
     } catch (e) { notify(`Import failed: ${e.message}`, "bad"); }
   };
@@ -1193,7 +1229,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
       { id: "ctl_out", type: "t3_panel_out", label: "Controller Outputs", position: { x: 1100, y: 40 }, params: { model: "Auto", show: "All" } }] : [];
     const s = { schema: SCHEMA, id, name, mode: t3 ? "t3000" : "monitoring", description: "", equipment: [], blocks: face, wires: [], ...(t3 ? { t3000: t3 } : {}) };
     try { await ws({ type: "bas_wiresheet/save_draft", sheet: s, create: true }); } catch (e) { notify(e.message, "bad"); return false; }
-    await refreshList(); await loadSheet(id); return true;
+    await openOther(id, name); return true;
   };
 
   const issuesByBlock = useMemo(() => { const m = {}; issues.forEach((i) => { if (i.block && !i.wire) (m[i.block] = m[i.block] || []).push(i); if (i.block && i.port && i.wire) (m[i.block] = m[i.block] || []).push(i); }); return m; }, [issues]);
@@ -1208,7 +1244,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const blockKey = useMemo(() => JSON.stringify([nodes.map((n) => { const b = n.data.block; return [b.id, b.type, b.params, b.assign, b.keep, b.seq, b.group, hasLines ? 0 : n.position.y]; }), edges.map((e) => [e.source, e.sourceHandle, e.target, e.targetHandle]), meta && meta.t3000 && meta.t3000.rems]), [nodes, edges, meta, hasLines]);
   const steps = useMemo(() => buildSteps(nodes.map((n) => ({ ...n.data.block, position: n.position })), edges, { catalog, rems }), [blockKey, catalog]); // eslint-disable-line
   // the folders of a program are its sections, named by its comments; a program with one section has none
-  const sections = useMemo(() => (hasLines && steps.sections.length > 1 ? steps.sections.map((x) => ({ key: `f${x.i}`, name: folderName(x.text), text: x.text, line: x.line })) : []), [steps, hasLines]);
+  const sections = useMemo(() => (hasLines && steps.sections.length > 1 ? steps.sections.map((x) => ({ key: `f${x.i}`, id: `line${x.line || 0}`, name: folderName(x.text), text: x.text, line: x.line || 0 })) : []), [steps, hasLines]);
   // what a controller point is: its label (or description) from HA, from the controller's tables or from Live reads
   const pointLabel = useCallback((pt) => {
     if (!pt) return null;
@@ -1237,13 +1273,15 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     nodes.forEach((n) => { const b = n.data.block, g = m.get(n.id); if (!g || inline.hidden.has(n.id)) return; count.set(g, (count.get(g) || 0) + 1); add(g, sets, b.assign && !/^L:/.test(b.assign) ? b.assign : null); if (/^t3_(read|write)$/.test(b.type)) add(g, b.type === "t3_read" ? reads : sets, pointKey(b)); });
     const own = [...new Set(nodes.map((n) => n.data.block.group).filter((g) => g && !byName.has(g)))];
     const list = [...sections, ...own.map((g) => ({ key: g, name: g, own: true }))].filter((f) => count.has(f.key)).map((f) => ({ ...f, count: count.get(f.key), sets: [...(sets.get(f.key) || [])], reads: [...(reads.get(f.key) || [])].filter((p) => !(sets.get(f.key) || new Set()).has(p)) }));
-    return { of: () => null, names: [], list: [], get: () => undefined }; // one flat sheet
-  }, [blockKey, steps, sections, inline]); // eslint-disable-line
+    const given = (wb.org.sections || {})[sheetId] || {}; list.forEach((f) => { f.id = f.id || f.key; f.base = f.name; f.name = given[f.id] || f.name; }); // names given in the tree
+    const by = new Map(list.map((f) => [f.key, f]));
+    return { of: (id) => { const g = m.get(id); return g && by.has(g) ? g : null; }, names: list.map((f) => f.name), list, get: (k) => by.get(k) };
+  }, [blockKey, steps, sections, inline, wb.org.sections, sheetId]); // eslint-disable-line
   const folderList = groups.list, hasFolders = folderList.length > 0;
-  const foldersOn = hasFolders && view.folders && !exporting;
-  const localPos = foldersOn && hasLines; // the folders of a program are laid out on their own
+  const foldersOn = hasFolders && folders && !exporting;
+  const localPos = foldersOn && (hasLines || !openFn); // the folders of a program are laid out on their own
   const scope = openFn || "/";
-  const inGroup = () => (openFn ? { group: (groups.get(openFn) || { name: openFn }).name } : {});
+  const inGroup = () => (openFn ? { group: (groups.get(openFn) || { base: openFn }).base } : {});
   const wiredIn = useMemo(() => new Set(edges.map((e) => `${e.target}:${e.targetHandle}`)), [edges]);
   const wireInto = useMemo(() => Object.fromEntries(edges.map((e) => [`${e.target}:${e.targetHandle}`, e.id])), [edges]);
   const glyphs = useMemo(() => { const m = new Map(), c = { catalog, issuesByBlock, wiredIn, unfolded, view, t3Instance, pointLabel, hass }; return (b) => { if (!m.has(b)) m.set(b, glyphOf(b, c)); return m.get(b); }; }, [catalog, issuesByBlock, wiredIn, unfolded, view, t3Instance, pointLabel]); // eslint-disable-line
@@ -1271,6 +1309,12 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const panelKey = plainNodes.filter((n) => n.type === "panel").map((n) => (n.measured ? `${n.measured.width}x${n.measured.height}` : "")).join();
   const viewKey = `${scope}|${view1.nodes.map((n) => n.id).join()}|${view1.edges.map((e) => `${e.source}.${e.sourceHandle}>${e.target}.${e.targetHandle}`).join()}|${panelKey}`;
   const autoPos = useMemo(() => (localPos ? arrangeView(view1.nodes.map(boxOf), view1.edges, portAt(view1.nodes), { fit: { w: 1700, h: 1000 }, ...(openFn ? {} : { gapX: 150, gapY: 40 }) }) : null), [localPos, viewKey, glyphs]); // eslint-disable-line
+  // the whole level in the window, with the wide faceplates counted at their real size
+  const fitAll = (duration = 0) => {
+    const el = wrapper.current && wrapper.current.querySelector(".canvas"); if (!el || !shownNodes.length) return;
+    const r = el.getBoundingClientRect(), xs = shownNodes.map((n) => ({ ...boxOf(n), ...n.position })), x = Math.min(...xs.map((q) => q.x)), y = Math.min(...xs.map((q) => q.y)), w = Math.max(...xs.map((q) => q.x + q.w)) - x, h = Math.max(...xs.map((q) => q.y + q.h)) - y;
+    const zoom = Math.max(0.1, Math.min(1, (r.width - 80) / w, (r.height - 100) / h)); rf.setViewport({ x: (r.width - w * zoom) / 2 - x * zoom, y: (r.height - h * zoom) / 2 - y * zoom, zoom }, { duration });
+  };
   const shownNodes = useMemo(() => (autoPos ? view1.nodes.map((n) => ({ ...n, position: (places[scope] || {})[n.id] || autoPos[n.id] || n.position })) : view1.nodes), [view1, autoPos, places, scope]);
   const shownEdges = view1.edges;
   const constUses = useMemo(() => { const m = {}; edges.forEach((e) => { m[e.source] = (m[e.source] || 0) + 1; }); return m; }, [edges]);
@@ -1295,7 +1339,8 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     }
     fitPending.current = 0;
     if (viewportPending.current) { const v = viewportPending.current; viewportPending.current = null; pendingRef.current = null; rf.setViewport(v); return; } // back to a place, as it was left
-    if (!foldersOn && hasLines && !pendingRef.current) { rf.setViewport({ x: 10, y: 10, zoom: 0.8 }); return; } // a whole program does not fit in a window
+    if (!foldersOn && hasLines && !pendingRef.current && !fitIds.current) { rf.setViewport({ x: 10, y: 10, zoom: 0.8 }); return; } // a whole program does not fit in a window
+    if (fitIds.current) { const ids = fitIds.current; fitIds.current = null; pendingRef.current = null; rf.fitView({ nodes: ids, padding: 0.15, maxZoom: 1, duration: 300 }); return; }
     const at = pendingRef.current; pendingRef.current = null;
     if (openFn && !at) { // a folder opens large enough to read, from its first blocks
       const r = wrapper.current.querySelector(".canvas").getBoundingClientRect(), xs = shownNodes.map((n) => ({ ...boxOf(n), ...n.position })), x = Math.min(...xs.map((q) => q.x)), y = Math.min(...xs.map((q) => q.y));
@@ -1304,7 +1349,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     }
     const to = at && shownNodes.find((n) => shownAs(at).some((x) => x.id === n.id));
     if (to) { const b = boxOf(to); rf.setCenter(to.position.x + b.w / 2, to.position.y + b.h / 2, { zoom: 1 }); return; } // a jump ends at its block, in the middle and large enough to read
-    rf.fitView({ padding: 0.1, maxZoom: 1 });
+    fitAll();
   });
   const [moving, setMoving] = useState(false), dragging = moving || nodes.some((n) => n.dragging);
   const geometry = useMemo(() => (wireStyle === "curved" ? null : wireGeometry(internals, shownEdges)), [internals, shownEdges, wireStyle]);
@@ -1322,8 +1367,8 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   // Constants drawn another way take another room: lay the sheet out again, unless blocks were moved since the last time
   const constantsAs = (v) => { if (packed.current && packed.current === positionsOf(nodes)) packPending.current = opened; setView("constants", v); };
   /** The whole sheet: every folder laid out on its own, one after another; hand-drawn sheets from left to right by signal flow. */
-  const sheetLayout = () => (hasFolders || hasLines ? arrangeSheet(shownNodes.map((n) => ({ ...boxOf(n), folder: groups.of(n.id) })), shownEdges, portAt(shownNodes), [...folderList.map((f) => f.key), ""]) : arrangeView(shownNodes.map(boxOf), shownEdges, portAt(shownNodes)));
-  const fitSoon = () => setTimeout(() => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }), 350);
+  const sheetLayout = () => (view.outlines || hasLines ? arrangeSheet(shownNodes.map((n) => ({ ...boxOf(n), folder: view.outlines ? groups.of(n.id) : null })), shownEdges, portAt(shownNodes), [...(view.outlines ? folderList.map((f) => f.key) : []), ""]) : arrangeView(shownNodes.map(boxOf), shownEdges, portAt(shownNodes)));
+  const fitSoon = () => setTimeout(() => fitAll(300), 350);
   const tidy = () => {
     if (!nodes.length || (readOnly && !localPos)) return;
     if (localPos) { hist.current.past.push({ ...snapshotState(), view: true }); hist.current.future = []; setPlaces((o) => ({ ...o, [scope]: {} })); fitSoon(); return; }
@@ -1393,11 +1438,11 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const setConstant = (id, v) => updateBlock(id, (b) => { b.params.value = v; return b; });
   const toggleFold = (id) => setUnfolded((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n; });
   const wireOf = useMemo(() => { const m = {}; edges.forEach((e) => { m[`${e.source}:${e.sourceHandle}`] = m[`${e.source}:${e.sourceHandle}`] || e.id; }); return m; }, [edges]);
-  const pointValue = useMemo(() => { const m = new Map(); if (snapshot) nodes.forEach((n) => { const b = n.data.block, o = (snapshot.blocks[b.id] || {}).outputs || {}, d = snapshot.displays[b.id]; if (PANEL_TYPES[b.type]) Object.entries(o).forEach(([pin, v]) => { if (!m.has(pin)) m.set(pin, v); }); else if (/_read$/.test(b.type)) { const k = pointKey(b), v = o.value || o[Object.keys(o)[0]]; if (v && !m.has(k)) m.set(k, v); } else if (b.type === "t3_write" && d) m.set(pointKey(b), d.value); else if (b.assign && Object.values(o)[0]) m.set(b.assign, Object.values(o)[0]); }); return m; }, [snapshot]); // eslint-disable-line
+  const pointValue = useMemo(() => { const m = new Map(); if (snapshot) nodes.forEach((n) => { const b = n.data.block, o = (snapshot.blocks[b.id] || {}).outputs || {}, d = snapshot.displays[b.id]; if (PANEL_TYPES[b.type]) edges.forEach((e) => { const v = e.source === b.id && snapshot.wires[e.id]; if (v && !m.has(e.sourceHandle)) m.set(e.sourceHandle, v); }), Object.entries(o).forEach(([pin, v]) => { if (!m.has(pin)) m.set(pin, v); }); else if (/_read$/.test(b.type)) { const k = pointKey(b), v = o.value || o[Object.keys(o)[0]]; if (v && !m.has(k)) m.set(k, v); } else if (b.type === "t3_write" && d) m.set(pointKey(b), d.value); else if (b.assign && Object.values(o)[0]) m.set(b.assign, Object.values(o)[0]); }); return m; }, [snapshot]); // eslint-disable-line
   const valueAt = (id, port) => { if (!snapshot) return null; const b = snapshot.blocks[id]; return (b && b.outputs && b.outputs[port]) || (wireOf[`${id}:${port}`] && snapshot.wires[wireOf[`${id}:${port}`]]) || null; };
   const namedInto = Object.fromEntries(shownEdges.filter((e) => byName.has(e.id)).map((e) => { const r = realEnd(e.source, e.sourceHandle); return [`${e.target}:${e.targetHandle}`, valueName(r.node, r.handle)]; }));
   const atNode = selection && selection.kind === "fn" ? `g|${selection.id}` : selectedId, revealed = new Set(atNode ? shownEdges.filter((e) => e.source === atNode || e.target === atNode).map((e) => e.id) : []);
-  const ctx = { byName, namedInto, revealed, onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle, joints, glyphOf: glyphs, wireInto, arrived, folder: { selected: selection && selection.kind === "fn" ? selection.id : peek && !openFn ? peek.g : null, connect: !readOnly, open: (id) => goFolder(id), value: (id) => { const k = id.lastIndexOf("|"); return mode === MODE.EDIT ? null : fmtPortValue(k < 0 ? pointValue.get(id) : valueAt(id.slice(0, k), id.slice(k + 1))); }, trace: (f) => { if (!trace) return ""; const up = f.members.some((x) => trace.up.has(x)), down = f.members.some((x) => trace.down.has(x)); return f.members.includes(trace.start.id) ? "trace-start" : up && down ? "trace-both" : up ? "trace-up" : down ? "trace-down" : "trace-dim"; } } };
+  const ctx = { byName, namedInto, revealed, onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle, joints, glyphOf: glyphs, wireInto, arrived, folder: { selected: selection && selection.kind === "fn" ? selection.id : null, connect: !readOnly, open: (id) => goFolder(id), value: (id) => { const k = id.lastIndexOf("|"); return mode === MODE.EDIT ? null : fmtPortValue(k < 0 ? pointValue.get(id) : valueAt(id.slice(0, k), id.slice(k + 1))); }, trace: (f) => { if (!trace) return ""; const up = f.members.some((x) => trace.up.has(x)), down = f.members.some((x) => trace.down.has(x)); return f.members.includes(trace.start.id) ? "trace-start" : up && down ? "trace-both" : up ? "trace-up" : down ? "trace-down" : "trace-dim"; } } };
 
   const titleOf = (b) => (b ? blockTitle(b, catalog.blocks[b.type] || { label: b.type }, ctx, b.id).text : "");
   titleRef.current = titleOf;
@@ -1405,45 +1450,59 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     words: { label: labelOf.get, defOf: (id) => steps.simple.get(id), refName: (id, port) => steps.named.get(id) || (() => { const b = nodeById[id] && nodeById[id].data.block, d = b && catalog.blocks[b.type]; const o = d && d.outputs.length > 1 && d.outputs.find((x) => x.id === port); return `${titleOf(b) || id}${o ? ` · ${o.label}` : ""}`; })() },
     blockOf: (id) => nodeById[id] && nodeById[id].data.block, title: titleOf, setConstant, canEdit: !readOnly, live: mode !== MODE.EDIT && !!snapshot,
   };
-  // ---- folders ----
-  // Every jump leaves a mark, so that Back leads to the same place with the same zoom. Moves within one level leave one mark.
-  const mark = () => setTrail((l) => { const last = l[l.length - 1]; return last && last.sheet === opened && last.fn === openFn && last.folders === view.folders ? l : [...l.slice(-29), { sheet: opened, fn: openFn, folders: view.folders, vp: rf.getViewport() }]; });
-  const back = trail.filter((p) => p.sheet === opened && (!p.fn || groups.get(p.fn))).pop();
-  const placeName = (p) => (p.fn ? (groups.get(p.fn) || { name: p.fn }).name : p.folders ? "the program" : "all blocks");
-  const goBack = () => {
-    if (!back) return;
-    setMenu(null); setPalette(null); setPeek(null); setTraceStart(null); clearSelection(); setTrail((l) => l.slice(0, l.indexOf(back)));
-    if (back.fn === openFn && back.folders === view.folders) { rf.setViewport(back.vp, { duration: 300 }); return; }
-    setOpenFn(back.fn); if (back.folders !== view.folders) setView("folders", back.folders);
-    pendingRef.current = null; viewportPending.current = back.vp; fitPending.current = opened;
-  };
-  // the navigator: one click points at a block or folder, and never leaves the level that is open; a double-click goes there
-  const pointAt = (id) => { const g = foldersOn ? groups.of(id) : null; if (g === openFn) locateOnCanvas("block", id); else { clearSelection(); setPeek({ id, g }); } };
-  const pointAtFolder = (g) => { if (g === openFn && foldersOn) { setPeek(null); return; } clearSelection(); if (g && foldersOn && !openFn) { setPeek(null); setSelection({ kind: "fn", id: g }); rf.fitView({ nodes: [{ id: `g|${g}` }], padding: 0.6, maxZoom: Math.max(0.8, rf.getZoom()), duration: 300 }); mark(); } else setPeek({ id: null, g }); };
-  const goPeek = () => { const p = peek; setPeek(null); if (p.id) locateOnCanvas("block", p.id); else goFolder(p.g); };
-  const goFolder = (g, at = null) => {
-    setMenu(null); setPalette(null); setPeek(null); if (g !== openFn || !foldersOn) mark();
-    if (g && !foldersOn) { const ids = nodes.filter((n) => groups.of(n.id) === g && !inline.hidden.has(n.id)).map((n) => ({ id: n.id })); rf.fitView({ nodes: ids, padding: 0.15, maxZoom: 1, duration: 300 }); return; }
+  // what this sheet compiles to: worked out again a moment after each change. Nothing is saved and nothing is sent
+  const buildKey = meta && meta.mode === "t3000" && !imported0 && sheet ? blockKey : null, buildSeq = useRef(0);
+  const compileNow = async () => { const n = ++buildSeq.current; setBuilding(true); try { const b = await ws({ type: "bas_wiresheet/t3_compile", sheet: latestSheet.current }); if (n === buildSeq.current) setBuild(b); } catch (e) { if (n === buildSeq.current) setBuild({ issues: [{ severity: "error", message: e.message }], size: {} }); } if (n === buildSeq.current) setBuilding(false); };
+  useEffect(() => { buildSeq.current += 1; setBuild(undefined); }, [sheetId]);
+  useEffect(() => { if (!buildKey || mode !== MODE.EDIT) return undefined; const t = setTimeout(compileNow, 900); return () => clearTimeout(t); }, [buildKey, mode, sheetId]); // eslint-disable-line
+  useEffect(() => { const s = sim.state; if (mode === MODE.SIM && s && s.clock > s.start && simRun !== blockKey) setSimRun(blockKey); }, [sim.tick, mode]); // eslint-disable-line
+  // ---- what the workbench shows about this sheet ----
+  useEffect(() => { if (sheetId && meta && meta.id === sheetId) wb.setDirty(sheetId, dirty); }, [dirty, sheetId, meta]); // eslint-disable-line
+  const hereSection = openFn || (selection && selection.kind === "node" ? groups.of(selection.id) : null);
+  useEffect(() => { if (sheetId) wb.setWhere({ id: sheetId, section: hereSection && groups.get(hereSection) ? { key: groups.get(hereSection).id, name: groups.get(hereSection).name, text: groups.get(hereSection).text } : null, block: selection && selection.kind === "node" ? selection.id : null }); }, [sheetId, hereSection, selection, groups]); // eslint-disable-line
+  useEffect(() => {
+    if (!sheetId || !meta) return undefined;
+    const t = setTimeout(() => { const item = (n) => ({ id: n.id, title: titleRef.current(n.data.block) || n.id, type: n.data.block.type }), shown = nodes.filter((n) => !inline.hidden.has(n.id) && n.data.block.type !== "constant");
+      wb.setOutline(sheetId, { sections: groups.list.map((f) => ({ key: f.id, name: f.base, text: f.text, own: !!f.own, blocks: shown.filter((n) => groups.of(n.id) === f.key).map(item) })), loose: shown.filter((n) => !groups.of(n.id)).map(item) }); }, 400);
+    return () => clearTimeout(t);
+  }, [sheetId, blockKey, groups, labelOf]); // eslint-disable-line
+  // ---- sections and places ----
+  // Every jump leaves a place behind, so that Back leads to the same view with the same zoom.
+  const sectionAt = (g) => (g && groups.get(g) ? groups.get(g).name : null);
+  wb.here.current = () => ({ go: { tab: "sheet", id: sheetId, ...placeNow() }, label: `${meta ? meta.name : sheetId}${sectionAt(openFn) ? ` › ${sectionAt(openFn)}` : ""}` });
+  const mark = () => { if (sheetId) wb.markHere(wb.here.current()); };
+  const goFolder = (g, at = null, quiet = false) => {
+    setMenu(null); setPalette(null); if (!quiet && (g !== openFn || !foldersOn)) mark();
+    if (g && !foldersOn) { fitIds.current = nodes.filter((n) => groups.of(n.id) === g && !inline.hidden.has(n.id)).map((n) => ({ id: n.id })); fitPending.current = opened; bump((x) => x + 1); return; }
     setOpenFn(g); if (!at) clearSelection(); // the selection belongs to the level that is left
     pendingRef.current = at; fitPending.current = opened;
   };
+  useEffect(() => { // a goal from the tree, a reference, Back or a restored workspace
+    const t = goal.current; if (!t || t.id !== sheetId || !opened || !nodes.length) return;
+    goal.current = null;
+    if (t.vp) { const fn = t.fn && groups.get(t.fn) ? t.fn : null; setFolders(!!t.folders); setOpenFn(fn); clearSelection(); viewportPending.current = t.vp; fitPending.current = opened; bump((x) => x + 1); return; }
+    if (t.block && nodeById[t.block]) { const g = foldersOn ? groups.of(t.block) : null; if (g !== openFn) goFolder(g, t.block, true); else { pendingRef.current = t.block; fitPending.current = opened; } selectNode(t.block); setArrived(t.block); return; }
+    if (t.line !== undefined && t.point) { const b = nodes.find((n) => n.data.block.seq && n.data.block.seq[0] === t.line && [n.data.block.assign, String((n.data.block.params || {}).point || "").toUpperCase()].includes(t.point)) || nodes.find((n) => n.data.block.seq && n.data.block.seq[0] === t.line); if (b) { const id = inline.hidden.has(b.id) ? shownAs(b.id)[0].id : b.id, g = foldersOn ? groups.of(id) : null; if (g !== openFn) goFolder(g, id, true); else { pendingRef.current = id; fitPending.current = opened; } selectNode(id); setArrived(id); return; } }
+    if (t.section !== undefined || t.line !== undefined) { const f = t.section !== undefined ? groups.list.find((x) => x.id === t.section || x.key === t.section) : [...groups.list].reverse().find((x) => !x.own && x.line <= t.line); if (f) goFolder(f.key, null, true); else if (t.section === null && foldersOn) goFolder(null, null, true); }
+  });
   pickRef.current = (id) => { if (id.startsWith("g|")) { clearSelection(); setSelection({ kind: "fn", id: id.slice(2) }); return true; } return !nodeById[id]; };
   const openNode = (id) => { // double-click
-    if (id.startsWith("g|")) { goFolder(id.slice(2)); return; }
+    if (id.startsWith("g|") || id.startsWith("frame|")) { goFolder(id.slice(id.indexOf("|") + 1)); return; }
     const m = /^(from|to)\|(.+)\|([^|]+)$/.exec(id); if (m && !nodeById[id]) { goFolder(groups.of(m[2]), m[2]); selectNode(m[2]); setArrived(m[2]); }
   };
-  const showFolders = (on) => { if (on === foldersOn) return; mark(); setPeek(null); setMenu(null); setPalette(null); setOpenFn(null); clearSelection(); setView("folders", on); fitPending.current = opened; };
-  const frames = useMemo(() => (hasFolders && !foldersOn && !exporting ? framesOf(shownNodes.filter((n) => n.type !== "panel").map((n) => ({ ...boxOf(n), ...n.position, folder: groups.of(n.id) }))).map((f) => ({ id: `frame|${f.folder}`, type: "frame", position: { x: f.x, y: f.y }, width: f.w, height: f.h, measured: { width: f.w, height: f.h }, zIndex: -1, selectable: false, draggable: false, connectable: false, focusable: false, data: { key: f.folder, name: (groups.get(f.folder) || {}).name } })) : []), [shownNodes, hasFolders, foldersOn, exporting, glyphs, groups]); // eslint-disable-line
+  const showFolders = (on) => { if (on === foldersOn) return; mark(); setMenu(null); setPalette(null); setOpenFn(null); clearSelection(); setFolders(on); fitPending.current = opened; };
+  const frames = useMemo(() => (hasFolders && view.outlines && !foldersOn && !exporting ? framesOf(shownNodes.filter((n) => n.type !== "panel").map((n) => ({ ...boxOf(n), ...n.position, folder: groups.of(n.id) }))).map((f) => ({ id: `frame|${f.folder}`, type: "frame", position: { x: f.x, y: f.y }, width: f.w, height: f.h, measured: { width: f.w, height: f.h }, zIndex: -1, selectable: false, draggable: false, connectable: false, focusable: false, data: { key: f.folder, name: (groups.get(f.folder) || {}).name } })) : []), [shownNodes, hasFolders, foldersOn, exporting, glyphs, groups, view.outlines]); // eslint-disable-line
   // a folder made by hand is a name on its blocks; the logic and the wires stay the same
-  const canGroup = false;
+  const canGroup = !readOnly;
   const makeFolder = () => {
-    let k = 1; while (groups.list.some((f) => f.name === `Folder ${k}`)) k++;
-    const g = `Folder ${k}`, ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
+    let k = 1; while (groups.list.some((f) => f.name === `Section ${k}`)) k++;
+    const g = `Section ${k}`, ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden);
     pushHist(); if (openFn) goFolder(null); setNodes((ns) => ns.map((n) => (ids.has(n.id) ? { ...n, selected: false, data: { block: { ...n.data.block, group: g } } } : n.selected ? { ...n, selected: false } : n)));
-    setView("inspector", true); setSelection({ kind: "fn", id: g });
+    showSide("properties"); setSelection({ kind: "fn", id: g });
     setTimeout(() => { const f = wrapper.current && wrapper.current.querySelector('[data-testid="fn-name"]'); if (f) { f.focus(); f.select(); } }, 80);
   };
-  const regroup = (g, to) => { pushHist(); setNodes((ns) => ns.map((n) => { if (n.data.block.group !== g) return n; const { group, ...b } = n.data.block; return { ...n, data: { block: to ? { ...b, group: to } : b } }; })); if (openFn === g) setOpenFn(to); setSelection(to ? { kind: "fn", id: to } : null); };
+  const showSide = (tab) => { wb.setPanel("right", true); wb.setPanel("rightTab", tab); };
+  const regroup = (g, to) => { pushHist(); setNodes((ns) => ns.map((n) => { if (n.data.block.group !== g) return n; const { group, ...b } = n.data.block; return { ...n, data: { block: to ? { ...b, group: to } : b } }; })); if (openFn === g) setOpenFn(to); if (!to) return setSelection(null); setSelection(to ? { kind: "fn", id: to } : null); };
 
   const selNode = selection && selection.kind === "node" && nodeById[selection.id];
   const trendEntity = (() => {
@@ -1492,10 +1551,47 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const latestRev = info && info.revisions.length ? info.revisions[info.revisions.length - 1].rev : null;
   const lastDeploy = info && [...info.deployments].reverse().find((d) => d.target === "test");
 
+  // ---- the panels around the canvas ----
+  const isT3 = !!(meta && meta.mode === "t3000"), program = isT3 && wb.data ? wb.data.programs.find((p) => p.instance === t3Instance && p.slot === t3Slot) || null : null;
+  const placed = isT3 && t3Slot ? wb.org.equipment.filter((e) => !e.shared && e.members.includes(programRef(t3Instance, t3Slot))) : [], sheetKind = ((wb.data ? wb.data.sheets.find((x) => x.id === sheetId) : null) || {}).kind || (imported ? "documentation" : isT3 ? "program" : "monitoring");
+  const checks = sheet ? checksOf({ sheet, errors: errors.length, warnings: issues.length - errors.length, build, match, imported, simRun: simRun === blockKey, info, program, dirty, conflict: slotConflict }) : null;
+  const pointsHere = useMemo(() => [...new Set(nodes.flatMap((n) => { const b = n.data.block, p = String((b.params || {}).point || "").toUpperCase(); return PANEL_TYPES[b.type] ? [...(usedPins[b.id] || [])] : [p, String(b.assign || "").toUpperCase()]; }))].filter((p) => /^(IN|OUT|VAR)\d+$/.test(p)).sort((a, b) => a.localeCompare(b, "en", { numeric: true })), [blockKey, usedPins]); // eslint-disable-line
+  const blockWith = (p) => (nodes.find((n) => n.data.block.type === "t3_write" && pointKey(n.data.block) === p) || nodes.find((n) => String(n.data.block.assign || "").toUpperCase() === p) || nodes.find((n) => pointKey(n.data.block) === p) || {}).id || (nodes.find((n) => PANEL_TYPES[n.data.block.type] && usedPins[n.id] && usedPins[n.id].has(p)) || {}).id;
+  const selPoint = selNode && selNode.data.block ? [selection.pin, String(selNode.data.block.assign || "").toUpperCase(), String((selNode.data.block.params || {}).point || "").toUpperCase()].find((p) => p && /^(IN|OUT|VAR)\d+$/.test(p)) || null : null;
+  const rawOf = (id) => { if (!snapshot || !nodeById[id]) return null; const b = nodeById[id].data.block, d = snapshot.displays[id]; if (/_write$/.test(b.type) && d) return d.value; const o = (snapshot.blocks[id] || {}).outputs || {}; return o[Object.keys(o)[0]] || null; };
+  const stateOf = (id) => { const x = snapshot && snapshot.blocks[id] && snapshot.blocks[id].state; return x ? Object.entries(x).filter(([, v]) => v !== null && typeof v !== "object").map(([k, v]) => `${k.replace(/_s$/, "").replace(/_/g, " ")} ${typeof v === "number" ? Math.round(v * 10) / 10 : v}${/_s$/.test(k) ? " s" : ""}`).join(", ") : ""; };
+  const watchName = (b) => `${titleOf(b)}${b.seq && b.assign ? ` line ${b.seq[0]}` : ""}`; // a point written on several lines has several blocks
+  const watchable = useMemo(() => nodes.map((n) => n.data.block).filter((b) => !PANEL_TYPES[b.type] && b.type !== "constant").map((b) => ({ id: b.id, text: `${titleRef.current(b)}${b.seq && b.assign ? ` line ${b.seq[0]}` : ""}${b.params && b.params.point ? ` (${b.params.point})` : b.assign ? ` (${String(b.assign).replace(/^L:/, "local ")})` : ""}`, rank: b.assign || /_(read|write)$/.test(b.type) ? 0 : /delay|latch|timer|counter|pi$/.test(b.type) ? 1 : 2 })).sort((a, b) => a.rank - b.rank || a.text.localeCompare(b.text, "en", { numeric: true })), [blockKey, labelOf]);
+  const watched = (wb.watch[sheetId] || []).filter((x) => nodeById[x.id]), watchLog = useRef({});
+  useEffect(() => { if (mode === MODE.EDIT) { watchLog.current = {}; return; } watched.forEach((x) => { const o = rawOf(x.id), t = o ? (fmtPortValue(o) || {}).text : "—", l = (watchLog.current[x.id] = watchLog.current[x.id] || []); if (l[l.length - 1] !== t) l.push(t); if (l.length > 50) l.shift(); }); }, [snapshot]); // eslint-disable-line
+  const outputsHere = useMemo(() => nodes.map((n) => n.data.block).filter((b) => /_write$/.test(b.type) || (b.assign && !/^L:/.test(b.assign)) || b.type === "alarm" || b.type === "status_display").map((b) => ({ id: b.id, text: `${titleRef.current(b)}${b.seq ? `, line ${b.seq[0]}` : ""}`, n: /^(t3|modbus)_write$|^alarm$/.test(b.type) ? 0 : 1 })).concat(edges.filter((e) => nodeById[e.target] && nodeById[e.target].data.block.type === "t3_panel_out").map((e) => ({ id: `${e.target}|${e.targetHandle}`, text: `${e.targetHandle}${labelOf.get(e.targetHandle) ? ` ${labelOf.get(e.targetHandle)}` : ""}`, n: 0 }))).sort((a, b) => a.n - b.n || a.text.localeCompare(b.text, "en", { numeric: true })), [blockKey, labelOf]);
+  const showBottom = (tab) => { wb.setPanel("bottom", true); wb.setPanel("bottomTab", tab); };
+  const askWhy = (id) => { setWhyOf(id); showBottom("why"); if (mode === MODE.EDIT) notify("Start Simulation or Live Monitoring to see the values behind it", "warn"); };
+  const replaceBlock = (id, type) => {
+    const r = compatibleReplacement(nodeById[id].data.block, type, defaultParams(catalog, type), edges, catalog, (nid, port) => typeAt(nodeById[nid], port));
+    if (r.lost.length && !window.confirm(`${r.kept} wire${r.kept === 1 ? "" : "s"} can stay. ${r.lost.length} cannot be connected to ${catalog.blocks[type].label} and will be removed. Replace the block?`)) return;
+    pushHist(); setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, type: nodeTypeOf(type), data: { block: r.block } } : n))); setEdges(r.edges);
+    notify(r.lost.length ? `Replaced. ${r.lost.length} wire${r.lost.length === 1 ? " was" : "s were"} removed` : "Replaced. All wires were kept", r.lost.length ? "warn" : "ok");
+  };
+  const putInWire = (edgeId, type, at) => {
+    const e = edges.find((x) => x.id === edgeId); if (!e) return; const id = newId(type.replace(/_/g, ""), new Set(nodes.map((n) => n.id))), block = { id, type, label: catalog.blocks[type].label, params: defaultParams(catalog, type), position: at, ...inGroup() }, t = typeAt(nodeById[e.source], e.sourceHandle), tp = Object.values(catalog.blocks[type].inputs[0] || {}).length && catalog.blocks[type].inputs[0].type && catalog.blocks[type].inputs[0].type.param; if (tp) block.params[tp] = t;
+    const p = insertIntoWire(block, t, catalog); if (!p) { notify("This block has no input and output of the type of the wire", "warn"); return; }
+    pushHist(); const taken = new Set(edges.map((x) => x.id)), w1 = newId("w", taken); taken.add(w1);
+    setNodes((ns) => [...ns.map((x) => (x.selected ? { ...x, selected: false } : x)), { id, type: nodeTypeOf(type), position: at, data: { block }, selected: true }]);
+    setEdges((es) => [...es.filter((x) => x.id !== e.id), { id: w1, type: "bas", source: e.source, sourceHandle: e.sourceHandle, target: id, targetHandle: p.in }, { id: newId("w", taken), type: "bas", source: id, sourceHandle: p.out, target: e.target, targetHandle: e.targetHandle }]);
+    setSelection({ kind: "node", id });
+  };
+  const saveFunction = () => { const ids = withOwnConstants(new Set(selectedNodes.map((n) => n.id)), edges, inline.hidden), name = window.prompt("Name of the function block", groups.get(openFn) ? groups.get(openFn).name : "My function"); if (name && name.trim()) wb.saveOrg(addFunction(wb.org, toFunction(nodes, edges, ids, name.trim())), `Saved ${name.trim()} in My Function Blocks`); };
+  const insertFunction = (f, at) => { if (readOnly) return; pushHist(); const raw = fromFunction(f, at, nodeTypeOf), copy = cloneSelection(raw.nodes, raw.edges, new Set(nodes.map((n) => n.id)), new Set(edges.map((e) => e.id))); if (openFn) copy.nodes.forEach((n) => { n.data.block = { ...n.data.block, ...inGroup() }; }); setNodes((n) => [...n.map((x) => ({ ...x, selected: false })), ...copy.nodes]); setEdges((e) => [...e, ...copy.edges]); setSelection(null); notify(`Inserted ${f.name}. Check the points it reads and writes`, "warn"); };
+  const duplicateSection = (g) => { const ids = withOwnConstants(new Set(nodes.filter((n) => groups.of(n.id) === g).map((n) => n.id)), edges, inline.hidden); pushHist(); let k = 2; const base = groups.get(g).name; while (groups.list.some((f) => f.name === `${base} ${k}`)) k++; const name = `${base} ${k}`; const src = nodes.filter((n) => ids.has(n.id)).map((n) => { const { seq, ...b } = n.data.block; return { ...n, data: { block: { ...b, group: name } } }; }), h = Math.max(...src.map((n) => n.position.y)) - Math.min(...src.map((n) => n.position.y)) + 240;
+    const copy = cloneSelection(src, edges.filter((e) => ids.has(e.source) && ids.has(e.target)), new Set(nodes.map((n) => n.id)), new Set(edges.map((e) => e.id))); copy.nodes.forEach((n) => { n.position = { ...n.position, y: n.position.y + h }; }); setNodes((n) => [...n.map((x) => ({ ...x, selected: false })), ...copy.nodes]); setEdges((e) => [...e, ...copy.edges]); setSelection(null); notify(`${name} was added. It writes the same points as ${base} until you change them`, "warn"); };
+  const intoSection = (ids, name) => { pushHist(); setNodes((ns) => ns.map((n) => { if (!ids.has(n.id)) return n; const { group, ...b } = n.data.block; return { ...n, data: { block: name ? { ...b, group: name } : b } }; })); };
+
   const paletteEntries = () => Object.entries(catalog.blocks).filter(([t]) => !libOnly(t, meta && meta.mode)).filter(([t]) => {
     if (!palette || !palette.from) return true;
     return nodeTypeOf(t) !== "panel" && !!portFor({ id: "", type: t, params: defaultParams(catalog, t) }, palette.from.dir, palette.from.type, () => true);
-  }).sort(([a], [b]) => (recent.includes(b) ? recent.length - recent.indexOf(b) : 0) - (recent.includes(a) ? recent.length - recent.indexOf(a) : 0))
+  }).filter(([t]) => !palette || !palette.wire || insertIntoWire({ id: "", type: t, params: { ...defaultParams(catalog, t), ...(((catalog.blocks[t].inputs[0] || {}).type || {}).param ? { [catalog.blocks[t].inputs[0].type.param]: palette.type } : {}) } }, palette.type, catalog)).filter(([t]) => !palette || !palette.replace || (t !== nodeById[palette.replace].data.block.type && nodeTypeOf(t) !== "panel"))
+    .sort(([a], [b]) => { const l = palette && (palette.from || palette.wire) ? suggestionsFor(palette.from ? palette.from.type : palette.type, [a, b]) : []; return l.includes(a) && !l.includes(b) ? -1 : l.includes(b) && !l.includes(a) ? 1 : 0; }).sort(([a], [b]) => (palette && (palette.from || palette.wire) ? 0 : 1) * ((recent.includes(b) ? recent.length - recent.indexOf(b) : 0) - (recent.includes(a) ? recent.length - recent.indexOf(a) : 0)))
     .map(([type, d]) => ({ type, label: d.label, description: d.description, category: d.category, icon: <BlockIcon type={type} />, color: colorOf(type, d) }));
   const describe = (b) => { const d = catalog.blocks[b.type]; return d ? `${d.label} ${blockTitle(b, d, ctx, b.id).text}` : b.type; };
   const search = (q) => (findBlocks(nodes, q, describe).map((n) => { const b = n.data.block, d = catalog.blocks[b.type], t = d ? blockTitle(b, d, ctx, b.id).text : b.type;
@@ -1509,7 +1605,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     if (kind === "node") {
       if (String(id).startsWith("g|")) {
         const g = id.slice(2), f = groups.get(g) || { name: g }; pickRef.current(id);
-        items = [{ head: f.name }, { label: "Open", onClick: () => goFolder(g), testid: "ctx-open" }, f.own && edit && { label: "Rename…", onClick: () => { setView("inspector", true); setTimeout(() => { const f = wrapper.current.querySelector('[data-testid="fn-name"]'); if (f) { f.focus(); f.select(); } }, 60); } },
+        items = [{ head: f.name }, { label: "Open", onClick: () => goFolder(g), testid: "ctx-open" }, { label: "Rename…", onClick: () => { const t = window.prompt("Name of this section", f.name); if (t && t.trim() && !f.own) wb.saveOrg({ ...wb.org, sections: { ...wb.org.sections, [sheetId]: { ...(wb.org.sections[sheetId] || {}), [f.id]: t.trim() } } }); else if (t && t.trim()) regroup(g, t.trim()); }, disabled: role !== "editor" }, edit && { label: "Duplicate Section", onClick: () => duplicateSection(g), testid: "ctx-dup-section" }, 
           f.own && edit && { label: "Ungroup", onClick: () => regroup(g, null), testid: "ctx-ungroup" }];
         setPalette(null); setMenu({ at, items }); return;
       }
@@ -1519,23 +1615,29 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
       if (!many) selectNode(nid);
       items = [{ head: many ? `${selectedNodes.length} blocks` : blockTitle(b, catalog.blocks[b.type] || { label: b.type }, ctx, nid).text },
         !many && { label: "Trace Signal", onClick: () => setTraceStart({ kind: "block", id: nid }), testid: "ctx-trace" },
-        !many && edit && { label: "Rename…", onClick: () => { setView("inspector", true); setTimeout(() => { const f = wrapper.current && wrapper.current.querySelector('[data-testid="insp-block-name"]'); if (f) { f.focus(); f.select(); } }, 60); } },
+        !many && (/_write$|^alarm$|^status_display$/.test(b.type) || b.assign) && { label: "Why Is It On or Off?", onClick: () => askWhy(nid), testid: "ctx-why" },
+        !many && isT3 && (b.assign && !/^L:/.test(b.assign) || (b.params || {}).point) && { label: "Find All References", onClick: () => { setRefPoint(String(b.assign || b.params.point).toUpperCase()); showSide("references"); }, testid: "ctx-refs" },
+        !many && { label: "Watch Value", onClick: () => { if (!watched.some((x) => x.id === nid)) wb.setWatch(sheetId, [...watched, { id: nid }]); showBottom("watch"); }, testid: "ctx-watch" },
+        !many && { label: "Show in Project Tree", onClick: () => { wb.locate(nid); }, testid: "ctx-tree" },
+        !many && edit && nodeTypeOf(b.type) !== "panel" && { label: "Replace Block…", onClick: () => setPalette({ at, replace: nid }), testid: "ctx-replace" },
+        !many && edit && { label: "Rename…", onClick: () => { showSide("properties"); setTimeout(() => { const f = wrapper.current && wrapper.current.querySelector('[data-testid="insp-block-name"]'); if (f) { f.focus(); f.select(); } }, 60); } },
         ...(edit ? ["-", { label: "Duplicate", keys: "Ctrl+D", onClick: () => runSelected.current.duplicate(), testid: "ctx-duplicate" }, { label: "Copy", keys: "Ctrl+C", onClick: () => runSelected.current.copy() },
-          ...(many && canGroup ? [{ label: "Make Folder", keys: "Ctrl+G", onClick: () => runSelected.current.group(), testid: "ctx-group" }] : []), ...(many ? alignItems() : []), "-", { label: "Delete", keys: "Del", danger: true, onClick: () => runSelected.current.remove(), testid: "ctx-delete" }] : [])];
+          ...(many && canGroup ? [{ label: "Make Section", keys: "Ctrl+G", onClick: () => runSelected.current.group(), testid: "ctx-group" }] : []), ...(canGroup && folderList.length ? [{ head: "Section" }, ...folderList.filter((f) => f.key !== groups.of(nid)).slice(0, 8).map((f) => ({ label: `Move to ${f.name}`, onClick: () => intoSection(many ? new Set(selectedNodes.map((n) => n.id)) : new Set([nid]), f.base) })), b.group && { label: "Remove From Section", onClick: () => intoSection(many ? new Set(selectedNodes.map((n) => n.id)) : new Set([nid]), null) }] : []), { label: "Save as Function Block…", onClick: () => setTimeout(() => runSelected.current.saveFunction(), 0), testid: "ctx-function" }, ...(many ? alignItems() : []), "-", { label: "Delete", keys: "Del", danger: true, onClick: () => runSelected.current.remove(), testid: "ctx-delete" }] : [])];
     } else if (kind === "edge") {
       setSelection({ kind: "edge", id }); setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setEdges((es) => es.map((x) => ({ ...x, selected: x.id === id })));
       const e = edges.find((x) => x.id === id);
       items = [{ head: "Wire" }, { label: "Go to Source", onClick: () => locateOnCanvas("block", e.source) }, { label: "Go to Destination", onClick: () => locateOnCanvas("block", e.target) },
+        { label: "Highlight Path", onClick: () => setTraceStart({ kind: "block", id: e.source }), testid: "ctx-path" }, edit && { label: "Insert Block Here…", onClick: () => setPalette({ at, wire: e.id, type: typeAt(nodeById[e.source], e.sourceHandle) }), testid: "ctx-insert" },
         edit && { label: "Delete Wire", keys: "Del", danger: true, onClick: () => runSelected.current.remove(), testid: "ctx-delete" }];
     } else {
       items = [edit && { label: "Add Block…", keys: "/", onClick: () => openPalette(at), testid: "ctx-add" }, edit && { label: "Paste", keys: "Ctrl+V", disabled: !clipboard.current, onClick: pasteClipboard },
-        { label: "Find on Sheet…", keys: "Ctrl+F", onClick: () => setFinding(true) }, { label: "Fit to Window", keys: "F", onClick: () => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }) }];
+        { label: "Find on Sheet…", keys: "Ctrl+F", onClick: () => setFinding(true) }, { label: "Fit to Window", keys: "F", onClick: () => fitAll(300) }];
     }
     setPalette(null); setMenu({ at, items });
   };
   // the menu is built before the right-clicked block is selected: its commands use the selection of the latest render
   const runSelected = useRef({});
-  runSelected.current = { exportNow, exporting, ready: internals.length > 0 && internals.length === shownNodes.length && internals.every((n) => n.measured && n.measured.width) && fitPending.current !== opened && packPending.current !== opened, locate: (id) => locateOnCanvas("block", id), copy: copySelected, group: makeFolder, remove: deleteSelection, duplicate: () => { if (copySelected()) pasteClipboard(); } };
+  runSelected.current = { exportNow, exporting, ready: internals.length > 0 && internals.length === shownNodes.length && internals.every((n) => n.measured && n.measured.width) && fitPending.current !== opened && packPending.current !== opened, saveFunction, locate: (id) => locateOnCanvas("block", id), copy: copySelected, group: makeFolder, remove: deleteSelection, duplicate: () => { if (copySelected()) pasteClipboard(); } };
   const alignItems = () => [{ head: "Align" }, ...[["left", "Left Edges"], ["right", "Right Edges"], ["top", "Top Edges"], ["column", "Space Evenly, Vertical"], ["row", "Space Evenly, Horizontal"]]
     .map(([how, label]) => ({ label, disabled: readOnly || selectedNodes.length < 2, title: selectedNodes.length < 2 ? "Select two or more blocks first" : "", testid: `align-${how}`, onClick: () => { const ids = new Set(selectedNodes.map((n) => n.id)); arrange((ns) => alignNodes(ns, ids, how)); } }))];
   const constantsHidden = nodes.filter((n) => n.data.block.type === "constant").length;
@@ -1544,76 +1646,57 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     else if (i.block) locateOnCanvas("block", i.block);
   };
 
+  const libOn = view.library && !readOnly && !imported && !panels.focus, codeOn = panels.split && isT3 && !!sheet, sideOn = panels.right && !panels.focus, bottomOn = panels.bottom && !panels.focus;
+  const bottomTabs = [...(mode === MODE.SIM ? [["simulation", "Simulation"]] : mode === MODE.LIVE ? [["monitor", "Monitoring"]] : []), ["problems", "Problems", issues.length], ["compiler", "Compiler"], ["watch", "Watch", watched.length], ["why", "Why"], ["refs", "Cross-references"], ["memory", "Memory"], ["history", "History"]], bottomTab = bottomTabs.some((t) => t[0] === panels.bottomTab) ? panels.bottomTab : bottomTabs[0][0];
+  const widen = (key, min, max) => (e) => { e.preventDefault(); const x0 = e.clientX, v0 = panels[key], mv = (ev) => wb.setPanel(key, Math.max(min, Math.min(max, v0 - (ev.clientX - x0)))), up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); }; window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); };
+  const whySheet = sheet;
+
   return (
     <Ctx.Provider value={ctx}>
       <div className="app" ref={wrapper}>
-        <header className="top">
-          <div className="brand">BAS Wire Sheet</div>
-          <select value={sheetId || ""} onChange={(e) => { if (leaveOk()) loadSheet(e.target.value); }} data-testid="sheet-select">
-            {sheetGroups(sheets).map((g) => <optgroup key={g.name} label={g.name}>{g.sheets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</optgroup>)}
-          </select>
-          <button className="btn sm" onClick={() => setDialog({ kind: "find" })} data-testid="find-sheet" title="Search sheets by name, BACnet instance or program">Find…</button>
-          {imported && <span className="badge comm" data-testid="imported-badge" title="Generated from a controller program. It documents that program and cannot be loaded back.">From Program · Documentation</span>}
-          <ControllerMatch match={match} onOpen={() => setDialog({ kind: "match" })} />
-          {meta && (meta.equipment || []).map((e) => <span key={e.tag} className="badge comm" title={`Since ${e.since} · ${e.source}`}>{e.tag} · Commissioning Pending</span>)}
-          <div className="seg" role="tablist">
-            {Object.values(MODE).map((m) => <button key={m} className={`seg-b ${mode === m ? "on" : ""}`} onClick={() => setMode(m)} data-testid={`mode-${m}`}>{m}</button>)}
-          </div>
-          <span className="grow" />
-          <span className={`badge role ${role}`}>{role === "editor" ? "Editor" : "Operator · View Only"}</span>
-        </header>
+        {!panels.focus && <ProgramHeader meta={meta} sheet={sheet} info={info} program={program} equipment={placed} controller={wb.data && wb.data.controllers.find((c) => c.instance === t3Instance)} match={match} imported={imported} build={build} dirty={dirty} latestRev={latestRev} kind={sheetKind}>
+          <ControllerMatch match={match} onOpen={() => setDialog({ kind: "match" })} /></ProgramHeader>}
         <div className="toolbar">
-          {role === "editor" && <>
-            <button className="btn" onClick={() => leaveOk() && setDialog({ kind: "new" })} data-testid="new-sheet">New Sheet</button>
-            <button className="btn" onClick={() => leaveOk() && setDialog({ kind: "template" })} data-testid="new-from-template">New from Template</button>
-            <button className="btn" disabled={mode !== MODE.EDIT || !hist.current.past.length} onClick={undo} title="Ctrl+Z" data-testid="undo">Undo</button>
-            <button className="btn" disabled={mode !== MODE.EDIT || !hist.current.future.length} onClick={redo} title="Ctrl+Shift+Z" data-testid="redo">Redo</button>
-          </>}
+          <div className="seg" role="tablist">{Object.values(MODE).map((m) => <button key={m} className={`seg-b ${mode === m ? "on" : ""}`} onClick={() => { setMode(m); if (m !== MODE.EDIT) showBottom(m === MODE.SIM ? "simulation" : "monitor"); }} data-testid={`mode-${m}`}>{m}</button>)}</div>
+          {hasFolders && <div className="seg" role="tablist" title="The same sheet. Only the presentation changes"><button className={`seg-b ${foldersOn ? "on" : ""}`} onClick={() => (foldersOn && openFn ? goFolder(null) : showFolders(true))} data-testid="level-sections">Sections</button><button className={`seg-b ${foldersOn ? "" : "on"}`} onClick={() => showFolders(false)} data-testid="level-full">Full Wire Sheet</button></div>}
           <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importSheet(f); }} data-testid="import-file" />
-          {role === "editor" && <>
-            <button className={`btn ${dirty ? "primary" : ""}`} disabled={!sheet || mode !== MODE.EDIT || sheetLocked} onClick={saveDraft} title="Ctrl+S" data-testid="save-draft">Save Draft{dirty ? " *" : ""}</button>
-            <button className="btn" disabled={!sheet || errors.length > 0 || sheetLocked} onClick={() => setDialog({ kind: "commit" })} title={errors.length ? "Fix validation errors first" : ""} data-testid="save-revision">Save Revision</button>
-          </>}
-          {role === "editor" && <button className="btn" onClick={() => leaveOk() && fileInput.current.click()} data-testid="import-sheet">Import</button>}
-          <button className="btn" disabled={!sheet} onClick={exportSheet} data-testid="export-sheet">Export</button>
-          <button className="btn" disabled={!sheet} onClick={exportDocument} title="Printable documentation of this sheet" data-testid="export-doc">Document</button>
-          <button className="btn" disabled={!sheet} onClick={() => setWireStyle(wireStyle === "curved" ? "routed" : "curved")} title="Orthogonal auto-routed wires or curved wires" data-testid="wire-style">Wires: {wireStyle === "curved" ? "Curved" : "Auto-route"}</button>
-          {role === "editor" && <button className="btn" disabled={!sheet || readOnly || imported} onClick={tidy} title={imported ? "Generated sheets keep the program layout" : "Arrange blocks left to right by signal flow (undo with Ctrl+Z)"} data-testid="tidy-layout">Tidy Layout</button>}
-          <button className="btn" disabled={!info} onClick={() => setDialog({ kind: "revisions" })} data-testid="revisions">Revisions{latestRev ? ` (r${latestRev})` : ""}</button>
-          {role === "editor" && !(sheet && sheet.mode === "t3000") && <>
-            <span className="sep" />
-            <button className="btn" disabled={!latestRev || !targets.length || sheetLocked} onClick={() => setDialog({ kind: "deploy", rev: latestRev })} title="Node-RED test instance" data-testid="deploy">Deploy to Test</button>
-            <button className="btn" disabled={!lastDeploy || sheetLocked} onClick={() => setDialog({ kind: "rollback" })} data-testid="rollback">Rollback Test</button>
-            <button className="btn" disabled title={production.reason}>Publish to Production</button>
-          </>}
+          {role === "editor" && !imported && <>
+            <button className={`btn ${dirty ? "primary" : ""}`} disabled={!sheet || mode !== MODE.EDIT || sheetLocked} onClick={saveDraft} title="Ctrl+S" data-testid="save-draft">Save Draft</button>
+            <button className="btn ico" disabled={mode !== MODE.EDIT || !hist.current.past.length} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="undo">↶</button>
+            <button className="btn ico" disabled={mode !== MODE.EDIT || !hist.current.future.length} onClick={redo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="redo">↷</button></>}
+          <Menu label="Sheet" testid="menu-sheet" items={[
+            role === "editor" && { label: "New Sheet…", onClick: () => setDialog({ kind: "new" }), testid: "new-sheet" }, role === "editor" && { label: "New from Template…", onClick: () => setDialog({ kind: "template" }), testid: "new-from-template" },
+            role === "editor" && { label: "Import…", onClick: () => fileInput.current.click(), testid: "import-sheet" }, { label: "Export", disabled: !sheet, onClick: exportSheet, testid: "export-sheet" }, { label: "Document…", disabled: !sheet, onClick: exportDocument, title: "Printable documentation of this sheet", testid: "export-doc" }, "-",
+            role === "editor" && { label: "Save Revision…", disabled: !sheet || errors.length > 0 || sheetLocked, title: errors.length ? "Fix validation errors first" : "", onClick: () => setDialog({ kind: "commit" }), testid: "save-revision" }, { label: `Revisions${latestRev ? ` (r${latestRev})` : ""}…`, disabled: !info, onClick: () => setDialog({ kind: "revisions" }), testid: "revisions" }, { label: "Find Sheet or Slot…", onClick: () => setDialog({ kind: "find" }), testid: "find-sheet" },
+            ...(role === "editor" && !isT3 ? ["-", { head: "Node-RED" }, { label: "Deploy to Test…", disabled: !latestRev || !targets.length || sheetLocked, onClick: () => setDialog({ kind: "deploy", rev: latestRev }), testid: "deploy" }, { label: "Rollback Test…", disabled: !lastDeploy || sheetLocked, onClick: () => setDialog({ kind: "rollback" }), testid: "rollback" }, { label: "Publish to Production", disabled: true, title: production.reason }] : []),
+            ...(role === "editor" ? ["-", { label: "Delete Sheet…", danger: true, disabled: !sheet || sheetLocked || activeTargets.length > 0, title: activeTargets.length ? `Still active on ${activeTargets.join(", ")}. Use Remove from Controller, or Reconcile if another sheet owns the slot.` : "Delete this sheet and its revisions", onClick: () => setDialog({ kind: "delete" }), testid: "delete-sheet" }] : [])].filter(Boolean)} />
           <Menu label="View" testid="menu-view" items={[
-            { label: "Compact Blocks", checked: view.compact, onClick: () => setView("compact", !view.compact), testid: "view-compact", title: "Less text on each block; the details are in tooltips and in the inspector" },
+            { head: "Points shown by" }, ...[["names", "Engineering Names"], ["addresses", "Point Addresses"], ["both", "Names and Addresses"]].map(([k, l]) => ({ label: l, checked: view.names === k, onClick: () => setView("names", k), testid: `names-${k}` })), "-",
+            { label: "Compact Blocks", checked: view.compact, onClick: () => setView("compact", !view.compact), testid: "view-compact", title: "Off: detailed blocks with every input" },
             { label: "Highlight Connections", checked: view.highlight, onClick: () => setView("highlight", !view.highlight), testid: "view-highlight" },
-            ...(role === "editor" ? [{ label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" }] : []),
+            hasFolders && !foldersOn && { label: "Section Outlines", checked: view.outlines, onClick: () => setView("outlines", !view.outlines), testid: "view-outlines", title: "A frame and a name around the blocks of each section. Tidy Layout then keeps sections apart" },
+            role === "editor" && { label: "Snap to Grid", checked: view.snap, onClick: () => setView("snap", !view.snap), testid: "view-snap" },
+            { label: "Auto-routed Wires", checked: wireStyle !== "curved", onClick: () => setWireStyle(wireStyle === "curved" ? "routed" : "curved"), testid: "wire-style", title: "Orthogonal wires around the blocks, or curved wires" },
             hasLines && { label: "Only Used Terminals", checked: view.usedTerminals, onClick: () => setView("usedTerminals", !view.usedTerminals), testid: "view-terminals", title: "Controller faceplates of generated sheets show only the terminals the program uses" }, "-",
-            { label: "Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" },
-            { label: "Inspector", keys: "]", checked: view.inspector, onClick: () => setView("inspector", !view.inspector), testid: "view-inspector" },
-            { label: "Map", checked: view.minimap, onClick: () => setView("minimap", !view.minimap), testid: "view-minimap" }, "-",
-            { label: "Fit to Window", keys: "F", onClick: () => rf.fitView({ padding: 0.1, maxZoom: 1, duration: 300 }) },
-            { label: "Shortcuts…", keys: "?", onClick: () => setDialog({ kind: "shortcuts" }), testid: "shortcuts" }]} />
-          <label className="tb-field" title="How constants are drawn. The sheet and the program stay the same.">Constants{constantsHidden ? ` (${constantsHidden})` : ""}
-            <select value={view.constants} onChange={(e) => constantsAs(e.target.value)} data-testid="view-constants"><option value="inline">On the input</option><option value="small">Small</option><option value="full">Full block</option></select></label>
+            { head: "Constants" }, ...[["inline", "On the Input"], ["small", "Small"], ["full", "Full Block"]].map(([k, l]) => ({ label: l, checked: view.constants === k, onClick: () => constantsAs(k), testid: `constants-${k}` })), "-",
+            !readOnly && !imported && { label: "Block Library", keys: "[", checked: view.library, onClick: () => setView("library", !view.library), testid: "view-library" }, { label: "Side Panel", keys: "]", checked: panels.right, onClick: () => wb.setPanel("right", !panels.right), testid: "view-inspector" }, { label: "Bottom Panel", checked: panels.bottom, onClick: () => wb.setPanel("bottom", !panels.bottom), testid: "view-bottom" },
+            isT3 && { label: "Control Basic", keys: "C", checked: panels.split, onClick: () => wb.setPanel("split", !panels.split), testid: "view-code" }, { label: "Map", checked: view.minimap, onClick: () => setView("minimap", !view.minimap), testid: "view-minimap" }, { label: "Focus Mode", keys: "\\", checked: panels.focus, onClick: () => wb.setPanel("focus", !panels.focus), testid: "view-focus" }].filter(Boolean)} />
+          <Menu label="Go" testid="menu-go" items={[{ label: "Fit Program", keys: "F", onClick: () => { mark(); fitAll(300); }, testid: "fit-program" }, { label: "Fit Section", disabled: !hereSection, onClick: () => { mark(); if (foldersOn) fitAll(300); else goFolder(hereSection, null, true); }, testid: "fit-section" }, { label: "Fit Selection", disabled: !selectedNodes.length, onClick: () => { mark(); rf.fitView({ nodes: selectedNodes.map((n) => ({ id: n.id })), padding: 0.4, maxZoom: 1.4, duration: 300 }); }, testid: "fit-selection" }, { label: "Center Selected Block", disabled: !selectedId, onClick: () => locateOnCanvas("block", selectedId) }, "-", { label: "Find on Sheet…", keys: "Ctrl+F", onClick: () => setFinding(true) }, { label: "Show in Project Tree", onClick: () => wb.locate(selectedId) }, { label: "Why Is an Output On or Off?", onClick: () => { if (selectedId) setWhyOf(selectedId); showBottom("why"); }, testid: "go-why" }, { label: "Shortcuts…", keys: "?", onClick: () => setDialog({ kind: "shortcuts" }), testid: "shortcuts" }]} />
+          {!readOnly && !imported && <button className="btn" disabled={!sheet} onClick={tidy} title="Arrange blocks left to right by signal flow (T). Undo with Ctrl+Z" data-testid="tidy-layout">Tidy</button>}
           <button className="btn" disabled={!sheet} onClick={() => setFinding(!finding)} title="Find a block on this sheet (Ctrl+F)" data-testid="find-block">Find</button>
+          {isT3 && <button className={`btn ${panels.split ? "on" : ""}`} onClick={() => wb.setPanel("split", !panels.split)} title="Control Basic beside the sheet (C)" data-testid="toggle-code">Code</button>}
           {trace && <button className="btn trace-clear" onClick={() => setTraceStart(null)} title="Esc" data-testid="trace-clear">Clear Trace</button>}
-          {role === "editor" && sheet && sheet.mode === "t3000" && <>
-            <span className="sep" />
-            {imported && <button className="btn primary" onClick={() => leaveOk() && setDialog({ kind: "editable" })} title="Make an editable copy of this generated sheet that can be sent to the controller" data-testid="make-editable">Make Editable</button>}
-            {!imported && <button className="btn" onClick={() => setDialog({ kind: "t3compile" })} data-testid="t3-compile">Compile T3000</button>}
-            {!imported && <button className="btn primary send" disabled={sheetLocked || mode !== MODE.EDIT || errors.length > 0} title={errors.length ? "Fix validation errors first" : "Save, compile and load this sheet to its controller in one step"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller</button>}
-            <button className="btn" disabled={sheetLocked || !t3Instance} title="Program status on the controller: start, stop, remove, send" onClick={() => setDialog({ kind: "t3upload" })} data-testid="t3-upload">Controller…</button>
-          </>}
-          {role === "editor" && <button className="btn" disabled={!sheet || sheetLocked || activeTargets.length > 0} onClick={() => setDialog({ kind: "delete" })} title={activeTargets.length ? `Still active on ${activeTargets.join(", ")}. Use Remove from Controller, or Reconcile if another sheet owns the slot.` : "Delete this sheet and its revisions"} data-testid="delete-sheet">Delete Sheet</button>}
           <span className="grow" />
-          {lastDeploy && <span className="muted small">Test: r{lastDeploy.rev ?? "—"} {lastDeploy.status}</span>}
-          <button className={`vstate ${errors.length ? "bad" : issues.length ? "warn" : "ok"}`} onClick={nextIssue} title={issues.length ? "Go to the next problem" : ""} data-testid="validation">{errors.length ? `${errors.length} Validation Error(s) ›` : issues.length ? `${issues.length} Warning(s) ›` : "Validation Passed"}</button>
+          <button className={`vstate ${errors.length ? "bad" : issues.length ? "warn" : "ok"}`} onClick={() => (issues.length ? nextIssue() : showSide("checks"))} title={issues.length ? "Go to the next problem" : "The drawing has no errors. This does not say it is ready for a controller: see Checks"} data-testid="validation">{errors.length ? `${errors.length} error${errors.length > 1 ? "s" : ""} ›` : issues.length ? `${issues.length} warning${issues.length > 1 ? "s" : ""} ›` : "Drawing OK"}</button>
+          {role === "editor" && isT3 && <>
+            {imported && <button className="btn primary" onClick={() => setDialog({ kind: "editable" })} title="Make an editable copy of this generated sheet that can be sent to the controller" data-testid="make-editable">Make Editable…</button>}
+            {!imported && <button className="btn" onClick={() => setDialog({ kind: "t3compile" })} data-testid="t3-compile">Compile</button>}
+            <button className="btn" disabled={sheetLocked || !t3Instance} title="Program status on the controller: start, stop, remove, send" onClick={() => setDialog({ kind: "t3upload" })} data-testid="t3-upload">Controller…</button>
+            {!imported && <button className="btn send" disabled={sheetLocked || mode !== MODE.EDIT || errors.length > 0 || (match && match.kind === "inconsistent")} title={errors.length ? "Fix validation errors first" : match && match.kind === "inconsistent" ? "Blocked: the readback of this slot is inconsistent" : "Preview first: the draft is compiled, the slot is read and the difference is shown"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller…</button>}
+          </>}
         </div>
-        <div className={`main ${view.library ? "" : "no-lib"} ${view.inspector ? "" : "no-insp"}`}>
-          {view.library && <aside className="lib">
+        <div className="main" style={{ gridTemplateColumns: `${libOn ? "200px " : ""}minmax(200px, 1fr)${codeOn ? ` ${panels.splitWidth}px` : ""}${sideOn ? ` ${panels.rightWidth}px` : ""}` }}>
+          {libOn && <aside className="lib">
             <div className="pane-h">Block Library<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
             <input className="lib-search" placeholder="Search blocks" value={libFilter} onChange={(e) => setLibFilter(e.target.value)} data-testid="lib-search" />
             {libTab === "blocks" && (() => {
@@ -1642,25 +1725,21 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
                       {!shut && items.map((x) => item(x))}
                     </div>);
                 })}
+                {(wb.org.library || []).filter((f) => !q || f.name.toLowerCase().includes(q)).length > 0 && <div className="lib-cat"><div className="lib-cat-h plain">My Function Blocks</div>{(wb.org.library || []).filter((f) => !q || f.name.toLowerCase().includes(q)).map((f) => <div key={f.id} className={`lib-item ${readOnly ? "dis" : ""}`} title={`${f.blocks.length} blocks. Double-click to insert a copy`} draggable={!readOnly} onDragStart={(e) => e.dataTransfer.setData("application/x-bas-function", f.id)} onDoubleClick={() => { const r = wrapper.current.querySelector(".canvas").getBoundingClientRect(); insertFunction(f, rf.screenToFlowPosition({ x: r.left + r.width / 3, y: r.top + r.height / 3 })); }} data-testid={`fn-lib-${f.id}`}><span className="lib-icon"><BlockIcon type="template" /></span><span className="lib-label">{f.name}</span></div>)}</div>}
                 <label className="lib-other muted small"><input type="checkbox" checked={view.otherBlocks} onChange={(e) => setView("otherBlocks", e.target.checked)} data-testid="lib-other" /> Show blocks for other sheet types</label>
               </>;
             })()}
             {libTab === "blocks" && readOnly && <div className="muted small pad">{imported ? "This sheet documents a controller program. Use Make Editable to change a copy." : role === "editor" ? "Switch to Edit mode to change the sheet." : "View only. Editing requires editor permission."}</div>}
           </aside>}
-          <section className={`canvas ${far ? "far" : ""} ${view.compact ? "compact" : ""}`} onPointerMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }} onPointerLeave={() => { pointer.current = null; }}
+          <section className={`canvas ${far ? "far" : ""} ${view.compact ? "compact" : ""} ${linking}`} onPointerMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }} onPointerLeave={() => { pointer.current = null; }}
             onDoubleClick={(e) => { if (e.target.classList && e.target.classList.contains("react-flow__pane")) openPalette({ x: e.clientX, y: e.clientY }); }} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }} onDrop={onDrop}>
             {mode !== MODE.EDIT && <div className={`canvas-mode ${mode === MODE.SIM ? "sim" : "live"}`}>{mode === MODE.SIM ? "SIMULATION · values are simulated" : liveOk ? (liveSnap.controller ? `LIVE MONITORING · ${CONTROLLER_TEXT[liveSnap.controller] || liveSnap.controller}` : (liveSnap.runtime && liveSnap.runtime.host === "home-assistant" ? `LIVE MONITORING · running in Home Assistant · r${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago` : liveSnap.browser ? `LIVE MONITORING · calculated in this browser from Home Assistant states · timers started ${fmtAge(now - liveSnap.started_at)} ago` : `LIVE MONITORING · runtime rev ${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago`)) : "LIVE MONITORING · No live telemetry from the runtime"}</div>}
-            {!view.library && <button className="pane-tab left" onClick={() => setView("library", true)} title="Show the library ( [ )" data-testid="show-library">Library ›</button>}
-            {!view.inspector && <button className="pane-tab right" onClick={() => setView("inspector", true)} title="Inspector ( ] )" data-testid="show-inspector">‹ Inspector</button>}
-            {(openFn || back || peek) && <div className={`where ${view.library ? "" : "shift"}`}>
-              {back && <button className="where-back" onClick={goBack} title={`Back to ${placeName(back)}, as you left it (B)`} data-testid="go-back">‹ Back to {placeName(back)}</button>}
-              {openFn && <div className="crumbs" data-testid="crumbs"><button onClick={() => goFolder(null)} data-testid="back-to-program">{meta && meta.name}</button><i>›</i><b title={(groups.get(openFn) || {}).text || undefined}>{(groups.get(openFn) || { name: openFn }).name}</b></div>}
-              {peek && <div className="where-peek" data-testid="peek"><span>{peek.id ? <><b>{titleOf((nodeById[peek.id] || { data: {} }).data.block)}</b> is in {peek.g ? (groups.get(peek.g) || { name: peek.g }).name : "the program"}</> : <b>{peek.g ? (groups.get(peek.g) || { name: peek.g }).name : "The program"}</b>}</span><button onClick={goPeek} data-testid="peek-go">Go there</button></div>}
-            </div>}
-            {sheet && !nodes.length && role === "editor" && <div className="fl-empty" data-testid="empty-sheet"><b>This sheet is empty</b><span>Drag a block here from the library, or start from a template.</span><button className="btn" onClick={() => { setView("library", true); setLibTab("templates"); }}>Show Templates</button></div>}
+            {!libOn && !readOnly && !imported && !panels.focus && <button className="pane-tab left" onClick={() => setView("library", true)} title="Show the library ( [ )" data-testid="show-library">Library ›</button>}
+            {!panels.right && !panels.focus && <button className="pane-tab right" onClick={() => wb.setPanel("right", true)} title="Inspector ( ] )" data-testid="show-inspector">‹ Inspector</button>}
+            {sheet && !nodes.length && role === "editor" && <div className="fl-empty" data-testid="empty-sheet"><b>This sheet is empty</b><span>Drag a block here from the library, or start from a template.</span><button className="btn" onClick={() => { setDialog({ kind: "template" }); }}>Show Templates</button></div>}
             {finding && <FindBar search={search} onGo={(id) => locateOnCanvas("block", id)} onClose={() => setFinding(false)} />}
             <ReactFlow nodes={frames.length ? [...frames, ...shownNodes] : shownNodes} edges={shownEdges} onNodeDoubleClick={(_, n) => openNode(n.id)} onNodeMouseEnter={(_, n) => hover.set(n.id)} onNodeMouseLeave={() => hover.set(null, 80)} onEdgeMouseEnter={(_, e) => hover.set(e.id)} onEdgeMouseLeave={() => hover.set(null, 80)} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
-              onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} onConnectEnd={onConnectEnd}
+              onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} onConnectStart={(_, x) => { const end = realEnd(x.nodeId, x.handleId), n = nodeById[end.node]; if (n && !readOnly) setLinking(`linking link-${x.handleType === "source" ? "in" : "out"} link-${typeAt(n, end.handle)}`); }} onConnectEnd={(ev, st) => { setLinking(""); onConnectEnd(ev, st); }}
               onNodeContextMenu={(ev, n) => openMenu(ev, "node", n.id)} onEdgeContextMenu={(ev, e) => openMenu(ev, "edge", e.id)} onPaneContextMenu={(ev) => openMenu(ev, "pane")}
               snapToGrid={view.snap} snapGrid={GRID} zoomOnDoubleClick={false} disableKeyboardA11y
               onNodeDragStart={() => { keepPlaces(); setMoving(true); dragStart.current = snapshotState(); }}
@@ -1675,8 +1754,15 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
               {view.minimap && <MiniMap pannable zoomable nodeColor={(n) => (n.type === "frame" ? "transparent" : !n.data.block /* a closed folder */ ? "#c9a24a" : (issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : (CATEGORY_STYLE[(catalog.blocks[n.data.block.type] || {}).category] || {}).color || "#3b4a5e")} maskColor="rgba(10,14,20,.7)" />}
             </ReactFlow>
           </section>
-          {view.inspector && <aside className="insp-pane">
-            <div className="pane-h">Inspector<button className="pane-x" onClick={() => setView("inspector", false)} title="Hide ( ] )" aria-label="Hide the inspector" data-testid="hide-inspector">›</button></div>
+          {codeOn && <div className="side-w"><div className="wb-split v in" onPointerDown={widen("splitWidth", 260, 900)} title="Drag to resize" /><CodeView sheet={sheet} build={build} imported={imported} selected={selectedNodes.length ? selectedNodes.map((n) => n.id) : selection && selection.kind === "node" ? [selection.id] : []} onClose={() => wb.setPanel("split", false)} onPoint={(p) => { setRefPoint(p); showSide("references"); }}
+            onPick={(ids) => { const seen = ids.filter((id) => nodeById[id]); if (!seen.length) { clearSelection(); return; } const g = foldersOn ? groups.of(seen[0]) : null; if (g !== openFn) goFolder(g, seen[0]); setNodes((ns) => ns.map((n) => (n.selected === seen.includes(n.id) ? n : { ...n, selected: seen.includes(n.id) }))); setSelection(seen.length === 1 ? { kind: "node", id: seen[0] } : null); if (g === openFn) rf.fitView({ nodes: seen.flatMap(shownAs), padding: 0.5, maxZoom: 1.1, duration: 300 }); }} /></div>}
+          {sideOn && <div className="side-w"><div className="wb-split v in" onPointerDown={widen("rightWidth", 260, 720)} title="Drag to resize" /><aside className="insp-pane">
+            <div className="tabs2">{[["properties", "Properties"], ["references", "References"], ["live", "Live"], ["docs", "Docs"], ["checks", "Checks"]].map(([k, l]) => <button key={k} className={panels.rightTab === k ? "on" : ""} onClick={() => wb.setPanel("rightTab", k)} data-testid={`side-${k}`}>{l}{k === "checks" && checks && checks.list.some((c) => c.state === "bad") ? <i className="tr-dot bad" /> : null}</button>)}<button className="pane-x" onClick={() => wb.setPanel("right", false)} title="Hide ( ] )" aria-label="Hide the side panel" data-testid="hide-inspector">›</button></div>
+            {panels.rightTab === "references" ? <References wb={wb} instance={t3Instance} slot={t3Slot} sheetId={sheetId} points={pointsHere} picked={refPoint || selPoint} onPoint={setRefPoint} onHere={(x) => { const b = (x.blocks && nodeById[x.blocks[0]]) || nodes.find((n) => n.data.block.seq && x.lines && n.data.block.seq[0] === x.lines[0]) || nodeById[blockWith(refPoint || selPoint)]; if (b) locateOnCanvas("block", b.id); }} />
+              : panels.rightTab === "live" ? <LivePanel mode={mode} onPick={(id) => locateOnCanvas("block", id)} rows={pointsHere.map((p) => { const id = blockWith(p), v = pointValue.get(p) || (mode === MODE.SIM && sim.state && sim.state.points && sim.state.points[p] !== undefined ? { v: sim.state.points[p], q: "good" } : id && rawOf(id)), row = (livePoints || []).find((x) => `${x.category}${x.index}` === p); return { point: p, id, name: labelOf.get(p), value: v ? (fmtPortValue(v) || {}).text : "—", q: v && v.q, detail: mode === MODE.LIVE && row ? [row.auto_manual, row.freshness, row.last_reported ? fmtTime(typeof row.last_reported === "number" ? row.last_reported : Date.parse(row.last_reported)) : ""].filter(Boolean).join(" · ") : "" }; })} />
+              : panels.rightTab === "docs" ? <Docs words={selNode ? [] : programWords()} meta={meta} block={selNode && selNode.data.block} def={selNode && catalog.blocks[selNode.data.block.type]} notes={selNode && selNode.data.block.note} readOnly={readOnly} onNotes={(t) => updateBlock(selNode.id, (b) => { if (t) b.note = t; else delete b.note; return b; }, `${selNode.id}#note`)} />
+              : panels.rightTab === "checks" && checks ? <Checks checks={checks} build={build} imported={imported} sheet={sheet} program={program} onReadback={() => wb.open({ tab: "program", instance: t3Instance, slot: t3Slot })} />
+              : <>
             {selNode ? (
               <>
               <InWords steps={steps} id={selNode.id} pin={selection.pin} s={stepCtx} />
@@ -1713,20 +1799,27 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
                 {issues.length ? <IssueList issues={issues} onPick={pickIssue} /> : <div className="ok-txt">No issues. The sheet can be simulated and saved as a revision.</div>}
               </div>
             ) : <div className="muted pad">No sheet loaded.</div>}
-          </aside>}
+            </>}
+          </aside></div>}
         </div>
-        {sheet && mode !== MODE.EDIT && (
-          <div className="bottom">
-            {mode === MODE.SIM && <SimPanel sim={sim} sheet={sheet} label={labelOf.get} />}
-            {mode === MODE.LIVE && meta && meta.mode === "t3000" && <div className="muted small pad" data-testid="t3-live-note">Point values come from the controller through Home Assistant (points without an entity are read straight from the controller every 5 s) and logic between blocks is recalculated from them. Timers, latches, PI and local variables are read from the running controller program every 10 s (read only) when it matches this sheet; otherwise they show No Telemetry.</div>}
-            {mode === MODE.LIVE && !liveOk && <div className="notel pad">No Telemetry: no result from the Node-RED runtime for this sheet{liveNow ? ` (last ${fmtAge(now - liveNow.received_at)} ago)` : ""}. Deploy a revision to the test runtime to monitor.</div>}
-            <PointsTable sheet={sheet} snapshot={snapshot} equipment={equipment} />
-          </div>
-        )}
+        {sheet && bottomOn ? <div className="bottom" style={{ height: panels.bottomHeight }}><div className="wb-split h" onPointerDown={(e) => { e.preventDefault(); const y0 = e.clientY, v0 = panels.bottomHeight, mv = (ev) => wb.setPanel("bottomHeight", Math.max(110, Math.min(window.innerHeight * 0.65, v0 - (ev.clientY - y0)))), up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); }; window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); }} title="Drag to resize" />
+          <div className="tabs2">{bottomTabs.map(([k, l, n]) => <button key={k} className={bottomTab === k ? "on" : ""} onClick={() => wb.setPanel("bottomTab", k)} data-testid={`bottom-${k}`}>{l}{n ? ` (${n})` : ""}</button>)}<span className="grow" /><button className="pane-x" onClick={() => wb.setPanel("bottom", false)} title="Hide the bottom panel" aria-label="Hide the bottom panel" data-testid="hide-bottom">⌄</button></div>
+          <div className="bottom-b" data-testid={`panel-${bottomTab}`}>
+            {bottomTab === "simulation" && <><SimPanel sim={sim} sheet={sheet} label={labelOf.get} name={(id) => (nodeById[id] ? watchName(nodeById[id].data.block) : id)} onPick={(id) => locateOnCanvas("block", id)} /><SimLimits /></>}
+            {bottomTab === "monitor" && <>{isT3 && <div className="muted small" data-testid="t3-live-note">Point values come from the controller through Home Assistant (points without an entity are read straight from the controller every 5 s) and logic between blocks is recalculated from them. Timers, latches, PI and local variables are read from the running controller program every 10 s (read only) when it matches this sheet; otherwise they show No Telemetry.</div>}
+              {!liveOk && <div className="notel pad">No Telemetry: no result from the Node-RED runtime for this sheet{liveNow ? ` (last ${fmtAge(now - liveNow.received_at)} ago)` : ""}. Deploy a revision to the test runtime to monitor.</div>}<PointsTable sheet={sheet} snapshot={snapshot} equipment={equipment} /></>}
+            {bottomTab === "problems" && (issues.length ? <IssueList issues={issues} onPick={pickIssue} /> : <div className="ok-txt">No problems in the drawing. Checks, on the right, shows everything else that has to be true before it can be sent.</div>)}
+            {bottomTab === "compiler" && <Compiler build={build} imported={imported} busy={building} onRun={compileNow} sheet={sheet} onLine={() => { wb.setPanel("split", true); }} />}
+            {bottomTab === "watch" && <Watch mode={mode} rows={watched.map((x) => { const o = rawOf(x.id), b = nodeById[x.id].data.block; return { id: x.id, text: watchName(b), value: o ? (fmtPortValue(o) || {}).text : "", raw: o && o.q === "good" ? o.v : null, state: stateOf(x.id), expect: x.expect }; })} choices={watchable} log={watchLog.current} onPick={(id) => locateOnCanvas("block", id)} onAdd={(id) => !watched.some((x) => x.id === id) && wb.setWatch(sheetId, [...watched, { id }])} onRemove={(id) => wb.setWatch(sheetId, watched.filter((x) => x.id !== id))} onExpect={(id, v) => wb.setWatch(sheetId, watched.map((x) => (x.id === id ? { ...x, expect: v } : x)))} />}
+            {bottomTab === "why" && <WhyPanel mode={mode} env={{ sheet: whySheet, snapshot, title: (b, port) => (PANEL_TYPES[b.type] ? `${port}${labelOf.get(port) ? ` ${labelOf.get(port)}` : ""}` : `${b.type === "compare" ? valueName(b.id) : titleOf(b)}${b.seq && b.assign ? ` (line ${b.seq[0]})` : ""}`), text: (o) => (fmtPortValue(o) || { text: "—" }).text, catalog }} target={whyOf && nodeById[whyOf.split("|")[0]] ? whyOf : null} outputs={outputsHere.some((o) => o.id === whyOf) || !whyOf || !nodeById[whyOf.split("|")[0]] ? outputsHere : [{ id: whyOf, text: titleOf(nodeById[whyOf.split("|")[0]].data.block) }, ...outputsHere]} onTarget={setWhyOf} onPick={(id) => locateOnCanvas("block", id)} />}
+            {bottomTab === "refs" && <CrossRefs wb={wb} instance={t3Instance} slot={t3Slot} points={pointsHere} onPoint={(p) => { setRefPoint(p); showSide("references"); }} />}
+            {bottomTab === "memory" && (isT3 ? <Memory size={(build && build.size) || {}} bytes={((meta.t3000 || {}).origin || {}).bytes} imported={imported} /> : <div className="muted">Monitoring sheets use no controller memory.</div>)}
+            {bottomTab === "history" && <SheetEvents info={info} />}</div></div>
+          : !panels.focus && sheet && <button className="bottom-tab" onClick={() => wb.setPanel("bottom", true)} data-testid="show-bottom">{mode === MODE.EDIT ? "Problems, compiler, watch, memory" : "Values, watch, why"} ⌃</button>}
         {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
         {menu && <ContextMenu at={menu.at} items={menu.items} onClose={() => setMenu(null)} />}
-        {palette && <Palette at={palette.at} title={palette.from ? "Add and connect…" : "Add a block…"} entries={paletteEntries()} onClose={() => setPalette(null)}
-          onPick={(t) => { const p = rf.screenToFlowPosition(palette.at); addBlock(t, view.snap ? { x: Math.round(p.x / 10) * 10, y: Math.round(p.y / 10) * 10 } : p, palette.from); setPalette(null); }} />}
+        {palette && <Palette at={palette.at} title={palette.replace ? "Replace with…" : palette.wire ? "Insert into this wire…" : palette.from ? "Add and connect…" : "Add a block…"} entries={paletteEntries()} onClose={() => setPalette(null)}
+          onPick={(t) => { const p = rf.screenToFlowPosition(palette.at); if (palette.replace) replaceBlock(palette.replace, t); else if (palette.wire) putInWire(palette.wire, t, { x: Math.round(p.x / 10) * 10, y: Math.round(p.y / 10) * 10 }); else addBlock(t, view.snap ? { x: Math.round(p.x / 10) * 10, y: Math.round(p.y / 10) * 10 } : p, palette.from); setPalette(null); }} />}
         {dialog && dialog.kind === "shortcuts" && <Modal title="Shortcuts" onClose={() => setDialog(null)}><table className="simtab" data-testid="shortcut-list"><tbody>{SHORTCUTS.map(([what, how]) => <tr key={what}><td>{what}</td><td><b>{how}</b></td></tr>)}</tbody></table></Modal>}
         {dialog && dialog.kind === "template" && <TemplateDialog initial={dialog.id} ws={ws} hass={hass} Modal={Modal} onClose={() => setDialog(null)} onCreate={async (req) => {
           const wanted = req.template ? req.ids : req.sheets.map((s) => s.id);
@@ -1738,7 +1831,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
           } else {
             const r = await ws({ type: "bas_wiresheet/save_draft", sheet: req.sheets[0], create: true }); invalid = r && r.valid === false;
           }
-          await refreshList(); await loadSheet(created[0]); setDialog(null);
+          setDialog(null); await openOther(created[0]);
           notify(`Created ${created.join(" and ")}${invalid ? " with validation issues" : ""}`, invalid ? "warn" : "ok");
         }} />}
         {dialog && dialog.kind === "new" && <NewDialog onClose={() => setDialog(null)} onCreate={async (id, name, t3) => { if (await newSheet(id, name, t3)) setDialog(null); }} />}
@@ -1763,18 +1856,18 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
           onClose={() => setDialog(null)} onLocate={locateOnCanvas} />}
         {dialog && dialog.kind === "match" && <MatchDialog Modal={Modal} ws={ws} match={match} meta={meta} imported={imported} editor={role === "editor"} dirty={dirty} onClose={() => setDialog(null)}
           canSend={!sheetLocked && mode === MODE.EDIT && errors.length === 0} onSend={() => setDialog({ kind: "send" })}
-          onImported={async (id) => { setDialog(null); if (!leaveOk()) { await refreshList(); return; } await refreshList(); await loadSheet(id); notify(`Opened ${id}: the program as it is on the controller now`); }} />}
+          onImported={async (id) => { setDialog(null); wb.stash.delete(id); if (id === sheetId) { await refreshList(); await loadSheet(id); } else await openOther(id); notify(`Opened ${id}: the program as it is on the controller now`); }} />}
         {dialog && dialog.kind === "find" && <FindSheetDialog ws={ws} Modal={Modal} onClose={() => setDialog(null)}
-          onOpen={async (id) => { setDialog(null); if (!leaveOk()) return; await loadSheet(id); }}
+          onOpen={(id) => { setDialog(null); wb.open({ tab: "sheet", id }); }}
           onReconcile={(tgt) => { const [, i, p] = tgt.split(":"); setDialog({ kind: "reconcile", instance: Number(i), slot: Number(p) }); }} />}
         {dialog && dialog.kind === "reconcile" && <ReconcileDialog ws={ws} Modal={Modal} instance={dialog.instance} slot={dialog.slot} onClose={() => setDialog(null)}
           onDone={async () => { await refreshList(); if (sheetId) setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); }} />}
         {dialog && dialog.kind === "conflict" && <DraftConflictDialog Modal={Modal} message={dialog.message} onClose={() => setDialog(null)}
           onReload={async () => { setDialog(null); await loadSheet(sheetId); notify("Reloaded the saved draft"); }} onSaveCopy={saveAsCopy} />}
-        {dialog && dialog.kind === "delete" && <DeleteDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)} onDone={async () => { setDialog(null); const r = await ws({ type: "bas_wiresheet/list" }); await refreshList(); if (r.sheets.length) await loadSheet(r.sheets[0].id); else window.location.reload(); notify("Sheet deleted"); }} />}
+        {dialog && dialog.kind === "delete" && <DeleteDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)} onDone={async () => { setDialog(null); setDirty(false); wb.removed(sheetId); await refreshList(); }} />}
         {dialog && dialog.kind === "editable" && <EditableDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)}
           onPick={(bid) => { setDialog(null); locateOnCanvas("block", bid); }}
-          onOpen={async (id) => { setDialog(null); await refreshList(); await loadSheet(id); setMode(MODE.EDIT); notify(`Opened ${id}: editable copy`); }} />}
+          onOpen={async (id) => { setDialog(null); await openOther(id); setMode(MODE.EDIT); notify(`Opened ${id}: editable copy`); }} />}
         {dialog && dialog.kind === "t3compile" && <T3CompileDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)} />}
         {dialog && dialog.kind === "deploy" && <DeployDialog ws={ws} sheetId={sheetId} rev={dialog.rev} onClose={() => setDialog(null)} onDone={async (r) => { setDialog(null); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); notify(r.status === "deployed" ? `Revision ${r.rev} deployed to test Node-RED and verified` : `Revision ${r.rev}: ${r.status === "not_applied" ? "nothing was changed" : r.status === "uncertain" ? "NOT verified, check Node-RED" : "verification failed"}${r.detail ? `: ${r.detail}` : ""}`, r.status === "deployed" ? "ok" : "bad"); }} />}
         {dialog && dialog.kind === "rollback" && (
@@ -1788,7 +1881,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
       </div>
     </Ctx.Provider>
   );
-}
+});
 
 /** Block settings, folded in the Flow view for blocks whose sentence already says everything. */
 /** Inspector of a function: its name, what goes in and what comes out. */
@@ -2087,28 +2180,16 @@ export default function App({ hass }) {
   return <Shell hass={hass} boot={boot} />;
 }
 
+const SheetEditor = React.memo(function SheetEditor(props) { return <ReactFlowProvider><Editor {...props} /></ReactFlowProvider>; });
+
 function Shell({ hass, boot }) {
-  const [view, setViewNow] = useState("sheets");
-  const setView = (v) => { if (v !== view && leaveOk()) setViewNow(v); }; // leaving the editor closes the open sheet
-  const [openSheet, setOpenSheet] = useState(null);
   const policy = boot.access_policy || {};
   const broad = [policy.unrestricted && "unrestricted", policy.full_access_all_devices && "full_access_all_devices"].filter(Boolean);
-  return (
-    <div className="shell">
-      {(broad.length > 0 || policy.unlock_protected_points) && <div className="warn-txt small pad" data-testid="access-policy">
-        {broad.length > 0 && `Broad controller access is on (${broad.join(", ")}). Safety and Commissioning Pending points stay locked and destructive actions still need confirmation. `}
-        {policy.unlock_protected_points && "unlock_protected_points is set but no longer unlocks anything."}
-      </div>}
-      <nav className="shell-nav">
-        <button className={`seg-b ${view === "sheets" ? "on" : ""}`} onClick={() => setView("sheets")} data-testid="view-sheets">Wire Sheets</button>
-        <button className={`seg-b ${view === "t3000" ? "on" : ""}`} onClick={() => setView("t3000")} data-testid="view-t3000">T3000 Explorer</button>
-        <button className={`seg-b ${view === "history" ? "on" : ""}`} onClick={() => setView("history")} data-testid="view-history">History</button>
-        {(boot.simulators || []).length > 0 && <button className={`seg-b ${view === "simulator" ? "on" : ""}`} onClick={() => setView("simulator")} data-testid="view-simulator">Simulator</button>}
-        {boot.mcp && boot.mcp.enabled && boot.role === "editor" && <button className={`seg-b ${view === "approvals" ? "on" : ""}`} onClick={() => setView("approvals")} data-testid="view-approvals">MCP Approvals</button>}
-      </nav>
-      {view === "simulator" ? <Simulator hass={hass} admin={!!boot.is_admin} /> : view === "approvals" ? <Approvals hass={hass} /> : view === "history" ? <History hass={hass} role={boot.role} /> : view === "sheets" ? <ReactFlowProvider><Editor key={openSheet || "editor"} hass={hass} boot={boot} initialSheet={openSheet} /></ReactFlowProvider> : <div className="app"><Explorer hass={hass} role={boot.role} onOpenSheet={(id) => { setOpenSheet(id); setView("sheets"); }} /></div>}
-    </div>
-  );
+  const warning = (broad.length > 0 || policy.unlock_protected_points) ? <div className="warn-txt small pad" data-testid="access-policy">
+    {broad.length > 0 && `Broad controller access is on (${broad.join(", ")}). Safety and Commissioning Pending points stay locked and destructive actions still need confirmation. `}
+    {policy.unlock_protected_points && "unlock_protected_points is set but no longer unlocks anything."}
+  </div> : null;
+  return <div className="shell"><Workbench hass={hass} boot={boot} Editor={SheetEditor} Explorer={Explorer} History={History} Simulator={Simulator} Approvals={Approvals} Modal={Modal} TemplateDialog={TemplateDialog} warning={warning} /></div>;
 }
 
 /* Editable copy of a sheet generated from a controller program (the generated sheet stays as documentation). */

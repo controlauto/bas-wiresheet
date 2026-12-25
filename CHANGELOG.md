@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.19.0
+
+An engineering workbench around the wire sheet. The sheet format, the compiler rules and running programs do not change,
+and everything below is display data: moving, renaming or collapsing something never changes a sheet, a slot or code.
+
+**Finding your way**
+- **Project tree**: site, controllers, equipment, programs, sections, blocks, and each controller's points, loops, schedules,
+  alarms, trend logs, ports, history, backups and diagnostics. Search, filter, favorites, rename, drag. One click selects;
+  a double-click or Enter opens.
+- **Equipment**: several per controller, shared programs in more than one. *Suggest Equipment* proposes groups with the reason
+  for each one; nothing is stored until an engineer accepts it.
+- **Tabs, breadcrumbs, back and forward** (`Alt+←`, `Alt+→`), recent places, bookmarks and a search of the whole project
+  (`Ctrl+K`). The workspace comes back as it was left.
+- **Sections**: the parts of a program as closed boxes, opened by double-click. *Full Wire Sheet* stays one click away and is
+  how a sheet opens.
+
+**Understanding a program**
+- **Control Basic beside the sheet** (`C`): a line and its blocks point at each other. The original listing is the reference.
+- **References**: every program, sheet and exposed parameter that reads or writes a point, over all controllers, and what
+  several writers mean. A conflict is only named where there is evidence.
+- **I/O and Variables**: one table for all controllers, terminal layouts, and a read-only comparison with a CSV point list or
+  I/O schedule.
+- **Why** is this output on or off, a **watch list** with expected values, and a simulation step of one scan.
+
+**Safer changes**
+- **Checks**: drawing, compilation, controller logic, bytes, readback and simulation are separate facts. A valid drawing no
+  longer looks ready to send.
+- **Inconsistent readback**: a slot that reports a size but returns no code is not an empty slot. The last good copy is kept,
+  reconcile and replacement are blocked, and *Check Readback* reads the slot three times without writing.
+- An edited copy keeps the structure of the original program when it compiles, so a small change stays a small change.
+- **Program memory** of the original and of the edited program, with warning levels you can set.
+- Replace a block and keep the wires that fit, insert a block into a wire, function blocks of your own, notes on blocks.
+
+New MCP tool: `program_versions`. New commands: `project_get`, `project_save`, `program_versions`.
+
 ## 0.18.0
 
 Back to one plain wire sheet, with the block style of 0.17.
