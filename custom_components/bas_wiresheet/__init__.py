@@ -40,7 +40,7 @@ from .const import (
 from . import t3000, t3000_alarms, t3000_bacnet, t3000_basic, t3000_import, t3000_points, t3000_policy, t3000_settings, t3000_sim, t3000_snapshot, t3000_tables, t3000_toolchain
 from .controller_tools import AlarmWatch, SnapshotStore
 from .t3000_policy import make_guard
-from . import exposure, mapping, program_watch, protection, slots
+from . import exposure, mapping, program_build, program_watch, project, protection, readback, slots
 from .mcp_tools import policy as mcp_policy
 from .program_watch import ProgramWatch
 from .sheet_runner import SheetRunner
@@ -409,6 +409,8 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
     watch = ProgramWatch(hass)
     await watch.async_load()
     data["watch"] = watch
+    data["project"] = project.ProjectStore(hass)
+    await data["project"].async_load()
     snapshots = SnapshotStore(hass)
     await snapshots.async_load()
     data["snapshots"] = snapshots
@@ -513,7 +515,7 @@ async def _async_setup_core(hass: HomeAssistant, conf: dict, config: ConfigType)
         require_admin=False,
         config={"version": VERSION},
     )
-    for handler in (ws_sim_status, ws_sim_control, ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview,
+    for handler in (ws_sim_status, ws_sim_control, ws_mcp_approvals, ws_mcp_decide, ws_create_from_template, ws_catalog, ws_config_info, ws_t3_make_editable, ws_t3_probe, ws_t3_add_direct, ws_t3_slot_control, ws_t3_reconcile_preview, ws_t3_readback_check, ws_project_get, ws_project_save,
                     ws_t3_send_preview, ws_t3_expose_status, ws_t3_expose_assign, ws_t3_expose_init, ws_t3_expose_set,
                     ws_t3_reconcile_apply, ws_list, ws_get, ws_validate, ws_save_draft, ws_import, ws_commit, ws_restore,
                     ws_deploy_preview, ws_deploy, ws_rollback, ws_target_status, ws_subscribe_live, ws_push_result,
@@ -690,6 +692,7 @@ async def ws_t3_make_editable(hass, connection, msg):
         new_id, n = f"{base}-{n}", n + 1
     work = msg["work_vars"]
     picked_from_controller = False
+    original = program_build.embedded_origin(src)
     if not work:
         # automatic: VARs that no program on the controller uses (all 16 programs read now, read only)
         instance = (src.get("t3000") or {}).get("device_instance")
@@ -702,13 +705,20 @@ async def ws_t3_make_editable(hass, connection, msg):
             connection.send_error(msg["id"], "t3000", f"Could not read the controller programs to pick free work variables ({err}). Enter them instead.")
             return
         work, picked_from_controller = t3000_import.free_vars(listings, src), True
+        if original is None:  # a sheet generated before 0.19 does not hold its program: take it when the slot still has it
+            logic = (src.get("t3000") or {}).get("logic")
+            original = next((code for i, (_status, code) in enumerate(progs, start=1) if i == src["t3000"].get("program_slot")
+                             and logic and t3000_import.logic_digest(code) == logic), None)
     sheet, blockers = t3000_import.make_editable(src, new_id=new_id, name=f"{src.get('name') or src['id']} (editable)", work_vars=work)
     if sheet is None:
         connection.send_result(msg["id"], {"created": False, "blockers": blockers})
         return
+    if original and not (sheet["t3000"].get("origin") or {}).get("code_hex"):
+        listing = await hass.async_add_executor_job(t3000_toolchain.decompile, original)
+        sheet["t3000"]["origin"] = t3000_import.origin_of(original, listing)
     if picked_from_controller:  # keep only the work variables the compiled program really uses
         guard0 = _t3_guard(hass, sheet["t3000"]["device_instance"])
-        trial = await hass.async_add_executor_job(t3000_basic.generate, sheet, guard0)
+        trial = await hass.async_add_executor_job(program_build.compile_sheet, sheet, guard0, [])
         sheet["t3000"]["work_vars"] = list(trial.get("work_vars") or [])
     try:
         await repo.save_draft(sheet, _user_label(connection), create_only=True)
@@ -721,11 +731,12 @@ async def ws_t3_make_editable(hass, connection, msg):
         devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
         guard = _t3_guard(hass, sheet["t3000"]["device_instance"])
         await _t3_fill_panel(hass, sheet)
-        compiled = await hass.async_add_executor_job(_t3_compile, sheet, devices, guard)
+        compiled = await hass.async_add_executor_job(_t3_compile, sheet, devices, guard, None, _t3_origins(hass, sheet))
     await repo.add_audit({"by": _user_label(connection), "action": "make_editable", "target": new_id, "ok": True,
                           "detail": f"Editable copy of {msg['sheet_id']}"})
     connection.send_result(msg["id"], {"created": True, "sheet_id": new_id, "issues": issues + list(compiled.get("issues") or []),
-                                       "bytes": compiled.get("length"), "writes": compiled.get("writes"), "work_vars": sheet["t3000"]["work_vars"],
+                                       "bytes": compiled.get("length"), "size": compiled.get("size"),
+                                       "equivalence": compiled.get("equivalence"), "method": compiled.get("method"), "writes": compiled.get("writes"), "work_vars": sheet["t3000"]["work_vars"],
                                        "work_auto": picked_from_controller})
 
 
@@ -925,29 +936,23 @@ def _mapping_issues(hass, sheet: dict) -> list[dict]:
         return []  # a malformed sheet is reported by its own validation
 
 
-def _t3_compile(sheet: dict, devices: dict, guard=None, extra: list[dict] | None = None) -> dict:
+def _t3_origins(hass, sheet: dict) -> list[bytes]:
+    """Stored copies of the program in the sheet's slot (newest first), for editable copies made before the original was
+    kept inside the sheet. No controller is read."""
+    t3 = sheet.get("t3000") or {}
+    watch = hass.data[DOMAIN].get("watch")
+    if not t3.get("work_locals") or t3.get("origin") or watch is None:
+        return []
+    slot = (watch.data.get("devices", {}).get(str(t3.get("device_instance"))) or {}).get(str(t3.get("program_slot"))) or {}
+    return [bytes.fromhex(v["code_hex"]) for v in reversed(slot.get("versions") or []) if v.get("code_hex")]
+
+
+def _t3_compile(sheet: dict, devices: dict, guard=None, extra: list[dict] | None = None, origins: list[bytes] | None = None) -> dict:
+    """origins: earlier copies of the original program, used when the sheet does not carry it."""
     guard = guard or make_guard(devices, sheet["t3000"]["device_instance"])
-    gen = t3000_basic.generate(sheet, guard)
-    note = None
-    if gen["source"] and (sheet.get("t3000") or {}).get("rems"):
-        try:
-            t3000_toolchain.build(gen["source"])
-        except t3000_toolchain.ToolchainError as err:
-            if "2000 bytes" in str(err):  # the comments do not fit: compile without them
-                gen = t3000_basic.generate(sheet, guard, rems=False)
-                note = {"severity": "warning", "code": "t3_rems_left_out", "message": "Comments (REM) were left out so the program fits in 2000 bytes"}
-    out = {k: gen[k] for k in ("source", "issues", "reads", "writes", "work_vars", "state_map", "modbus_reads", "panel")}
-    if note:
-        out["issues"] = [*out["issues"], note]
+    out = program_build.compile_sheet(sheet, guard, origins or [], blocked=any(i["severity"] == "error" for i in extra or []))
     if extra:
         out["issues"] = [*out["issues"], *extra]
-    if gen["source"] and not any(i["severity"] == "error" for i in extra or []):
-        try:
-            built = t3000_toolchain.build(gen["source"])
-            out.update({k: built[k] for k in ("length", "sha256", "listing", "code_hex")})
-            out["logic"] = t3000_import.logic_digest(bytes.fromhex(built["code_hex"]))
-        except t3000_toolchain.ToolchainError as err:
-            out["issues"] = [*out["issues"], {"severity": "error", "code": "t3_compile", "message": str(err)}]
     return out
 
 
@@ -965,7 +970,7 @@ async def ws_t3_compile(hass, connection, msg):
     devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
     guard = _t3_guard(hass, sheet["t3000"]["device_instance"]) if isinstance(sheet.get("t3000"), dict) else None
     panel_issue = await _t3_fill_panel(hass, sheet)
-    result = await hass.async_add_executor_job(_t3_compile, sheet, devices, guard, _mapping_issues(hass, sheet))
+    result = await hass.async_add_executor_job(_t3_compile, sheet, devices, guard, _mapping_issues(hass, sheet), _t3_origins(hass, sheet))
     if panel_issue:
         result["issues"] = [*result.get("issues", []), panel_issue]
     connection.send_result(msg["id"], result)
@@ -1074,7 +1079,8 @@ async def _watch_run(hass, reason: str) -> dict:
             if outcome != "ok":
                 await repo.note_slot_state(tgt, {"unknown": True, "error": outcome})
             elif seen:
-                await repo.note_slot_state(tgt, {"on": seen["on"], "logic": seen["logic"] or None, "used": seen["used"]})
+                await repo.note_slot_state(tgt, {"on": seen["on"], "logic": seen["logic"] or None, "used": seen["used"],
+                                                 "inconsistent": bool(seen.get("inconsistent")), "metadata": seen.get("metadata")})
     return result
 
 
@@ -1128,6 +1134,45 @@ async def ws_sheet_run(hass, connection, msg):
 @callback
 def ws_sheet_run_status(hass, connection, msg):
     connection.send_result(msg["id"], {"sheets": hass.data[DOMAIN]["runner"].status()})
+
+
+# ---------------- project: organization and cross-references (nothing here reaches a controller) ----------------
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/project_get"})
+@websocket_api.async_response
+async def ws_project_get(hass, connection, msg):
+    """Organization of the project, and an index of every program and sheet made from stored copies. Reads no controller."""
+    data = hass.data[DOMAIN]
+    conf = data["conf"].get("t3000", {})
+    devices = []
+    for d in t3000.list_devices(hass, conf):
+        cfg = _t3_effective(hass, d["instance"]) or {}
+        devices.append({**{k: d.get(k) for k in ("instance", "name", "model", "device_id", "simulated")}, "caps": _t3_caps(cfg) if cfg.get("allow_program_read") else {"read": False},
+                        "disabled": bool((d.get("entry") or {}).get("disabled")), "online": project.online(hass, d)})
+    watch, repo = data["watch"], _repo(hass)
+    states = repo.slot_states()
+    programs = await hass.async_add_executor_job(project.index_programs, watch.data, states)
+    sheets = await hass.async_add_executor_job(project.index_sheets, [(x["id"], copy.deepcopy(x["draft"])) for x in repo.all_sheets()])
+    status = watch.status(_watch_devices(hass))
+    connection.send_result(msg["id"], {"organization": data["project"].data, "controllers": devices, "programs": programs, "sheets": sheets,
+                                       "read_state": status["device_state"], "site": hass.config.location_name})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/project_save", vol.Required("organization"): dict,
+                                  vol.Required("expected_version"): vol.All(int, vol.Range(min=0))})
+@websocket_api.async_response
+async def ws_project_save(hass, connection, msg):
+    """Folders, equipment and names of the navigation tree. Never touches a sheet, a program or a controller."""
+    if not _require_editor(hass, connection, msg):
+        return
+    try:
+        saved = await hass.data[DOMAIN]["project"].save(msg["organization"], msg["expected_version"], _user_label(connection))
+    except project.ProjectConflict as err:
+        connection.send_error(msg["id"], "project_conflict", str(err))
+        return
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], {"organization": saved})
 
 
 def _load_templates() -> list[dict]:
@@ -2335,8 +2380,49 @@ def _slot_read(client, instance: int, slot: int) -> dict:
     point = client.read_point(slot - 1)
     code = client.read_code(slot - 1)
     used = t3000_bacnet.code_used_length(code)
-    return {"on": t3000_bacnet.describe_status(point)["on"], "used": used, "logic": t3000_import.logic_digest(code) if used else None,
+    size = t3000_bacnet.describe_status(point)["bytes"]
+    return {"inconsistent": readback.classify(size, code) == readback.INCONSISTENT, "metadata": size,
+            "on": t3000_bacnet.describe_status(point)["on"], "used": used, "logic": t3000_import.logic_digest(code) if used else None,
             "stable": t3000_bacnet.stable_status(point).hex()}
+
+
+def _verified_empty(hass, instance: int, slot: int) -> str | None:
+    """Status image of a slot that a controlled check found empty every time, for READBACK_TTL_S."""
+    hit = hass.data[DOMAIN].get("t3_verified_empty", {}).get((instance, slot))
+    return hit[1] if hit and time.monotonic() - hit[0] < readback.TTL_S else None
+
+
+@websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_readback_check", vol.Required("instance"): int,
+                                  vol.Required("slot"): vol.All(int, vol.Range(min=1, max=16))})
+@websocket_api.async_response
+async def ws_t3_readback_check(hass, connection, msg):
+    """Controlled retry of a doubtful read: size record and code read several times with a pause. Read only."""
+    if not _require_editor(hass, connection, msg):
+        return
+    instance, slot = msg["instance"], msg["slot"]
+    reads: list[dict] = []
+    try:
+        cfg = _t3_require(hass, instance)
+        for n in range(readback.READS):
+            if n:
+                await asyncio.sleep(readback.PAUSE_S)
+            reads.append(await _t3_run(hass, instance, cfg, lambda c: readback.read_once(c, instance, slot)))
+    except T3_ERRORS as err:
+        connection.send_error(msg["id"], "t3000", f"Read {len(reads) + 1} of {readback.READS} failed: {err}")
+        return
+    result = readback.verdict(reads)
+    store = hass.data[DOMAIN].setdefault("t3_verified_empty", {})
+    store.pop((instance, slot), None)
+    if result["state"] == readback.VERIFIED_EMPTY:
+        store[(instance, slot)] = (time.monotonic(), reads[-1]["status_hex"])
+    last = reads[-1]
+    await _repo(hass).note_slot_state(slots.target(instance, slot), {"on": last["on"], "logic": last["logic"], "used": last["used"], "metadata": last["bytes"],
+                                                                     "inconsistent": result["state"] in (readback.INCONSISTENT, readback.VERIFIED_EMPTY)})
+    await _repo(hass).add_audit({"by": _user_label(connection), "action": "readback_check", "target": slots.target(instance, slot),
+                                 "ok": result["state"] == readback.POPULATED, "detail": result["message"]})
+    connection.send_result(msg["id"], {**result, "instance": instance, "slot": slot, "valid_s": readback.TTL_S,
+                                       "reads": [{k: v for k, v in r.items() if k != "status_hex"} for r in reads],
+                                       "last_good": hass.data[DOMAIN]["watch"].last_good(instance, slot)})
 
 
 RECONCILE_TTL_S = 300
@@ -2359,6 +2445,9 @@ async def ws_t3_reconcile_preview(hass, connection, msg):
         return
     repo = _repo(hass)
     await repo.note_slot_state(tgt, state)
+    if state["inconsistent"]:  # an empty answer is not proof of an empty slot: no record is changed from it
+        connection.send_error(msg["id"], "inconsistent_readback", readback.message(slot, state["metadata"]))
+        return
 
     def logic_of(a):
         try:
@@ -2395,7 +2484,7 @@ async def ws_t3_reconcile_apply(hass, connection, msg):
     except T3_ERRORS as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
-    if state["logic"] != p["slot_logic"] or state["stable"] != p["slot_stable"]:
+    if state["inconsistent"] or state["logic"] != p["slot_logic"] or state["stable"] != p["slot_stable"]:
         connection.send_error(msg["id"], "conflict", "The program in the slot changed since the preview; preview again")
         return
     repo = _repo(hass)
@@ -2573,7 +2662,7 @@ async def ws_t3_program_read(hass, connection, msg):
         code = client.read_code(slot - 1)
         used = t3000_bacnet.code_used_length(code)
         listing = t3000_toolchain.decompile(code) if used else ""
-        return {"program": slot, "status": status, "used": used, "empty": not any(code),
+        return {"program": slot, "status": status, "readback": readback.classify(status["bytes"], code), "used": used, "empty": not any(code),
                 "sha256": hashlib.sha256(code[:used]).hexdigest() if used else None, "listing": listing,
                 "listing_safe": _listing_is_safe(code, listing) if used else True,
                 "logic": t3000_import.logic_digest(code) if used else None}
@@ -2584,7 +2673,11 @@ async def ws_t3_program_read(hass, connection, msg):
     except T3_ERRORS as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
-    await _repo(hass).note_slot_state(slots.target(instance, slot), {"on": result["status"]["on"], "logic": result["logic"], "used": result["used"]})
+    state = {"on": result["status"]["on"], "logic": result["logic"], "used": result["used"], "metadata": result["status"]["bytes"]}
+    await _repo(hass).note_slot_state(slots.target(instance, slot), {**state, "inconsistent": result["readback"] == readback.INCONSISTENT})
+    if result["readback"] == readback.INCONSISTENT:
+        result["message"] = readback.message(slot, result["status"]["bytes"])
+        result["last_good"] = hass.data[DOMAIN]["watch"].last_good(instance, slot)
     connection.send_result(msg["id"], result)
 
 
@@ -2902,12 +2995,13 @@ async def ws_t3_upload_plan(hass, connection, msg):
         cfg = _t3_require(hass, instance, slot)
         devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
         await _t3_fill_panel(hass, sheet)
-        built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance), _mapping_issues(hass, sheet))
+        built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance), _mapping_issues(hass, sheet), _t3_origins(hass, sheet))
         if "code_hex" not in built:
             raise t3000_bacnet.UploadRefused("; ".join(i["message"] for i in built["issues"] if i["severity"] == "error"))
         code = bytes.fromhex(built["code_hex"])
         plan, backup = await _t3_run(hass, instance, cfg, lambda c: t3000_bacnet.plan_upload(
-            c, instance, slot, cfg["program_write_slots"], code, allow_replace=msg["allow_replace"]))
+            c, instance, slot, cfg["program_write_slots"], code, allow_replace=msg["allow_replace"],
+            verified_empty=_verified_empty(hass, instance, slot)))
     except T3_ERRORS as err:
         connection.send_error(msg["id"], "t3000", str(err))
         return
@@ -2932,7 +3026,7 @@ async def _t3_send_prepare(hass, sheet: dict):
     cfg = _t3_require(hass, instance, slot)
     devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
     await _t3_fill_panel(hass, sheet)
-    built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance), _mapping_issues(hass, sheet))
+    built = await hass.async_add_executor_job(_t3_compile, sheet, devices, _t3_guard(hass, instance), _mapping_issues(hass, sheet), _t3_origins(hass, sheet))
     if "code_hex" not in built:
         raise t3000_bacnet.UploadRefused("; ".join(i["message"] for i in built["issues"] if i["severity"] == "error"))
     code = bytes.fromhex(built["code_hex"])
@@ -2949,7 +3043,8 @@ async def _t3_send_prepare(hass, sheet: dict):
         if used:
             plan, backup = t3000_bacnet.plan_replace(client, instance, slot, cfg["program_write_slots"], code, t3000_import.logic_digest)
             return "replace", plan, backup, old_listing, plan.was_on
-        plan, backup = t3000_bacnet.plan_upload(client, instance, slot, cfg["program_write_slots"], code, allow_replace=True)
+        plan, backup = t3000_bacnet.plan_upload(client, instance, slot, cfg["program_write_slots"], code, allow_replace=True,
+                                                verified_empty=_verified_empty(hass, instance, slot))
         return "load", plan, backup, old_listing, False
 
     kind, plan, backup, old_listing, running = await _t3_run(hass, instance, cfg, check)
@@ -3121,7 +3216,7 @@ async def ws_t3_send_apply(hass, connection, msg):
         cfg = _t3_require(hass, instance, slot)  # permissions and slot access as they are now
         await _t3_fill_panel(hass, content)
         built = await hass.async_add_executor_job(_t3_compile, content, hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {}),
-                                                  _t3_guard(hass, instance), _mapping_issues(hass, content))
+                                                  _t3_guard(hass, instance), _mapping_issues(hass, content), _t3_origins(hass, content))
         if built.get("code_hex") != p["code"].hex():
             reasons = "; ".join(i["message"] for i in built.get("issues", []) if i["severity"] == "error")
             stale(reasons or "Permissions, locks or settings changed after the preview")

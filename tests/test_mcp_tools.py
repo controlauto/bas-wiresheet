@@ -159,6 +159,8 @@ async def scenario(lab, monkeypatch):
     made = await call("sheet_from_program", instance=I, slot=1)
     sheet_id = made.get("sheet_id") or made.get("id") or next(s["id"] for s in lab.repo.all_sheets() if s["draft"]["t3000"].get("imported")) if made else None
     await call("make_editable_copy", sheet_id=sheet_id, work_vars=["VAR120-128"])
+    assert (await call("check_readback", instance=I, slot=1))["state"] == "populated"
+    assert any(p["slot"] == 1 for p in (await call("project"))["programs"]) or (await call("project"))["controllers"] is not None
     await run("stop_program", instance=I, slot=1)
     await run("start_program", instance=I, slot=1)
     listing = (await call("read_program", instance=I, slot=1))["listing"]

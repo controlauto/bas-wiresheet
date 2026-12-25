@@ -749,6 +749,10 @@ TOOLS: list[Tool] = [
     _t("controller_settings", BASE, "Panel number and RS-485 ports.", INSTANCE, ("t3_settings",), passthrough("t3_settings")),
     _t("list_alarms", BASE, "Controller alarm table.", INSTANCE, ("t3_alarms",), passthrough("t3_alarms")),
     _t("list_monitors", BASE, "Trend log definitions of a controller.", INSTANCE, ("t3_monitors",), passthrough("t3_monitors")),
+    _t("check_readback", BASE, "Read a program slot several times to settle an inconsistent readback (size recorded, code empty). Read only.", SLOT,
+       ("t3_readback_check",), passthrough("t3_readback_check")),
+    _t("project", BASE, "Controllers, equipment organization, and every program and sheet with the points it reads and writes, from stored copies.", {},
+       ("project_get",), passthrough("project_get")),
     _t("program_watch", BASE, "Program Watch: stored versions, outside changes and which data is current.", {}, ("program_watch_status",), passthrough("program_watch_status")),
     _t("audit_history", BASE, "History of changes, filtered by user, controller, sheet or result.",
        {O("user"): S, O("controller"): I, O("sheet_id"): S, O("result"): vol.In(["ok", "failed"]), O("limit"): I}, ("history",), t_audit),
@@ -837,6 +841,7 @@ TOOLS: list[Tool] = [
 
 # panel commands that are not offered as tools, and why
 NOT_EXPOSED = {
+    "project_save": "Arrangement of the navigation tree in the panel (names and folders); the project tool reads it",
     "push_result": "Runtime-to-integration channel of the generated Node-RED tab (admin token), not an operator function",
     "t3_send_check": "Earlier form of Send; send_program uses t3_send_preview",
     "sim_control": "Simulated field changes on a virtual controller: panel Simulator view or the simulator_set_input service (administrators)",
