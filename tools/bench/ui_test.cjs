@@ -1,6 +1,6 @@
 // Browser regression of the workbench against tools/bench/bench.py (made-up site, simulated controllers).
 //   PLAYWRIGHT=<playwright package folder> CHROME=<chrome> node tools/bench/ui_test.cjs [part] [screenshot folder]
-// Parts: navigate, edit, arrange, simulate, view, sizes. Without a part all of them run, one after the other.
+// Parts: navigate, edit, wires, arrange, simulate, view, sizes. Without a part all of them run, one after the other.
 const assert = require("node:assert/strict"), path = require("node:path");
 const { chromium } = require(process.env.PLAYWRIGHT || "playwright"), URL = process.env.BENCH || "http://127.0.0.1:18919/";
 const [, , part = "all", shots = ""] = process.argv;
@@ -59,6 +59,20 @@ const PARTS = {
     // a section made by hand, on a sheet drawn by hand
     await t("level-full").click(); await p.waitForTimeout(500); assert.equal(await count(), n0);
     await shot("editable-copy"); await end();
+  },
+  async wires(browser) {
+    const before = await writes(), { p, t, open, shot, end } = await session(browser); await open(EDIT); await t("level-sections").click(); await p.locator(".react-flow__node-folder", { hasText: "Economizer" }).dblclick(); await p.waitForTimeout(900);
+    // while a wire is drawn, the inputs it fits stand out
+    const src = p.locator(".react-flow__node-bas", { has: p.locator(".blk-name", { hasText: /^NOT$/ }) }).first().locator(".react-flow__handle.source"), b = await src.boundingBox(); await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await p.mouse.down(); await p.mouse.move(b.x + 60, b.y + 300, { steps: 6 });
+    const look = (c) => p.locator(`.linking .blk .react-flow__handle.target.${c}`).first().evaluate((e) => Number(getComputedStyle(e).opacity)); assert.equal(await look("pt-boolean"), 1); assert.ok((await look("pt-number")) < 0.5); await shot("compatible-ports"); await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 4 }); await p.mouse.up(); await p.waitForTimeout(200); await p.keyboard.press("Escape"); assert.equal(await p.locator(".linking").count(), 0);
+    // a block put into a wire is wired on both sides
+    const n0 = await p.locator(".react-flow__node").count(), e0 = await p.locator(".react-flow__edge").count(); const at = await p.locator(".react-flow__edge").evaluateAll((es) => { for (const e of es) { const w = e.querySelector("path"), m = w.getScreenCTM(), l = w.getTotalLength(); for (const f of [0.5, 0.3, 0.7]) { const q = w.getPointAtLength(l * f), x = q.x * m.a + m.e, y = q.y * m.d + m.f; let hit = e.getRootNode().elementFromPoint(x, y); if (hit && hit.closest(".react-flow__edge") === e) return { x, y }; } } return null; });
+    assert.ok(at, "a wire can be reached with the mouse"); await p.mouse.click(at.x, at.y, { button: "right" }); await t("ctx-insert").click(); await p.waitForTimeout(200); await shot("insert-into-wire"); await p.keyboard.type(process.env.INSERT || "abs"); await p.waitForTimeout(150); await p.keyboard.press("Enter"); await p.waitForTimeout(700); assert.equal(await p.locator(".react-flow__node").count(), n0 + 1, "one more block"); assert.equal(await p.locator(".react-flow__edge").count(), e0 + 1, "and one more wire"); await t("undo").click();
+    // favorites, terminals, warning levels
+    if (!(await p.locator('[data-testid="tree-c:900001"][aria-expanded="true"]').count())) await p.locator('[data-testid="tree-c:900001"] .tr-x').click();
+    await t("tree-c:900001").click({ button: "right" }); await p.getByText(/Favorite/).first().click(); assert.match(await t("tree-favorites").innerText(), /Plant controller/);
+    await t("nav-tools").click(); await p.locator('[data-testid^="view-"]', { hasText: "I/O and Variables" }).click(); await p.getByRole("button", { name: "Terminals" }).click(); await p.waitForTimeout(700); await shot("terminals");
+    await open("PRG3 temperature"); await t("nav-tools").click(); await t("tools-memory").click(); await t("memYellow").fill("20"); await p.waitForTimeout(200); await shot("memory-levels"); assert.ok(await p.locator(".membar.yellow, .mem.yellow, [data-level='yellow']").count(), "the bar changes color"); assert.equal(await writes(), before); await end();
   },
   async arrange(browser) {
     const before = await writes(), { p, t, open, menu, shot, end } = await session(browser), org = async () => (await call({ type: "bas_wiresheet/project_get" })).organization; let answer = "yes", asked = "";

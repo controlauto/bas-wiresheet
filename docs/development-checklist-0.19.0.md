@@ -6,18 +6,18 @@ the browser only. Nothing here was tested on physical controllers.
 | Phase | Feature | State | Evidence |
 |---|---|---|---|
 | 1 | Project tree: controllers, equipment, programs, sections, blocks, controller data, virtual controllers, templates | Done | U, B |
-| 1 | Search, filter, favorites, rename, drag, unsaved marks, locate in tree | Done | U, B (favorites: V) |
+| 1 | Search, filter, favorites, rename, drag, unsaved marks, locate in tree | Done | U, B |
 | 1 | Equipment, shared programs, suggestions with reasons | Done | U, B |
 | 1 | Breadcrumbs, program header, tabs, back and forward, bookmarks, workspace restore | Done | U, B |
 | 2 | Sections, full wire sheet, named tags to distant signals | Done | U, B |
 | 2 | References, readers, writers, several writers, related programs | Done | U, B |
 | 3 | Points table for all controllers, CSV comparison | Done | U, B |
-| 3 | Terminal layouts | Done | V |
+| 3 | Terminal layouts | Done | B (opened), V |
 | 3 | Replace block, notes, function blocks, duplicate section | Done | U, B |
-| 3 | Insert into wire, compatible ports lit while wiring | Done | U (insert rule), V |
+| 3 | Insert into wire, compatible ports lit while wiring | Done | U, B |
 | 4 | Control Basic beside the sheet | Done | U, B |
 | 4 | Compiler keeps the original structure of an edited copy | Done, with a limit below | U |
-| 4 | Program memory and warning levels | Done | U, V |
+| 4 | Program memory and warning levels | Done | U, B |
 | 4 | Separate checks, inconsistent readback | Done | U, B |
 | 5 | Why, watch list, expected values, single scan, live and simulated values apart | Done | U, B |
 | 5 | Large sheets, 50 to 1,000 blocks; 1366x768, 1920x1080, 2560x1440 | Done | B, measured separately |
