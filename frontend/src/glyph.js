@@ -48,5 +48,5 @@ export function folderRows(f) {
   const side = (ports, points) => { const own = new Set(ports.map((p) => p.label)), l = (points || []).filter((p) => !own.has(p.label)); const show = l.length > MAX_POINTS ? l.slice(0, MAX_POINTS - 1) : l; return [...ports, ...show.map((p) => ({ ...p, point: true })), ...(l.length > show.length ? [{ id: "more", label: `${l.length - show.length} more`, point: true, more: true }] : [])]; };
   return { ins: side(f.ins, f.reads), outs: side(f.outs, f.sets) };
 }
-export function folderSize(f) { const r = folderRows(f); return { w: FOLDER_W, h: HEAD + SUB + Math.max(1, r.ins.length, r.outs.length) * ROW + 10 }; }
-export const folderPortY = (list, id) => HEAD + SUB + ROW * Math.max(0, list.findIndex((p) => p.id === id)) + ROW / 2;
+export function folderSize(f) { const r = folderRows(f); return { w: FOLDER_W, h: HEAD + SUB * 2 + Math.max(1, r.ins.length, r.outs.length) * ROW + 10 }; }
+export const folderPortY = (list, id) => HEAD + SUB * 2 + ROW * Math.max(0, list.findIndex((p) => p.id === id)) + ROW / 2;

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
 import flowCss from "@xyflow/react/dist/style.css";
 import appCss from "./app.css";
+import { lightCss } from "./theme.js";
 
 class BasWireSheetPanel extends HTMLElement {
   constructor() {
@@ -16,6 +17,8 @@ class BasWireSheetPanel extends HTMLElement {
     const style = document.createElement("style");
     style.textContent = flowCss + "\n" + appCss;
     shadow.appendChild(style);
+    let light = null; // made the first time it is asked for
+    this._theme = (t) => { if (t === "light" && !light) light = lightCss(appCss); const css = `${flowCss}\n${t === "light" ? light : appCss}`; if (style.textContent !== css) style.textContent = css; };
     const mount = document.createElement("div");
     mount.className = "bws-root";
     shadow.appendChild(mount);
@@ -36,7 +39,7 @@ class BasWireSheetPanel extends HTMLElement {
   set panel(p) { this._panel = p; }
   set narrow(n) { this._narrow = n; }
   _render() {
-    if (this._root && this._hass) this._root.render(<App hass={this._hass} />);
+    if (this._root && this._hass) this._root.render(<App hass={this._hass} setTheme={this._theme} />);
   }
 }
 if (!customElements.get("bas-wiresheet-panel")) customElements.define("bas-wiresheet-panel", BasWireSheetPanel);

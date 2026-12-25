@@ -26,6 +26,10 @@ import { FolderNode, TagNode, FrameNode } from "./Folders.jsx";
 import { folderName, canvasView, realEnd, arrangeView, arrangeSheet, framesOf, snap } from "./folders.js";
 import { glyph, portY, folderPortY, folderRows, HEAD, SUB } from "./glyph.js";
 import { plainLabel, closesLoop } from "./view.js";
+import { assignments, codeMap } from "./codemap.js";
+import * as Recovery from "./recovery.js";
+import { SimTimeline, SimTests } from "./SimTools.jsx";
+import { outputOf, record } from "./simtest.js";
 import { ControllerMatch, MatchDialog, useControllerMatch } from "./Match.jsx";
 import { traceSignal } from "./trace.js";
 import { CompareDialog, DraftConflictDialog, ExposeDialog, FindSheetDialog, ReconcileDialog, isDraftConflict } from "./Ops.jsx";
@@ -460,9 +464,11 @@ function IssueList({ issues, onPick }) {
 
 /* ======================= simulation ======================= */
 function useSimulation(sheet, active) {
+  const outs = useMemo(() => sheet.blocks.filter((b) => /_write$/.test(b.type) || b.assign || /^(alarm|latch|on_delay|off_delay)$/.test(b.type)).map((b) => b.id), [sheet]);
   const [tick, setTick] = useState(0);
   const sim = useRef(null);
   const sheetKey = useMemo(() => JSON.stringify({ b: sheet.blocks.map((b) => [b.id, b.type, b.params]), w: sheet.wires }), [sheet]);
+  const note = (s) => outs.forEach((id) => { const o = outputOf(sheet, s.snapshot, id); record((s.lines[id] = s.lines[id] || []), (s.clock - s.start) / 1000, o && (o.q === undefined || o.q === "good") ? o.v : null); });
   const build = useCallback((scenario) => {
     let rt;
     try {
@@ -471,7 +477,7 @@ function useSimulation(sheet, active) {
         sh = JSON.parse(JSON.stringify(sheet));
         sh.blocks.forEach((b) => { const o = scenario.param_overrides[b.id]; if (o) Object.assign(b.params, o); });
       }
-      rt = RT.createRuntime(sh);
+      rt = RT.createRuntime(sh, { feedback: true });
     } catch (e) { sim.current = { error: e.message }; setTick((x) => x + 1); return; }
     const src = RT.createSourceEmulator(rt);
     const start = scenario ? Date.parse(scenario.start) : Date.now();
@@ -481,7 +487,8 @@ function useSimulation(sheet, active) {
     RT.expandPanels(sheet).sheet.blocks.forEach((b) => { if (b.type === "t3_read" && b.params.point) rt.setPoint(b.params.point, 0); if (b.type === "modbus_read") rt.setPoint(RT.modbusKey(b.params), 0); });
     Object.entries(initial).forEach(([p, v]) => rt.setPoint(p, v));
     const points = { ...initial };
-    sim.current = { rt, src, start, clock: start, scenario, points, ei: 0, events: scenario ? [...scenario.events].sort((a, b) => a.t - b.t) : [], playing: false, speed: 1, snapshot: rt.tick(start), log: [] };
+    sim.current = { rt, src, start, clock: start, scenario, points, ei: 0, events: scenario ? [...scenario.events].sort((a, b) => a.t - b.t) : [], playing: false, speed: 1, snapshot: rt.tick(start), lines: {}, inputs: [], first: { ...points } };
+    note(sim.current);
     setTick((x) => x + 1);
   }, [sheet]);
   useEffect(() => { if (active) build(sim.current && sim.current.scenario); }, [active, sheetKey]); // eslint-disable-line
@@ -495,14 +502,15 @@ function useSimulation(sheet, active) {
         s.src.apply(ev, s.start + ev.t * 1000);
         if (ev.point !== undefined) s.points[ev.point] = ev.value;
       }
-      s.snapshot = s.rt.tick(s.clock);
+      s.snapshot = s.rt.tick(s.clock); note(s);
     }
+    Object.assign(s.points, s.rt.points());
     s.changed = [...outs(s.snapshot)].filter(([id, v]) => before.has(id) && before.get(id) !== v).map(([id, v]) => ({ id, from: before.get(id), to: v }));
     setTick((x) => x + 1);
-  }, []);
+  }, [sheet, outs]); // eslint-disable-line
   useEffect(() => {
     if (!active) return undefined;
-    const h = setInterval(() => { const s = sim.current; if (s && s.playing) advance(s.speed); }, 1000);
+    const h = setInterval(() => { const s = sim.current; if (s && s.playing) advance(Math.max(1, s.speed), Math.min(1, s.speed) * 1000); }, 1000);
     return () => clearInterval(h);
   }, [active, advance]);
   const api = {
@@ -515,10 +523,14 @@ function useSimulation(sheet, active) {
     point: (name, value) => {
       const s = sim.current; if (!s || !s.rt) return;
       s.rt.setPoint(name, value);
-      s.points[name] = value;
+      s.points[name] = value; s.inputs.push({ t: (s.clock - s.start) / 1000, point: name, value });
       s.snapshot = s.rt.tick(s.clock);
       setTick((x) => x + 1);
     },
+    /** Timers, latches and locals start again; the values of the points stay. */
+    power: () => { const s = sim.current; if (!s || !s.rt) return; s.rt.reset(); s.inputs.push({ t: (s.clock - s.start) / 1000, power: true }); s.snapshot = s.rt.tick(s.clock); note(s); setTick((x) => x + 1); },
+    keep: () => { const s = sim.current; if (s && s.rt) { s.kept = { state: s.rt.exportState(), at: s.clock, points: { ...s.points } }; setTick((x) => x + 1); } },
+    back: () => { const s = sim.current; if (!s || !s.kept) return; s.rt.reset(); s.rt.importState(s.kept.state, s.kept.at, s.clock); Object.entries(s.kept.points).forEach(([p, v]) => { s.rt.setPoint(p, v); s.points[p] = v; }); s.snapshot = s.rt.tick(s.clock); note(s); setTick((x) => x + 1); },
     write: (entity, ev) => {
       const s = sim.current; if (!s || !s.src) return;
       if (ev.write_mode || ev.ts_missing !== undefined) s.src.configure(entity, ev);
@@ -553,8 +565,10 @@ function SimPanel({ sim, sheet, label, name, onPick }) {
         <button className="btn" onClick={() => sim.advance(1)}>Step 1 s</button>
         <button className="btn" onClick={() => sim.advance(15)}>+15 s</button>
         <button className="btn" onClick={() => sim.advance(60)} data-testid="adv60">+60 s</button>
-        <label>Speed <select value={s.speed} onChange={(e) => sim.speed(Number(e.target.value))}>{[1, 5, 15, 60].map((n) => <option key={n} value={n}>{n}x</option>)}</select></label>
+        <label>Speed <select value={s.speed} onChange={(e) => sim.speed(Number(e.target.value))}>{[0.25, 0.5, 1, 5, 15, 60].map((n) => <option key={n} value={n}>{n}x</option>)}</select></label>
         <button className="btn" onClick={sim.reset}>Reset</button>
+        <button className="btn" onClick={sim.power} title="Timers, latches and locals start again, point values stay. What a real controller keeps depends on its firmware" data-testid="sim-power">Power Cycle</button>
+        <button className="btn" onClick={sim.keep} title="Remember timers, latches and inputs as they are now" data-testid="sim-keep">Keep State</button>{s.kept && <button className="btn" onClick={sim.back} data-testid="sim-back">Back to Kept State</button>}
         <span className="mono simclock">Sim Clock {fmtTime(s.clock)} · T+{Math.round((s.clock - s.start) / 100) / 10} s · Scan {s.scans || 0}</span>
       </div>
       {s.changed && <div className="small sim-changed" data-testid="sim-changed">{s.changed.length ? <>Changed in the last step: {s.changed.slice(0, 12).map((c) => <button key={c.id} className="link" onClick={() => onPick(c.id)}>{name(c.id)} {word(c.from)} → {word(c.to)}</button>)}{s.changed.length > 12 ? ` and ${s.changed.length - 12} more` : ""}</> : <span className="muted">Nothing changed in the last step.</span>}</div>}
@@ -632,6 +646,12 @@ function Modal({ title, children, onClose, actions }) {
   );
 }
 
+/** An empty sheet. A controller program starts with the controller: inputs on the left, outputs on the right. */
+export function blankSheet(id, name, t3) {
+  const face = t3 ? [{ id: "ctl_in", type: "t3_panel_in", label: "Controller Inputs", position: { x: 40, y: 40 }, params: { model: "Auto", show: "All" } }, { id: "ctl_out", type: "t3_panel_out", label: "Controller Outputs", position: { x: 1100, y: 40 }, params: { model: "Auto", show: "All" } }] : [];
+  return { schema: SCHEMA, id, name, mode: t3 ? "t3000" : "monitoring", description: "", equipment: [], blocks: face, wires: [], ...(t3 ? { t3000: t3 } : {}) };
+}
+
 /* ======================= main editor ======================= */
 const STEP_W = 400;
 const PLACES = "bas_wiresheet.places"; // {sheet: {folder: {node: {x, y}}}}, the last 30 sheets
@@ -702,6 +722,8 @@ const Editor = React.memo(function Editor({ hass, boot, wb, target }) {
   const loads = useRef(0);
   const [opened, setOpened] = useState(0);
   const [folders, setFolders] = useState(false); // the sheet as its sections, or every block (Full Wire Sheet)
+  const [main, setMain] = useState("canvas"); // what fills the middle: the wire sheet, or the code of the whole program
+  const [rescue, setRescue] = useState(null); // unsaved work of an earlier session
   const [arrived, setArrived] = useState(null); // places left behind; what the navigator points at on another level; the block a jump led to
   const viewportPending = useRef(null);
   const fitPending = useRef(0); // fit that sheet once its blocks have been measured
@@ -734,9 +756,10 @@ const Editor = React.memo(function Editor({ hass, boot, wb, target }) {
     setMeta(m); setNodes(hasImportLayout(f.nodes) ? spreadColumns(f.nodes, f.edges) : f.nodes); setEdges(f.edges); setDirty(false);
     hist.current = { past: [], future: [] };
     if (!f.nodes.length) rf.setViewport({ x: 0, y: 0, zoom: 1 });
+    try { const r = sheetObj || role !== "editor" ? null : Recovery.find(window.localStorage, id, d.draft, d.draft_version); setRescue(r && { ...r, id }); } catch { setRescue(null); }
   }, [ws, rf]); // eslint-disable-line
   // ---- tabs: only the open sheet is drawn; what is left behind keeps its changes, its undo steps and its place ----
-  const placeNow = () => ({ fn: openFn, folders, vp: rf.getViewport() });
+  const placeNow = () => ({ fn: openFn, folders, vp: rf.getViewport(), ...(main === "code" ? { main } : {}) });
   const putAway = useRef(() => {});
   putAway.current = () => {
     if (!sheetId || !meta) return;
@@ -751,11 +774,22 @@ const Editor = React.memo(function Editor({ hass, boot, wb, target }) {
     const bare = !target.vp && !target.block && target.section === undefined && target.line === undefined, at = bare ? wb.placeOf(target.id) : null;
     if (target.id !== sheetId) {
       putAway.current(); goal.current = { ...target, ...(at || {}) };
+      const way = wb.openAs === "last" ? wb.lastView(target.id) || "sections" : wb.openAs === "overview" ? "sections" : wb.openAs, fresh = !at && !target.vp;
+      if (fresh) goal.current.folders = way !== "full";
+      setMain((fresh && way === "code" && bare) || (at && at.main === "code") ? "code" : "canvas");
       setFolders(!!(goal.current.folders)); setOpenFn(goal.current.fn || null); if (goal.current.vp) viewportPending.current = goal.current.vp;
       loadSheet(target.id).catch((e) => { goal.current = null; notify(e.message, "bad"); });
     } else if (!bare) { goal.current = target; bump((x) => x + 1); }
   }, [target && target.n]); // eslint-disable-line
   const [, bump] = useState(0);
+  // unsaved work is kept in this browser every few seconds, and thrown away once it is saved or undone
+  useEffect(() => {
+    if (!sheet || !info || info.id !== sheetId || (rescue && rescue.id === sheetId)) return undefined;
+    const h = setTimeout(() => { try { if (dirty) Recovery.keep(window.localStorage, sheet, info.draft_version); else Recovery.drop(window.localStorage, sheetId); } catch { /* storage blocked */ } }, 1500);
+    return () => clearTimeout(h);
+  }, [sheet, dirty, info, rescue]); // eslint-disable-line
+  const restoreWork = () => { const s = rescue.sheet, f = sheetToFlow(s), { blocks, wires, ...m } = s; hist.current.past.push({ nodes, edges, meta, places }); hist.current.future = []; setMeta(m); setNodes(f.nodes); setEdges(f.edges); setDirty(true); setRescue(null); fitPending.current = opened; notify("Your unsaved work is back. Undo returns to the saved draft"); };
+  const dropWork = () => { try { Recovery.drop(window.localStorage, rescue.id); } catch { /* storage blocked */ } setRescue(null); };
   // backend validation (debounced)
   useEffect(() => {
     if (!sheet) return undefined;
@@ -1163,6 +1197,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const updateBlock = (id, fn, key) => { pushHist(key); setNodes((n) => n.map((x) => (x.id === id ? { ...x, data: { block: fn({ ...x.data.block, params: { ...x.data.block.params } }) } } : x))); };
 
   // ---- persistence ----
+  useEffect(() => { if (sheetId && opened) wb.setLastView(sheetId, main === "code" ? "code" : folders ? "sections" : "full"); }, [sheetId, main, folders]); // eslint-disable-line
   // every save names the draft version it was edited from: a draft changed meanwhile (other tab or operator) is not
   // overwritten; the operator keeps the local changes and chooses Reload or Save as Copy
   const draftVersion = info && info.id === sheetId ? info.draft_version : undefined;
@@ -1224,11 +1259,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     } catch (e) { notify(`Import failed: ${e.message}`, "bad"); }
   };
   const newSheet = async (id, name, t3) => {
-    // a new T3000 program sheet starts with the controller: inputs on the left, outputs on the right
-    const face = t3 ? [{ id: "ctl_in", type: "t3_panel_in", label: "Controller Inputs", position: { x: 40, y: 40 }, params: { model: "Auto", show: "All" } },
-      { id: "ctl_out", type: "t3_panel_out", label: "Controller Outputs", position: { x: 1100, y: 40 }, params: { model: "Auto", show: "All" } }] : [];
-    const s = { schema: SCHEMA, id, name, mode: t3 ? "t3000" : "monitoring", description: "", equipment: [], blocks: face, wires: [], ...(t3 ? { t3000: t3 } : {}) };
-    try { await ws({ type: "bas_wiresheet/save_draft", sheet: s, create: true }); } catch (e) { notify(e.message, "bad"); return false; }
+    try { await ws({ type: "bas_wiresheet/save_draft", sheet: blankSheet(id, name, t3), create: true }); } catch (e) { notify(e.message, "bad"); return false; }
     await openOther(id, name); return true;
   };
 
@@ -1430,7 +1461,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   // outputs with a wire: their live value is on the wire label, so the block shows no extra tag for them
   const trace = useMemo(() => {
     if (!traceStart || !sheet || !catalog) return null;
-    try { return { start: traceStart, ...traceSignal(sheet, catalog, traceStart, RT.expandMacros) }; } catch { return null; }
+    try { const t = traceSignal(sheet, catalog, traceStart, RT.expandMacros), none = new Set(); return { start: traceStart, ...t, ...(traceStart.only === "up" ? { down: none, downWires: none } : traceStart.only === "down" ? { up: none, upWires: none } : {}) }; } catch { return null; }
   }, [traceStart, sheet, catalog]);
   const wiredOut = useMemo(() => new Set(edges.map((e) => `${e.source}:${e.sourceHandle}`)), [edges]);
   const selectedId = selection && selection.kind === "node" ? selection.id : null;
@@ -1442,7 +1473,13 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const valueAt = (id, port) => { if (!snapshot) return null; const b = snapshot.blocks[id]; return (b && b.outputs && b.outputs[port]) || (wireOf[`${id}:${port}`] && snapshot.wires[wireOf[`${id}:${port}`]]) || null; };
   const namedInto = Object.fromEntries(shownEdges.filter((e) => byName.has(e.id)).map((e) => { const r = realEnd(e.source, e.sourceHandle); return [`${e.target}:${e.targetHandle}`, valueName(r.node, r.handle)]; }));
   const atNode = selection && selection.kind === "fn" ? `g|${selection.id}` : selectedId, revealed = new Set(atNode ? shownEdges.filter((e) => e.source === atNode || e.target === atNode).map((e) => e.id) : []);
-  const ctx = { byName, namedInto, revealed, onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle, joints, glyphOf: glyphs, wireInto, arrived, folder: { selected: selection && selection.kind === "fn" ? selection.id : null, connect: !readOnly, open: (id) => goFolder(id), value: (id) => { const k = id.lastIndexOf("|"); return mode === MODE.EDIT ? null : fmtPortValue(k < 0 ? pointValue.get(id) : valueAt(id.slice(0, k), id.slice(k + 1))); }, trace: (f) => { if (!trace) return ""; const up = f.members.some((x) => trace.up.has(x)), down = f.members.some((x) => trace.down.has(x)); return f.members.includes(trace.start.id) ? "trace-start" : up && down ? "trace-both" : up ? "trace-up" : down ? "trace-down" : "trace-dim"; } } };
+  const ctx = { byName, namedInto, revealed, onlyWired: view.usedTerminals && hasLines, view, inline, wiredIn, constUses, unfolded, toggleFold, focus: focus && focus.wires.size ? focus : null, selectedId, selectNode, setConstant, addConstantFor, pointLabel, openExpose: (id) => setDialog({ kind: "expose", id }), trace, setTraceStart, wiredOut, t3Points, t3Device, t3Settings, t3SettingsError, t3Instance, t3Table, selectedPin, pickPin, usedPins, catalog, hass, issuesByBlock, issuesByWire, snapshot, mode, readOnly, equipment, now: mode === MODE.SIM && sim.state ? sim.state.clock : now, nodeById, liveOk, wireColor, routes, wireStyle, joints, glyphOf: glyphs, wireInto, arrived, folder: { selected: selection && selection.kind === "fn" ? selection.id : null, connect: !readOnly, open: (id) => goFolder(id), status: (f) => {
+      if (mode === MODE.EDIT) return { text: "" };
+      const outs = f.members.flatMap((x) => { const o = snapshot && snapshot.blocks[x] && snapshot.blocks[x].outputs; return o ? Object.values(o) : []; }), bad = outs.filter((o) => o.q && o.q !== "good").length;
+      const lit = f.members.find((x) => nodeById[x] && nodeById[x].data.block.type === "alarm" && Object.values(((snapshot && snapshot.blocks[x]) || {}).outputs || {}).some((o) => o.v === true)) || (f.sets || []).map((p) => p.id || p).find((p) => { const v = pointValue.get(p); return /ALARM|FAULT|TRIP|\bALM\b/i.test(labelOf.get(p) || "") && v && (v.v === true || v.v === 1); });
+      if (lit) return { text: "Alarm", cls: "bad", alarm: true, title: `${labelOf.get(lit) || (nodeById[lit] && titleOf(nodeById[lit].data.block)) || lit} is on` };
+      if (!outs.length) return { text: "No values", cls: "dq", title: "Nothing was calculated or read for this section" };
+      return bad ? { text: `${bad} without a good value`, cls: "dq", title: "Data quality of the values inside" } : { text: "Values good", cls: "ok", title: "Every value inside has good quality" }; }, value: (id) => { const k = id.lastIndexOf("|"); return mode === MODE.EDIT ? null : fmtPortValue(k < 0 ? pointValue.get(id) : valueAt(id.slice(0, k), id.slice(k + 1))); }, trace: (f) => { if (!trace) return ""; const up = f.members.some((x) => trace.up.has(x)), down = f.members.some((x) => trace.down.has(x)); return f.members.includes(trace.start.id) ? "trace-start" : up && down ? "trace-both" : up ? "trace-up" : down ? "trace-down" : "trace-dim"; } } };
 
   const titleOf = (b) => (b ? blockTitle(b, catalog.blocks[b.type] || { label: b.type }, ctx, b.id).text : "");
   titleRef.current = titleOf;
@@ -1474,13 +1511,14 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const goFolder = (g, at = null, quiet = false) => {
     setMenu(null); setPalette(null); if (!quiet && (g !== openFn || !foldersOn)) mark();
     if (g && !foldersOn) { fitIds.current = nodes.filter((n) => groups.of(n.id) === g && !inline.hidden.has(n.id)).map((n) => ({ id: n.id })); fitPending.current = opened; bump((x) => x + 1); return; }
-    setOpenFn(g); if (!at) clearSelection(); // the selection belongs to the level that is left
+    const vp = !at && wb.zoomOf(sheetId, g); if (vp && !quiet) viewportPending.current = vp;
+    setMain("canvas"); setOpenFn(g); if (!at) clearSelection(); // the selection belongs to the level that is left
     pendingRef.current = at; fitPending.current = opened;
   };
   useEffect(() => { // a goal from the tree, a reference, Back or a restored workspace
     const t = goal.current; if (!t || t.id !== sheetId || !opened || !nodes.length) return;
     goal.current = null;
-    if (t.vp) { const fn = t.fn && groups.get(t.fn) ? t.fn : null; setFolders(!!t.folders); setOpenFn(fn); clearSelection(); viewportPending.current = t.vp; fitPending.current = opened; bump((x) => x + 1); return; }
+    if (t.vp) { setMain(t.main || "canvas"); const fn = t.fn && groups.get(t.fn) ? t.fn : null; setFolders(!!t.folders); setOpenFn(fn); clearSelection(); viewportPending.current = t.vp; fitPending.current = opened; bump((x) => x + 1); return; }
     if (t.block && nodeById[t.block]) { const g = foldersOn ? groups.of(t.block) : null; if (g !== openFn) goFolder(g, t.block, true); else { pendingRef.current = t.block; fitPending.current = opened; } selectNode(t.block); setArrived(t.block); return; }
     if (t.line !== undefined && t.point) { const b = nodes.find((n) => n.data.block.seq && n.data.block.seq[0] === t.line && [n.data.block.assign, String((n.data.block.params || {}).point || "").toUpperCase()].includes(t.point)) || nodes.find((n) => n.data.block.seq && n.data.block.seq[0] === t.line); if (b) { const id = inline.hidden.has(b.id) ? shownAs(b.id)[0].id : b.id, g = foldersOn ? groups.of(id) : null; if (g !== openFn) goFolder(g, id, true); else { pendingRef.current = id; fitPending.current = opened; } selectNode(id); setArrived(id); return; } }
     if (t.section !== undefined || t.line !== undefined) { const f = t.section !== undefined ? groups.list.find((x) => x.id === t.section || x.key === t.section) : [...groups.list].reverse().find((x) => !x.own && x.line <= t.line); if (f) goFolder(f.key, null, true); else if (t.section === null && foldersOn) goFolder(null, null, true); }
@@ -1490,7 +1528,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     if (id.startsWith("g|") || id.startsWith("frame|")) { goFolder(id.slice(id.indexOf("|") + 1)); return; }
     const m = /^(from|to)\|(.+)\|([^|]+)$/.exec(id); if (m && !nodeById[id]) { goFolder(groups.of(m[2]), m[2]); selectNode(m[2]); setArrived(m[2]); }
   };
-  const showFolders = (on) => { if (on === foldersOn) return; mark(); setMenu(null); setPalette(null); setOpenFn(null); clearSelection(); setFolders(on); fitPending.current = opened; };
+  const showFolders = (on) => { if (main !== "canvas") setMain("canvas"); if (on === foldersOn) return; mark(); setMenu(null); setPalette(null); setOpenFn(null); clearSelection(); setFolders(on); fitPending.current = opened; };
   const frames = useMemo(() => (hasFolders && view.outlines && !foldersOn && !exporting ? framesOf(shownNodes.filter((n) => n.type !== "panel").map((n) => ({ ...boxOf(n), ...n.position, folder: groups.of(n.id) }))).map((f) => ({ id: `frame|${f.folder}`, type: "frame", position: { x: f.x, y: f.y }, width: f.w, height: f.h, measured: { width: f.w, height: f.h }, zIndex: -1, selectable: false, draggable: false, connectable: false, focusable: false, data: { key: f.folder, name: (groups.get(f.folder) || {}).name } })) : []), [shownNodes, hasFolders, foldersOn, exporting, glyphs, groups, view.outlines]); // eslint-disable-line
   // a folder made by hand is a name on its blocks; the logic and the wires stay the same
   const canGroup = !readOnly;
@@ -1565,6 +1603,17 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const watched = (wb.watch[sheetId] || []).filter((x) => nodeById[x.id]), watchLog = useRef({});
   useEffect(() => { if (mode === MODE.EDIT) { watchLog.current = {}; return; } watched.forEach((x) => { const o = rawOf(x.id), t = o ? (fmtPortValue(o) || {}).text : "—", l = (watchLog.current[x.id] = watchLog.current[x.id] || []); if (l[l.length - 1] !== t) l.push(t); if (l.length > 50) l.shift(); }); }, [snapshot]); // eslint-disable-line
   const outputsHere = useMemo(() => nodes.map((n) => n.data.block).filter((b) => /_write$/.test(b.type) || (b.assign && !/^L:/.test(b.assign)) || b.type === "alarm" || b.type === "status_display").map((b) => ({ id: b.id, text: `${titleRef.current(b)}${b.seq ? `, line ${b.seq[0]}` : ""}`, n: /^(t3|modbus)_write$|^alarm$/.test(b.type) ? 0 : 1 })).concat(edges.filter((e) => nodeById[e.target] && nodeById[e.target].data.block.type === "t3_panel_out").map((e) => ({ id: `${e.target}|${e.targetHandle}`, text: `${e.targetHandle}${labelOf.get(e.targetHandle) ? ` ${labelOf.get(e.targetHandle)}` : ""}`, n: 0 }))).sort((a, b) => a.n - b.n || a.text.localeCompare(b.text, "en", { numeric: true })), [blockKey, labelOf]);
+  const pointOfBlock = (b) => { const p = String((b.assign && !/^L:/.test(b.assign) ? b.assign : (b.params || {}).point) || "").toUpperCase(); return /^(IN|OUT|VAR)\d+$/.test(p) ? p : null; };
+  /** Where a point comes from or goes to in this program. What is not found here is looked for in the references of all programs. */
+  const jumpTo = (p, what) => {
+    const code = (build && build.listing) || ((sheet.t3000 || {}).origin || {}).listing || "", map = codeMap(sheet, code), l = assignments(map.lines, p, labelOf.get(p) || ""), all = () => { setRefPoint(p); showSide("references"); };
+    const go = (n, ids, text) => { const id = [...ids].find((x) => nodeById[x]); if (id) locateOnCanvas("block", id); else all(); notify(text); };
+    if (what === "dest") { const rd = map.lines.filter((x) => x.reads.includes(p)); if (!rd.length) { notify(`${p} is not read in this program. See its references`); all(); return; } go(rd[0].n, map.byLine.get(rd[0].n) || [], `${p} is read on line ${rd.map((x) => x.n).join(", ")}`); return; }
+    if (!l.length) { notify(`${p} is not set by this program. See its references`); all(); return; }
+    const x = what === "source" ? l[0] : what === "final" ? l.find((q) => q.final) || l[l.length - 1] : l.find((q) => q.kind === "safety"); if (!x) { notify(`No safety override of ${p} was recognized in this program. Kinds are told from names and comments`, "warn"); return; }
+    go(x.line, map.byLine.get(x.line) || [], what === "source" ? `${p} is set on line ${l.map((q) => q.line).join(", ")}` : `Line ${x.line}: ${p} = ${x.value}. ${x.why || ""}`);
+  };
+  const traceWay = (id, dir) => setTraceStart({ kind: "block", id, only: dir });
   const showBottom = (tab) => { wb.setPanel("bottom", true); wb.setPanel("bottomTab", tab); };
   const askWhy = (id) => { setWhyOf(id); showBottom("why"); if (mode === MODE.EDIT) notify("Start Simulation or Live Monitoring to see the values behind it", "warn"); };
   const replaceBlock = (id, type) => {
@@ -1617,6 +1666,8 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
         !many && { label: "Trace Signal", onClick: () => setTraceStart({ kind: "block", id: nid }), testid: "ctx-trace" },
         !many && (/_write$|^alarm$|^status_display$/.test(b.type) || b.assign) && { label: "Why Is It On or Off?", onClick: () => askWhy(nid), testid: "ctx-why" },
         !many && isT3 && (b.assign && !/^L:/.test(b.assign) || (b.params || {}).point) && { label: "Find All References", onClick: () => { setRefPoint(String(b.assign || b.params.point).toUpperCase()); showSide("references"); }, testid: "ctx-refs" },
+        ...(!many && isT3 && pointOfBlock(b) ? [{ head: pointOfBlock(b) }, { label: "Go to Source", onClick: () => jumpTo(pointOfBlock(b), "source"), testid: "ctx-source" }, { label: "Go to Destination", onClick: () => jumpTo(pointOfBlock(b), "dest"), testid: "ctx-dest" }, { label: "Show Final Assignment", onClick: () => jumpTo(pointOfBlock(b), "final"), testid: "ctx-final" }, { label: "Show Safety Overrides", onClick: () => jumpTo(pointOfBlock(b), "safety"), testid: "ctx-safety" }] : []),
+        !many && { label: "Trace Upstream", onClick: () => traceWay(nid, "up"), testid: "ctx-up" }, !many && { label: "Trace Downstream", onClick: () => traceWay(nid, "down"), testid: "ctx-down" },
         !many && { label: "Watch Value", onClick: () => { if (!watched.some((x) => x.id === nid)) wb.setWatch(sheetId, [...watched, { id: nid }]); showBottom("watch"); }, testid: "ctx-watch" },
         !many && { label: "Show in Project Tree", onClick: () => { wb.locate(nid); }, testid: "ctx-tree" },
         !many && edit && nodeTypeOf(b.type) !== "panel" && { label: "Replace Block…", onClick: () => setPalette({ at, replace: nid }), testid: "ctx-replace" },
@@ -1646,10 +1697,19 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
     else if (i.block) locateOnCanvas("block", i.block);
   };
 
-  const libOn = view.library && !readOnly && !imported && !panels.focus, codeOn = panels.split && isT3 && !!sheet, sideOn = panels.right && !panels.focus, bottomOn = panels.bottom && !panels.focus;
+  const libOn = view.library && !readOnly && !imported && !panels.focus && main === "canvas", codeMain = main === "code" && isT3 && !!sheet, codeOn = panels.split && isT3 && !!sheet && !codeMain, sideOn = panels.right && !panels.focus, bottomOn = panels.bottom && !panels.focus;
   const bottomTabs = [...(mode === MODE.SIM ? [["simulation", "Simulation"]] : mode === MODE.LIVE ? [["monitor", "Monitoring"]] : []), ["problems", "Problems", issues.length], ["compiler", "Compiler"], ["watch", "Watch", watched.length], ["why", "Why"], ["refs", "Cross-references"], ["memory", "Memory"], ["history", "History"]], bottomTab = bottomTabs.some((t) => t[0] === panels.bottomTab) ? panels.bottomTab : bottomTabs[0][0];
   const widen = (key, min, max) => (e) => { e.preventDefault(); const x0 = e.clientX, v0 = panels[key], mv = (ev) => wb.setPanel(key, Math.max(min, Math.min(max, v0 - (ev.clientX - x0)))), up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); }; window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); };
   const whySheet = sheet;
+  const goMode = (m) => { setMode(m); if (m !== MODE.EDIT) showBottom(m === MODE.SIM ? "simulation" : "monitor"); };
+  // one of five ways of working, always in sight
+  const pill = dialog && dialog.kind === "send" ? ["review", "Deployment Review", "Nothing is written before you confirm"] : mode === MODE.SIM ? ["sim", "Simulation", "Simulated values, not from the field"] : mode === MODE.LIVE ? ["live", "Live · Read Only", "Values from the field. Nothing is written"] : readOnly || imported ? ["offline", "Offline · Read Only", imported ? "This sheet documents a controller program. Make Editable makes a copy to change" : "This sheet cannot be edited by you"] : ["edit", "Editing", "Changes stay in this sheet until it is sent to a controller"];
+
+  const liveText = (p) => { const v = pointValue.get(p) || (mode === MODE.SIM && sim.state && sim.state.points && sim.state.points[p] !== undefined ? { v: sim.state.points[p], q: "good" } : null); return v ? (fmtPortValue(v) || {}).text : null; };
+  const codeView = (full) => <CodeView full={full} sheet={sheet} build={build} imported={imported} pin={selection && selection.pin} label={(p) => labelOf.get(p)} valueOf={mode === MODE.EDIT ? null : liveText} sectionName={(n) => { const f = [...groups.list].reverse().find((x) => !x.own && x.line <= n); return f ? f.name : ""; }}
+    selected={selectedNodes.length ? selectedNodes.map((n) => n.id) : selection && selection.kind === "node" ? [selection.id] : []} onClose={() => (full ? showFolders(foldersOn) || setMain("canvas") : wb.setPanel("split", false))} onPoint={(p) => { setRefPoint(p); showSide("references"); }}
+    onPick={(ids) => { const seen = ids.filter((id) => nodeById[id]); if (!seen.length) { clearSelection(); return; } const pickOnly = () => { setNodes((ns) => ns.map((n) => (n.selected === seen.includes(n.id) ? n : { ...n, selected: seen.includes(n.id) }))); setSelection(seen.length === 1 ? { kind: "node", id: seen[0] } : null); }; if (full) { pickOnly(); return; }
+      const first = seen.find((id) => groups.of(id)) || seen[0], g = foldersOn ? groups.of(first) : null; if (g !== openFn) goFolder(g, first); pickOnly(); if (g === openFn) rf.fitView({ nodes: seen.flatMap(shownAs), padding: 0.5, maxZoom: 1.1, duration: 300 }); }} />;
 
   return (
     <Ctx.Provider value={ctx}>
@@ -1657,8 +1717,14 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
         {!panels.focus && <ProgramHeader meta={meta} sheet={sheet} info={info} program={program} equipment={placed} controller={wb.data && wb.data.controllers.find((c) => c.instance === t3Instance)} match={match} imported={imported} build={build} dirty={dirty} latestRev={latestRev} kind={sheetKind}>
           <ControllerMatch match={match} onOpen={() => setDialog({ kind: "match" })} /></ProgramHeader>}
         <div className="toolbar">
-          <div className="seg" role="tablist">{Object.values(MODE).map((m) => <button key={m} className={`seg-b ${mode === m ? "on" : ""}`} onClick={() => { setMode(m); if (m !== MODE.EDIT) showBottom(m === MODE.SIM ? "simulation" : "monitor"); }} data-testid={`mode-${m}`}>{m}</button>)}</div>
-          {hasFolders && <div className="seg" role="tablist" title="The same sheet. Only the presentation changes"><button className={`seg-b ${foldersOn ? "on" : ""}`} onClick={() => (foldersOn && openFn ? goFolder(null) : showFolders(true))} data-testid="level-sections">Sections</button><button className={`seg-b ${foldersOn ? "" : "on"}`} onClick={() => showFolders(false)} data-testid="level-full">Full Wire Sheet</button></div>}
+          <div className="seg views" role="tablist" aria-label="View" data-testid="views">
+            <button className="seg-b" onClick={() => { if (isT3) wb.open(placed.length ? { tab: "equipment", id: placed[0].id } : t3Slot ? { tab: "program", instance: t3Instance, slot: t3Slot } : { tab: "controller", instance: t3Instance, section: "OVR" }); else if (openFn) goFolder(null); else fitAll(300); }} title={placed.length ? `Equipment overview of ${placed[0].name}` : "Overview of the program and its slot"} data-testid="level-overview">Overview</button>
+            <button className={`seg-b ${main === "canvas" && foldersOn ? "on" : ""}`} disabled={!hasFolders} onClick={() => (main === "canvas" && foldersOn && openFn ? goFolder(null) : showFolders(true))} title={hasFolders ? "The program as its functional sections" : "This sheet has no sections. Select blocks and press Ctrl+G to make one"} data-testid="level-sections">Sections</button>
+            <button className={`seg-b ${main === "canvas" && !foldersOn ? "on" : ""}`} onClick={() => showFolders(false)} title="Full Wire Sheet: every block" data-testid="level-full">Logic</button>
+            {isT3 && <button className={`seg-b ${main === "code" ? "on" : ""}`} onClick={() => { mark(); setMain(main === "code" ? "canvas" : "code"); fitPending.current = opened; }} title="Control Basic of the whole program, and the way it runs" data-testid="level-code">Code</button>}
+            <button className={`seg-b sim ${mode === MODE.SIM ? "on" : ""}`} onClick={() => goMode(mode === MODE.SIM ? MODE.EDIT : MODE.SIM)} title="Values are calculated in this browser. Nothing reaches a controller" data-testid="mode-Simulation">Simulation</button>
+            <button className={`seg-b live ${mode === MODE.LIVE ? "on" : ""}`} onClick={() => goMode(mode === MODE.LIVE ? MODE.EDIT : MODE.LIVE)} title="Values from the field. Read only" data-testid="mode-Live Monitoring">Monitor</button></div>
+          <span className={`mode-pill ${pill[0]}`} title={pill[2]} data-testid="work-mode">{pill[1]}{mode !== MODE.EDIT && <button onClick={() => goMode(MODE.EDIT)} title={`Leave ${mode}`} aria-label={`Leave ${mode}`} data-testid="mode-Edit">×</button>}</span>
           <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importSheet(f); }} data-testid="import-file" />
           {role === "editor" && !imported && <>
             <button className={`btn ${dirty ? "primary" : ""}`} disabled={!sheet || mode !== MODE.EDIT || sheetLocked} onClick={saveDraft} title="Ctrl+S" data-testid="save-draft">Save Draft</button>
@@ -1684,7 +1750,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
           <Menu label="Go" testid="menu-go" items={[{ label: "Fit Program", keys: "F", onClick: () => { mark(); fitAll(300); }, testid: "fit-program" }, { label: "Fit Section", disabled: !hereSection, onClick: () => { mark(); if (foldersOn) fitAll(300); else goFolder(hereSection, null, true); }, testid: "fit-section" }, { label: "Fit Selection", disabled: !selectedNodes.length, onClick: () => { mark(); rf.fitView({ nodes: selectedNodes.map((n) => ({ id: n.id })), padding: 0.4, maxZoom: 1.4, duration: 300 }); }, testid: "fit-selection" }, { label: "Center Selected Block", disabled: !selectedId, onClick: () => locateOnCanvas("block", selectedId) }, "-", { label: "Find on Sheet…", keys: "Ctrl+F", onClick: () => setFinding(true) }, { label: "Show in Project Tree", onClick: () => wb.locate(selectedId) }, { label: "Why Is an Output On or Off?", onClick: () => { if (selectedId) setWhyOf(selectedId); showBottom("why"); }, testid: "go-why" }, { label: "Shortcuts…", keys: "?", onClick: () => setDialog({ kind: "shortcuts" }), testid: "shortcuts" }]} />
           {!readOnly && !imported && <button className="btn" disabled={!sheet} onClick={tidy} title="Arrange blocks left to right by signal flow (T). Undo with Ctrl+Z" data-testid="tidy-layout">Tidy</button>}
           <button className="btn" disabled={!sheet} onClick={() => setFinding(!finding)} title="Find a block on this sheet (Ctrl+F)" data-testid="find-block">Find</button>
-          {isT3 && <button className={`btn ${panels.split ? "on" : ""}`} onClick={() => wb.setPanel("split", !panels.split)} title="Control Basic beside the sheet (C)" data-testid="toggle-code">Code</button>}
+          {isT3 && main === "canvas" && <button className={`btn ${panels.split ? "on" : ""}`} onClick={() => wb.setPanel("split", !panels.split)} title="Control Basic beside the sheet (C)" data-testid="toggle-code">Split Code</button>}
           {trace && <button className="btn trace-clear" onClick={() => setTraceStart(null)} title="Esc" data-testid="trace-clear">Clear Trace</button>}
           <span className="grow" />
           <button className={`vstate ${errors.length ? "bad" : issues.length ? "warn" : "ok"}`} onClick={() => (issues.length ? nextIssue() : showSide("checks"))} title={issues.length ? "Go to the next problem" : "The drawing has no errors. This does not say it is ready for a controller: see Checks"} data-testid="validation">{errors.length ? `${errors.length} error${errors.length > 1 ? "s" : ""} ›` : issues.length ? `${issues.length} warning${issues.length > 1 ? "s" : ""} ›` : "Drawing OK"}</button>
@@ -1695,6 +1761,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
             {!imported && <button className="btn send" disabled={sheetLocked || mode !== MODE.EDIT || errors.length > 0 || (match && match.kind === "inconsistent")} title={errors.length ? "Fix validation errors first" : match && match.kind === "inconsistent" ? "Blocked: the readback of this slot is inconsistent" : "Preview first: the draft is compiled, the slot is read and the difference is shown"} onClick={() => setDialog({ kind: "send" })} data-testid="t3-send">Send to Controller…</button>}
           </>}
         </div>
+        {rescue && rescue.id === sheetId && <div className="rescue" data-testid="rescue"><b>Unsaved work was found</b> from {fmtTime(rescue.at)}.{rescue.newer ? " The saved draft was changed after it, so putting it back would replace those changes when you save." : ""}<button className="btn sm" onClick={restoreWork} data-testid="rescue-restore">Put It Back</button><button className="btn sm" onClick={dropWork} data-testid="rescue-drop">Discard It</button></div>}
         <div className="main" style={{ gridTemplateColumns: `${libOn ? "200px " : ""}minmax(200px, 1fr)${codeOn ? ` ${panels.splitWidth}px` : ""}${sideOn ? ` ${panels.rightWidth}px` : ""}` }}>
           {libOn && <aside className="lib">
             <div className="pane-h">Block Library<button className="pane-x" onClick={() => setView("library", false)} title="Hide ( [ )" aria-label="Hide the block library" data-testid="hide-library">‹</button></div>
@@ -1731,7 +1798,8 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
             })()}
             {libTab === "blocks" && readOnly && <div className="muted small pad">{imported ? "This sheet documents a controller program. Use Make Editable to change a copy." : role === "editor" ? "Switch to Edit mode to change the sheet." : "View only. Editing requires editor permission."}</div>}
           </aside>}
-          <section className={`canvas ${far ? "far" : ""} ${view.compact ? "compact" : ""} ${linking}`} onPointerMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }} onPointerLeave={() => { pointer.current = null; }}
+          {codeMain && codeView(true)}
+          <section style={codeMain ? { display: "none" } : undefined} className={`canvas ${far ? "far" : ""} ${view.compact ? "compact" : ""} ${linking}`} onPointerMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }} onPointerLeave={() => { pointer.current = null; }}
             onDoubleClick={(e) => { if (e.target.classList && e.target.classList.contains("react-flow__pane")) openPalette({ x: e.clientX, y: e.clientY }); }} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }} onDrop={onDrop}>
             {mode !== MODE.EDIT && <div className={`canvas-mode ${mode === MODE.SIM ? "sim" : "live"}`}>{mode === MODE.SIM ? "SIMULATION · values are simulated" : liveOk ? (liveSnap.controller ? `LIVE MONITORING · ${CONTROLLER_TEXT[liveSnap.controller] || liveSnap.controller}` : (liveSnap.runtime && liveSnap.runtime.host === "home-assistant" ? `LIVE MONITORING · running in Home Assistant · r${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago` : liveSnap.browser ? `LIVE MONITORING · calculated in this browser from Home Assistant states · timers started ${fmtAge(now - liveSnap.started_at)} ago` : `LIVE MONITORING · runtime rev ${liveSnap.revision} · updated ${fmtAge(now - liveNow.received_at)} ago`)) : "LIVE MONITORING · No live telemetry from the runtime"}</div>}
             {!libOn && !readOnly && !imported && !panels.focus && <button className="pane-tab left" onClick={() => setView("library", true)} title="Show the library ( [ )" data-testid="show-library">Library ›</button>}
@@ -1748,14 +1816,13 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
               onEdgeClick={(_, e) => setSelection({ kind: "edge", id: e.id })}
               onPaneClick={(ev) => { const path = ev.nativeEvent && ev.nativeEvent.composedPath ? ev.nativeEvent.composedPath() : []; if (path.some((el) => el.classList && (el.classList.contains("react-flow__node") || el.classList.contains("react-flow__edge")))) return; setSelection(null); }}
               nodesDraggable={!readOnly || localPos} nodesConnectable={!readOnly} elementsSelectable deleteKeyCode={null} multiSelectionKeyCode={["Meta", "Control", "Shift"]}
-              minZoom={0.1} maxZoom={2.5} proOptions={{ hideAttribution: true }} fitView fitViewOptions={{ maxZoom: 1 }} colorMode="dark">
-              <Background id="fine" variant="lines" gap={20} lineWidth={1} color="#171c23" /><Background id="coarse" variant="lines" gap={100} lineWidth={1} color="#1e252e" />
+              minZoom={0.1} maxZoom={2.5} proOptions={{ hideAttribution: true }} fitView fitViewOptions={{ maxZoom: 1 }} onMoveEnd={(ev, vp) => { if (ev && foldersOn && main === "canvas") wb.setZoom(sheetId, openFn, vp); }} colorMode={wb.theme}>
+              <Background id="fine" variant="lines" gap={20} lineWidth={1} color={wb.theme === "light" ? "#e6eaef" : "#171c23"} /><Background id="coarse" variant="lines" gap={100} lineWidth={1} color={wb.theme === "light" ? "#d8dee6" : "#1e252e"} />
               <Controls showInteractive={false} />
-              {view.minimap && <MiniMap pannable zoomable nodeColor={(n) => (n.type === "frame" ? "transparent" : !n.data.block /* a closed folder */ ? "#c9a24a" : (issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : (CATEGORY_STYLE[(catalog.blocks[n.data.block.type] || {}).category] || {}).color || "#3b4a5e")} maskColor="rgba(10,14,20,.7)" />}
+              {view.minimap && <MiniMap pannable zoomable nodeColor={(n) => (n.type === "frame" ? "transparent" : !n.data.block /* a closed folder */ ? "#c9a24a" : (issuesByBlock[n.id] || []).some((i) => i.severity === "error") ? "#e5484d" : issuesByBlock[n.id] ? "#e08a2e" : (CATEGORY_STYLE[(catalog.blocks[n.data.block.type] || {}).category] || {}).color || "#3b4a5e")} maskColor={wb.theme === "light" ? "rgba(200,208,218,.55)" : "rgba(10,14,20,.7)"} />}
             </ReactFlow>
           </section>
-          {codeOn && <div className="side-w"><div className="wb-split v in" onPointerDown={widen("splitWidth", 260, 900)} title="Drag to resize" /><CodeView sheet={sheet} build={build} imported={imported} selected={selectedNodes.length ? selectedNodes.map((n) => n.id) : selection && selection.kind === "node" ? [selection.id] : []} onClose={() => wb.setPanel("split", false)} onPoint={(p) => { setRefPoint(p); showSide("references"); }}
-            onPick={(ids) => { const seen = ids.filter((id) => nodeById[id]); if (!seen.length) { clearSelection(); return; } const g = foldersOn ? groups.of(seen[0]) : null; if (g !== openFn) goFolder(g, seen[0]); setNodes((ns) => ns.map((n) => (n.selected === seen.includes(n.id) ? n : { ...n, selected: seen.includes(n.id) }))); setSelection(seen.length === 1 ? { kind: "node", id: seen[0] } : null); if (g === openFn) rf.fitView({ nodes: seen.flatMap(shownAs), padding: 0.5, maxZoom: 1.1, duration: 300 }); }} /></div>}
+          {codeOn && <div className="side-w"><div className="wb-split v in" onPointerDown={widen("splitWidth", 260, 900)} title="Drag to resize" />{codeView(false)}</div>}
           {sideOn && <div className="side-w"><div className="wb-split v in" onPointerDown={widen("rightWidth", 260, 720)} title="Drag to resize" /><aside className="insp-pane">
             <div className="tabs2">{[["properties", "Properties"], ["references", "References"], ["live", "Live"], ["docs", "Docs"], ["checks", "Checks"]].map(([k, l]) => <button key={k} className={panels.rightTab === k ? "on" : ""} onClick={() => wb.setPanel("rightTab", k)} data-testid={`side-${k}`}>{l}{k === "checks" && checks && checks.list.some((c) => c.state === "bad") ? <i className="tr-dot bad" /> : null}</button>)}<button className="pane-x" onClick={() => wb.setPanel("right", false)} title="Hide ( ] )" aria-label="Hide the side panel" data-testid="hide-inspector">›</button></div>
             {panels.rightTab === "references" ? <References wb={wb} instance={t3Instance} slot={t3Slot} sheetId={sheetId} points={pointsHere} picked={refPoint || selPoint} onPoint={setRefPoint} onHere={(x) => { const b = (x.blocks && nodeById[x.blocks[0]]) || nodes.find((n) => n.data.block.seq && x.lines && n.data.block.seq[0] === x.lines[0]) || nodeById[blockWith(refPoint || selPoint)]; if (b) locateOnCanvas("block", b.id); }} />
@@ -1805,7 +1872,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
         {sheet && bottomOn ? <div className="bottom" style={{ height: panels.bottomHeight }}><div className="wb-split h" onPointerDown={(e) => { e.preventDefault(); const y0 = e.clientY, v0 = panels.bottomHeight, mv = (ev) => wb.setPanel("bottomHeight", Math.max(110, Math.min(window.innerHeight * 0.65, v0 - (ev.clientY - y0)))), up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); }; window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); }} title="Drag to resize" />
           <div className="tabs2">{bottomTabs.map(([k, l, n]) => <button key={k} className={bottomTab === k ? "on" : ""} onClick={() => wb.setPanel("bottomTab", k)} data-testid={`bottom-${k}`}>{l}{n ? ` (${n})` : ""}</button>)}<span className="grow" /><button className="pane-x" onClick={() => wb.setPanel("bottom", false)} title="Hide the bottom panel" aria-label="Hide the bottom panel" data-testid="hide-bottom">⌄</button></div>
           <div className="bottom-b" data-testid={`panel-${bottomTab}`}>
-            {bottomTab === "simulation" && <><SimPanel sim={sim} sheet={sheet} label={labelOf.get} name={(id) => (nodeById[id] ? watchName(nodeById[id].data.block) : id)} onPick={(id) => locateOnCanvas("block", id)} /><SimLimits /></>}
+            {bottomTab === "simulation" && <><SimPanel sim={sim} sheet={sheet} label={labelOf.get} name={(id) => (nodeById[id] ? watchName(nodeById[id].data.block) : id)} onPick={(id) => locateOnCanvas("block", id)} />{sim.state && !sim.state.error && <><SimTimeline state={sim.state} ids={(watched.length ? watched.map((x) => x.id) : outputsHere.map((o) => o.id.split("|")[0])).filter((id) => sim.state.lines[id])} name={(id) => (nodeById[id] ? watchName(nodeById[id].data.block) : id)} onPick={(id) => locateOnCanvas("block", id)} />{isT3 && <SimTests key={sheetId} RT={RT} sheet={sheet} sheetId={sheetId} state={sim.state} choices={watchable} name={(id) => (nodeById[id] ? watchName(nodeById[id].data.block) : id)} />}</>}<SimLimits /></>}
             {bottomTab === "monitor" && <>{isT3 && <div className="muted small" data-testid="t3-live-note">Point values come from the controller through Home Assistant (points without an entity are read straight from the controller every 5 s) and logic between blocks is recalculated from them. Timers, latches, PI and local variables are read from the running controller program every 10 s (read only) when it matches this sheet; otherwise they show No Telemetry.</div>}
               {!liveOk && <div className="notel pad">No Telemetry: no result from the Node-RED runtime for this sheet{liveNow ? ` (last ${fmtAge(now - liveNow.received_at)} ago)` : ""}. Deploy a revision to the test runtime to monitor.</div>}<PointsTable sheet={sheet} snapshot={snapshot} equipment={equipment} /></>}
             {bottomTab === "problems" && (issues.length ? <IssueList issues={issues} onPick={pickIssue} /> : <div className="ok-txt">No problems in the drawing. Checks, on the right, shows everything else that has to be true before it can be sent.</div>)}
@@ -1834,7 +1901,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
           setDialog(null); await openOther(created[0]);
           notify(`Created ${created.join(" and ")}${invalid ? " with validation issues" : ""}`, invalid ? "warn" : "ok");
         }} />}
-        {dialog && dialog.kind === "new" && <NewDialog onClose={() => setDialog(null)} onCreate={async (id, name, t3) => { if (await newSheet(id, name, t3)) setDialog(null); }} />}
+        {dialog && dialog.kind === "new" && <NewDialog taken={sheets} onClose={() => setDialog(null)} onCreate={async (id, name, t3) => { if (await newSheet(id, name, t3)) setDialog(null); }} />}
         {dialog && dialog.kind === "commit" && <CommitDialog onClose={() => setDialog(null)} onCommit={async (n) => { try { await commit(n); setDialog(null); } catch (e) { notify(e.message, "bad"); } }} />}
         {dialog && dialog.kind === "revisions" && info && (
           <RevisionsDialog onCompare={() => setDialog({ kind: "compare" })} info={info} role={role} onClose={() => setDialog(null)}
@@ -1912,18 +1979,19 @@ function T3Fields({ value, onChange, disabled }) {
   );
 }
 
-function NewDialog({ onClose, onCreate }) {
+function NewDialog({ onClose, onCreate, taken = [] }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState("monitoring");
   const [t3, setT3] = useState({ device_instance: null, program_slot: 16, work_vars: ["VAR125-128"] });
   const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 64);
-  const ready = id && (kind === "monitoring" || (t3.device_instance !== null && t3.program_slot));
+  const clash = taken.find((s) => s.id === id || String(s.name).toLowerCase() === name.trim().toLowerCase());
+  const ready = id && !clash && (kind === "monitoring" || (t3.device_instance !== null && t3.program_slot));
   return (
     <Modal title="New Sheet" onClose={onClose} actions={<button className="btn primary" disabled={!ready} onClick={() => onCreate(id, name, kind === "t3000" ? t3 : null)} data-testid="create-sheet">Create</button>}>
       <label className="field"><span>Name</span><input autoFocus value={name} onChange={(e) => setName(e.target.value)} data-testid="new-name" /></label>
       <label className="field"><span>Type</span><select value={kind} onChange={(e) => setKind(e.target.value)} data-testid="new-kind"><option value="monitoring">Monitoring (Home Assistant)</option><option value="t3000">T3000 Controller Program</option></select></label>
       {kind === "t3000" && <T3Fields value={t3} onChange={setT3} />}
-      <div className="kv"><span>Sheet ID</span><b className="mono">{id || "—"}</b></div>
+      <div className="kv"><span>Sheet ID</span><b className="mono">{id || "—"}</b></div>{clash && <div className="warn-txt" data-testid="new-clash">There is already a sheet with this name. Choose another one.</div>}
     </Modal>
   );
 }
@@ -2045,7 +2113,7 @@ function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(true);
   const [start, setStart] = useState(true);
-  const [done, setDone] = useState(null);
+  const [done, setDone] = useState(null), [typed, setTyped] = useState("");
   const run = async () => {
     setBusy(true); setErr(null); setCheck(null); setStale(false);
     try {
@@ -2059,7 +2127,7 @@ function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
     setBusy(true); setErr(null);
     try {
       // the plan is bound to this exact content, the draft version and the slot state: any change asks for a new preview
-      const r = await ws({ type: "bas_wiresheet/t3_send_apply", token: check.token, start, sheet });
+      const r = await ws({ type: "bas_wiresheet/t3_send_apply", token: check.token, start, sheet, ...(check.confirm ? { confirm: typed } : {}) });
       setDone(r); await onDone(r);
     } catch (e) {
       setErr(e.message);
@@ -2070,7 +2138,7 @@ function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
   const t3 = sheet.t3000 || {};
   return (
     <Modal title="Send to Controller" onClose={onClose}
-      actions={check && !done && <button className="btn primary" disabled={busy} onClick={send} data-testid="send-apply">{check.kind === "replace" ? `Replace Program ${check.program}` : `Load Program ${check.program}`}{start ? " and Run" : ""}</button>}>
+      actions={check && !done && <button className="btn primary" disabled={busy || (check.confirm && !typedOk(typed, check.confirm))} onClick={send} data-testid="send-apply">{check.kind === "replace" ? `Replace Program ${check.program}` : `Load Program ${check.program}`}{start ? " and Run" : ""}</button>}>
       {busy && !check && !done && <div className="muted" data-testid="send-busy">Compiling the draft and reading the controller (nothing is saved)…</div>}
       {err && <div className="errtxt" data-testid="send-error">{err}</div>}
       {err && (!check || stale) && <button className="btn" onClick={run} data-testid="send-repreview">{stale ? "Preview Again" : "Try Again"}</button>}
@@ -2088,6 +2156,7 @@ function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
         {(check.warnings || []).map((w) => <div key={w} className="warn-txt small" data-testid="send-warning">{w}</div>)}
         {check.diff.length > 0 ? <pre className="mono small diff" data-testid="send-diff">{check.diff.slice(2).map((l, i) => <div key={i} className={l[0] === "+" ? "add" : l[0] === "-" ? "del" : l[0] === "@" ? "hunk" : ""}>{l}</div>)}</pre>
           : <pre className="mono small">{check.listing}</pre>}
+        {check.confirm && <div className="notel" data-testid="send-confirm">This slot lost its code: a controlled check read a program size and only empty code. The copy that was lost is kept in the history. Type <b className="mono">{check.confirm}</b> to put this program in its place.<input className="mono" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label={`Type ${check.confirm}`} data-testid="send-typed" /></div>}
         <label className="field"><span><input type="checkbox" checked={start} onChange={(e) => setStart(e.target.checked)} data-testid="send-start" /> Run the program after sending</span></label>
         <p className="muted small">Writes program {check.program} on controller {t3.device_instance}, reads it back and {start ? "starts it" : "leaves it as it was"}. On any error the previous program is put back.</p>
       </div>}
@@ -2171,25 +2240,25 @@ function DeployDialog({ ws, sheetId, rev, onClose, onDone }) {
   );
 }
 
-export default function App({ hass }) {
+export default function App({ hass, setTheme }) {
   const [boot, setBoot] = useState(null);
   const [err, setErr] = useState(null);
   useEffect(() => { hass.callWS({ type: "bas_wiresheet/catalog" }).then((b) => { RT.setMacroCatalog(b.catalog.blocks); setBoot(b); }).catch((e) => setErr(e.message)); }, []); // eslint-disable-line
   if (err) return <div className="app"><div className="notel pad">BAS Wire Sheet backend error: {err}</div></div>;
   if (!boot) return <div className="app"><div className="muted pad">Loading BAS Wire Sheet…</div></div>;
-  return <Shell hass={hass} boot={boot} />;
+  return <Shell hass={hass} boot={boot} setTheme={setTheme} />;
 }
 
 const SheetEditor = React.memo(function SheetEditor(props) { return <ReactFlowProvider><Editor {...props} /></ReactFlowProvider>; });
 
-function Shell({ hass, boot }) {
+function Shell({ hass, boot, setTheme }) {
   const policy = boot.access_policy || {};
   const broad = [policy.unrestricted && "unrestricted", policy.full_access_all_devices && "full_access_all_devices"].filter(Boolean);
   const warning = (broad.length > 0 || policy.unlock_protected_points) ? <div className="warn-txt small pad" data-testid="access-policy">
     {broad.length > 0 && `Broad controller access is on (${broad.join(", ")}). Safety and Commissioning Pending points stay locked and destructive actions still need confirmation. `}
     {policy.unlock_protected_points && "unlock_protected_points is set but no longer unlocks anything."}
   </div> : null;
-  return <div className="shell"><Workbench hass={hass} boot={boot} Editor={SheetEditor} Explorer={Explorer} History={History} Simulator={Simulator} Approvals={Approvals} Modal={Modal} TemplateDialog={TemplateDialog} warning={warning} /></div>;
+  return <div className="shell"><Workbench hass={hass} boot={boot} Editor={SheetEditor} Explorer={Explorer} History={History} Simulator={Simulator} Approvals={Approvals} Modal={Modal} TemplateDialog={TemplateDialog} NewDialog={NewDialog} blankSheet={blankSheet} setTheme={setTheme} warning={warning} /></div>;
 }
 
 /* Editable copy of a sheet generated from a controller program (the generated sheet stays as documentation). */

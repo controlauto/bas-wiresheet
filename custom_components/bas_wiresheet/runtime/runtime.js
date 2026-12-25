@@ -732,6 +732,9 @@
     (sheet.wires || []).forEach(function (w) { (inWires[w.to.block] = inWires[w.to.block] || []).push(w); });
     var ctx = { samples: {}, points: {}, ts_source: { ok: true, reason: null } };
     var state = {};
+    var writers = sheet.blocks.filter(function (b) { return (b.type === "t3_write" || b.type === "cb_local_write") && (inWires[b.id] || [])[0]; })
+      .map(function (b, i) { var w = inWires[b.id][0], p = b.params || {}; return { src: w.from.block, port: w.from.port, at: (b.seq || [])[0] || 0, i: i, point: b.type === "t3_write" ? String(p.point || "").toUpperCase() : "L:" + String(p.name || "").toUpperCase() }; })
+      .sort(function (a, b) { return a.at - b.at || a.i - b.i; });
     var lastNow = null;
 
     function reset() { state = {}; ctx.samples = {}; ctx.ts_source = { ok: true, reason: null }; }
@@ -787,6 +790,10 @@
         var o = outs[w.from.block];
         wires[w.id] = stripSampleVal(o ? o[w.from.port] : undefined);
       });
+      if (opts.feedback) writers.forEach(function (w) {  // simulation: the controller keeps what the program wrote, and reads it in the next scan
+        var o = outs[w.src] && outs[w.src][w.port];
+        if (isGood(o)) ctx.points[w.point] = typeof o.v === "boolean" ? (o.v ? 1 : 0) : o.v;
+      });
       return { schema: SCHEMA, sheet_id: sheet.id, revision: sheet.revision || null, now: now, wires: wires, blocks: blocks, displays: displays };
     }
 
@@ -822,7 +829,7 @@
       return n;
     }
 
-    return { setPoint: function (name, value) { ctx.points[String(name).toUpperCase()] = value; }, ingest: ingest, tick: tick, reset: reset, exportState: exportState, importState: importState, setTimestampSource: setTimestampSource, timestampSource: function () { return ctx.ts_source; }, entityIds: entityIds, samples: function () { return ctx.samples; }, lastNow: function () { return lastNow; } };
+    return { setPoint: function (name, value) { ctx.points[String(name).toUpperCase()] = value; }, points: function () { return Object.assign({}, ctx.points); }, ingest: ingest, tick: tick, reset: reset, exportState: exportState, importState: importState, setTimestampSource: setTimestampSource, timestampSource: function () { return ctx.ts_source; }, entityIds: entityIds, samples: function () { return ctx.samples; }, lastNow: function () { return lastNow; } };
   }
 
   /* The sample object is large; on wires we expose its state and timestamps only. */
@@ -885,7 +892,7 @@
         if (o) for (var k in o) b.params[k] = o[k];
       });
     }
-    var rt = createRuntime(sheet);
+    var rt = createRuntime(sheet, { feedback: true });
     var start = parseTs(scenario.start) || 0;
     var src = createSourceEmulator(rt);
     Object.keys(scenario.entities || {}).forEach(function (id) { src.configure(id, scenario.entities[id]); });

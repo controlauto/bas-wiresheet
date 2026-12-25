@@ -73,7 +73,7 @@ class Session:
     def _runtime(self, sheet: dict) -> None:
         if self.t3000 and panels.has_panels(sheet):
             sheet = panels.expand(sheet)[0]
-        self.runtime = Runtime(sheet)
+        self.runtime = Runtime(sheet, feedback=self.t3000)
         for p, v in (self.scenario.get("points") or {}).items():
             self.runtime.set_point(p, v)
         self.writers = {b["id"]: str((b.get("params") or {}).get("point") or "").upper() for b in self.runtime.sheet["blocks"]

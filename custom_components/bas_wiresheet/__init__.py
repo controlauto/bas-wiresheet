@@ -709,7 +709,7 @@ async def ws_t3_make_editable(hass, connection, msg):
             logic = (src.get("t3000") or {}).get("logic")
             original = next((code for i, (_status, code) in enumerate(progs, start=1) if i == src["t3000"].get("program_slot")
                              and logic and t3000_import.logic_digest(code) == logic), None)
-    sheet, blockers = t3000_import.make_editable(src, new_id=new_id, name=f"{src.get('name') or src['id']} (editable)", work_vars=work)
+    sheet, blockers = t3000_import.make_editable(src, new_id=new_id, name=project.copy_name(str(src.get("name") or src["id"]), repo.names()), work_vars=work)
     if sheet is None:
         connection.send_result(msg["id"], {"created": False, "blockers": blockers})
         return
@@ -731,7 +731,9 @@ async def ws_t3_make_editable(hass, connection, msg):
         devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
         guard = _t3_guard(hass, sheet["t3000"]["device_instance"])
         await _t3_fill_panel(hass, sheet)
+        mark = project.content_hash(sheet)
         compiled = await hass.async_add_executor_job(_t3_compile, sheet, devices, guard, None, _t3_origins(hass, sheet))
+        _note_compiled(hass, sheet, mark, compiled)
     await repo.add_audit({"by": _user_label(connection), "action": "make_editable", "target": new_id, "ok": True,
                           "detail": f"Editable copy of {msg['sheet_id']}"})
     connection.send_result(msg["id"], {"created": True, "sheet_id": new_id, "issues": issues + list(compiled.get("issues") or []),
@@ -956,6 +958,15 @@ def _t3_compile(sheet: dict, devices: dict, guard=None, extra: list[dict] | None
     return out
 
 
+def _note_compiled(hass, sheet: dict, content: str, out: dict) -> None:
+    """Remembered until the next restart, for the state shown beside a sheet. It never replaces a compilation."""
+    rec, notes = project.compiled_record(content, out), hass.data[DOMAIN].setdefault("compiled", {})
+    if rec:
+        notes[str(sheet.get("id"))] = rec
+        while len(notes) > 300:
+            notes.pop(next(iter(notes)))
+
+
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/t3_compile", vol.Required("sheet"): dict})
 @websocket_api.async_response
 async def ws_t3_compile(hass, connection, msg):
@@ -969,8 +980,10 @@ async def ws_t3_compile(hass, connection, msg):
         return
     devices = hass.data[DOMAIN]["conf"].get("t3000", {}).get("devices", {})
     guard = _t3_guard(hass, sheet["t3000"]["device_instance"]) if isinstance(sheet.get("t3000"), dict) else None
+    mark = project.content_hash(sheet)
     panel_issue = await _t3_fill_panel(hass, sheet)
     result = await hass.async_add_executor_job(_t3_compile, sheet, devices, guard, _mapping_issues(hass, sheet), _t3_origins(hass, sheet))
+    _note_compiled(hass, sheet, mark, result)
     if panel_issue:
         result["issues"] = [*result.get("issues", []), panel_issue]
     connection.send_result(msg["id"], result)
@@ -1152,7 +1165,13 @@ async def ws_project_get(hass, connection, msg):
     watch, repo = data["watch"], _repo(hass)
     states = repo.slot_states()
     programs = await hass.async_add_executor_job(project.index_programs, watch.data, states, watch.verification)
-    sheets = await hass.async_add_executor_job(project.index_sheets, [(x["id"], copy.deepcopy(x["draft"])) for x in repo.all_sheets()])
+    drafts = [(x["id"], copy.deepcopy(x["draft"])) for x in repo.all_sheets()]
+    sheets = await hass.async_add_executor_job(project.index_sheets, drafts)
+    notes = data.get("compiled", {})
+    known = await hass.async_add_executor_job(lambda: {sid: project.content_hash(d) for sid, d in drafts if sid in notes})
+    for row in sheets:
+        rec = notes.get(row["id"])
+        row["compiled"] = rec if rec and rec["content"] == known.get(row["id"]) else None
     status = watch.status(_watch_devices(hass), states)
     # what the alarm watch read last; None = not read, so the tree never says "no alarms" without a reading
     alarms = {str(i): {"at": v["at"], "error": v["error"], "active": None if v["alarms"] is None else sum(1 for a in v["alarms"] if a["active"])}
@@ -2774,6 +2793,8 @@ async def _t3_store_import(hass, connection, code: bytes, instance: int, slot: i
     repo = _repo(hass)
     existing = {s["id"] for s in repo.list()}
     base = f"t3-{instance}-prg{slot}"
+    if title.lower() in repo.names():  # read again: the earlier sheet keeps its name
+        title = project.copy_name(title, repo.names(), "Controller Original")
     sheet_id, n = base, 2
     while sheet_id in existing:
         sheet_id, n = f"{base}-{n}", n + 1

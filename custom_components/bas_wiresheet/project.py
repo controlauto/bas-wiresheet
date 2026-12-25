@@ -6,6 +6,7 @@ from stored copies (Program Watch) and sheets; no controller is contacted.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import UTC, datetime
@@ -189,13 +190,50 @@ def index_programs(watch_data: dict, slot_states: dict, verify=None) -> list[dic
     return out
 
 
+COPY_RE = re.compile(r"(?: \(editable\)| · Working Copy \d+| · Controller Original \d+)+$")
+
+
+def copy_name(name: str, taken: set[str], what: str = "Working Copy") -> str:
+    """A name no other sheet has. Existing sheets are never renamed."""
+    base, n = COPY_RE.sub("", name) or name, 1
+    while f"{base} · {what} {n:02d}".lower() in taken:
+        n += 1
+    return f"{base} · {what} {n:02d}"
+
+
+def content_hash(sheet: dict) -> str:
+    """Identity of what a sheet does: names, notes and places of blocks do not count."""
+    t3 = {k: v for k, v in (sheet.get("t3000") or {}).items() if k != "panel"} if isinstance(sheet.get("t3000"), dict) else None
+    blocks = [{k: v for k, v in b.items() if k not in ("position", "label", "note", "group")} for b in sheet.get("blocks") or [] if isinstance(b, dict)]
+    text = json.dumps([sheet.get("mode"), t3, sorted(blocks, key=lambda x: str(x.get("id"))), sorted(sheet.get("wires") or [], key=lambda w: json.dumps(w, sort_keys=True))], sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def compiled_record(sheet_hash: str, out: dict) -> dict | None:
+    """What the last successful compilation of a sheet gave; valid only while the sheet has this content."""
+    if not out.get("sha256"):
+        return None
+    return {"content": sheet_hash, "bytes": out.get("length"), "sha256": out["sha256"], "logic": out.get("logic"), "method": out.get("method"),
+            "equivalence": (out.get("equivalence") or {}).get("status"), "at": datetime.now(UTC).isoformat()}
+
+
+def origin_info(sheet: dict) -> dict | None:
+    o = (sheet.get("t3000") or {}).get("origin") if isinstance(sheet.get("t3000"), dict) else None
+    if not isinstance(o, dict) or not o.get("code_hex"):
+        return None
+    try:
+        return {"sha256": hashlib.sha256(bytes.fromhex(o["code_hex"])).hexdigest(), "bytes": o.get("bytes"), "logic": o.get("logic")}
+    except ValueError:
+        return None
+
+
 def index_sheets(items: list[tuple[str, dict]]) -> list[dict]:
     """Points each sheet reads and writes. Documentation sheets repeat their program and are marked, not counted twice."""
     out = []
     for sid, sheet in items:
         t3 = sheet.get("t3000") if isinstance(sheet.get("t3000"), dict) else {}
         row: dict[str, Any] = {"id": sid, "name": sheet.get("name") or sid, "mode": sheet.get("mode"), "instance": t3.get("device_instance"),
-                               "slot": t3.get("program_slot"), "kind": kind(sheet), "blocks": len(sheet.get("blocks") or []),
+                               "slot": t3.get("program_slot"), "kind": kind(sheet), "origin": origin_info(sheet), "logic": t3.get("logic") if t3.get("imported") else None, "blocks": len(sheet.get("blocks") or []),
                                "equipment": [e.get("tag") for e in sheet.get("equipment") or [] if isinstance(e, dict) and e.get("tag")]}
         reads, writes, entities = {}, {}, {}
         try:

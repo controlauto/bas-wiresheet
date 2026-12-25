@@ -2,7 +2,9 @@
 // browser; a workspace that cannot be read opens empty instead of failing.
 export const KEY = "bas_wiresheet.workspace";
 export const PANELS = { tree: true, treeWidth: 280, right: true, rightWidth: 330, rightTab: "properties", bottom: false, bottomHeight: 240, bottomTab: "problems", focus: false, split: false, splitWidth: 420, memYellow: 75, memOrange: 90 };
-export const blank = () => ({ tabs: [], active: null, expanded: ["site"], pinned: [], recent: [], bookmarks: [], panels: { ...PANELS }, places: {}, watch: {} });
+// what a program shows first. A workspace stored before this setting existed keeps what it had: the Full Wire Sheet.
+export const OPEN_AS = [["overview", "Equipment Overview"], ["sections", "Functional Sections"], ["full", "Full Wire Sheet"], ["code", "Control Basic"], ["last", "Last Used View"]];
+export const blank = () => ({ tabs: [], active: null, expanded: ["site"], pinned: [], recent: [], bookmarks: [], panels: { ...PANELS }, places: {}, watch: {}, openAs: "sections", lastView: {}, zooms: {}, closed: [], theme: "dark", density: "normal" });
 export const tabKey = (t) => (t.tab === "sheet" ? `sheet:${t.id}` : t.tab === "equipment" ? `equipment:${t.id}` : t.tab === "program" ? `program:${t.instance}:${t.slot}` : t.tab === "controller" ? `controller:${t.instance}` : t.tab);
 
 const texts = (v, max) => (Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(0, max) : []);
@@ -14,8 +16,10 @@ export function load(storage) {
     out.expanded = texts(v.expanded, 500); out.pinned = texts(v.pinned, 60);
     ["recent", "bookmarks"].forEach((k) => { out[k] = (Array.isArray(v[k]) ? v[k] : []).filter((x) => x && x.go && typeof x.label === "string").slice(0, 40); });
     Object.keys(PANELS).forEach((k) => { if (v.panels && typeof v.panels[k] === typeof PANELS[k]) out.panels[k] = v.panels[k]; });
+    out.openAs = OPEN_AS.some((x) => x[0] === v.openAs) ? v.openAs : "full"; out.theme = v.theme === "light" ? "light" : "dark"; out.density = ["compact", "normal", "roomy"].includes(v.density) ? v.density : "normal";
+    out.closed = (Array.isArray(v.closed) ? v.closed : []).filter((t) => t && typeof t.tab === "string").slice(0, 15);
     out.panels.focus = false; // never start with everything hidden
-    ["places", "watch"].forEach((k) => { if (v[k] && typeof v[k] === "object" && !Array.isArray(v[k])) out[k] = Object.fromEntries(Object.entries(v[k]).slice(-40)); });
+    ["places", "watch", "lastView", "zooms"].forEach((k) => { if (v[k] && typeof v[k] === "object" && !Array.isArray(v[k])) out[k] = Object.fromEntries(Object.entries(v[k]).slice(-40)); });
     return out;
   } catch { return blank(); }
 }
@@ -30,8 +34,12 @@ export function openTab(w, target, label) {
 export function closeTab(w, key) {
   const i = w.tabs.findIndex((t) => t.key === key); if (i < 0) return w;
   const tabs = w.tabs.filter((t) => t.key !== key);
-  return { ...w, tabs, active: w.active === key ? (tabs[i] || tabs[i - 1] || { key: null }).key : w.active };
+  return { ...w, tabs, closed: [w.tabs[i], ...(w.closed || []).filter((t) => t.key !== key)].slice(0, 15), active: w.active === key ? (tabs[i] || tabs[i - 1] || { key: null }).key : w.active };
 }
+/** The last closed tab again, at the place it had in the list of tabs or at the end. */
+export function reopenTab(w) { const [t, ...closed] = w.closed || []; return t ? { ...w, closed, tabs: w.tabs.some((x) => x.key === t.key) ? w.tabs : [...w.tabs, t], active: t.key } : w; }
+export const pinTab = (w, key) => { const tabs = w.tabs.map((t) => (t.key === key ? { ...t, pin: !t.pin } : t)); return { ...w, tabs: [...tabs.filter((t) => t.pin), ...tabs.filter((t) => !t.pin)] }; };
+export const nameTab = (w, key, title) => ({ ...w, tabs: w.tabs.map((t) => (t.key === key ? { ...t, title: String(title || "").trim() || undefined } : t)) });
 export const remember = (w, item) => ({ ...w, recent: [item, ...w.recent.filter((r) => r.label !== item.label)].slice(0, 15) });
 export const toggleIn = (list, x) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
 

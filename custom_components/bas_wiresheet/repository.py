@@ -81,6 +81,10 @@ class SheetRepository:
             })
         return sorted(out, key=lambda x: x["name"].lower())
 
+    def names(self) -> set[str]:
+        """Names in use, in lower case: a new copy never gets one of them."""
+        return {str(s["draft"].get("name") or s["id"]).lower() for s in self._data["sheets"].values()}
+
     @staticmethod
     def _verified(state: dict | None, assoc: dict) -> dict | None:
         if not state:

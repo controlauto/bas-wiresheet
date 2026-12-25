@@ -615,11 +615,16 @@ def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instan
     guard: frozenset = paths.ALWAYS
     pending: dict[int, list] = {}
     rems: list[dict] = []
+    back: list[tuple[int, int]] = []
 
     def jump(pos: int, here: int, cond: Any) -> None:
         to = index_at.get(pos)
-        if to is None or to <= here:
-            raise Unsupported("backward or unknown GOTO")
+        if to is None:
+            raise Unsupported("backward or unknown GOTO: its destination is not a line of this program")
+        if to <= here:
+            back.append((spans[here][0], spans[to][0]))
+            raise Unsupported(f"backward or unknown GOTO: it returns to line {spans[to][0]}, so lines {spans[to][0]} to {spans[here][0]} can run several times in one scan. "
+                              "Blocks are calculated once per scan and cannot show that without changing the result")
         pending.setdefault(to, []).append(cond)
 
     for idx, (num, start, stop, text) in enumerate(spans):
@@ -667,6 +672,7 @@ def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instan
             paths.restore(refs)
             graph.blocks, graph.wires = graph.blocks[:n_blocks], graph.wires[:n_wires]
             graph.block("cb_unmapped", f"Line {num}", code=text)
+            graph.blocks[-1]["note"] = str(err)
             unmapped.append({"line": num, "text": text, "reason": str(err)})
             if trace is not None:
                 trace.append({"num": num, "start": start, "text": body, "kind": "unmapped"})
@@ -688,6 +694,8 @@ def code_to_sheet(code: bytes, listing: str, *, sheet_id: str, name: str, instan
     notes = sorted(graph.notes)
     if timer_error:
         notes.append(f"Timer table could not be read: {timer_error}")
+    for a, z in back:
+        notes.append(f"Line {a} jumps back to line {z}: values set on lines {z} to {a} can differ from what the blocks show.")
     if dirty:
         notes.append("Unmapped lines may also change: " + ", ".join(sorted(dirty)) + ". Values shown for those points can differ from the controller.")
     sheet = {"schema": "bas-wiresheet/1", "id": sheet_id, "name": name, "mode": "t3000",

@@ -48,7 +48,7 @@ const PARTS = {
     const { p, t, open, menu, shot, end } = await session(browser); await open(EDIT); if (!(await t("references").count())) await t("side-checks").click();
     const count = () => p.locator(".react-flow__node").count(), state = async (id) => (await t(`check-${id}`)).getAttribute("data-state"), tidyMenu = async (loc, item) => { await loc.click({ button: "right" }); await t(item).click(); };
     await until(async () => (await state("compile")) === "ok" && (await state("logic")) === "ok", "compiled and compared"); assert.equal(await state("bytes"), "ok"); await shot("checks");
-    const n0 = await count(), not = p.locator(".react-flow__node-bas", { has: p.locator(".blk-name", { hasText: /^NOT$/ }) }).first(); await not.scrollIntoViewIfNeeded().catch(() => {});
+    await t("level-full").click(); await p.waitForTimeout(700); const n0 = await count(), not = p.locator(".react-flow__node-bas", { has: p.locator(".blk-name", { hasText: /^NOT$/ }) }).first(); await not.scrollIntoViewIfNeeded().catch(() => {});
     await t("level-sections").click(); await p.locator(".react-flow__node-folder", { hasText: "Economizer" }).dblclick(); await p.waitForTimeout(800);
     // replace AND by OR: every wire can stay
     await tidyMenu(p.locator(".react-flow__node-bas", { has: p.locator(".blk-name", { hasText: /^AND$/ }) }).first(), "ctx-replace"); await p.keyboard.type("OR"); await p.keyboard.press("Enter"); await p.waitForTimeout(400); assert.ok(await p.locator(".blk-name", { hasText: /^OR$/ }).count()); await t("undo").click(); await p.waitForTimeout(300); assert.equal(await p.locator(".blk-name", { hasText: /^OR$/ }).count(), 0);
