@@ -46,7 +46,7 @@ known to it and are never assumed.
 | Readback | Do the size and the code of the slot agree? |
 | Simulation | Was this version simulated? |
 
-Every check stands alone. *Send to Controller* still reads the slot, shows the difference and asks for a typed confirmation.
+Every check stands alone. *Send to Controller* still reads the slot, shows the difference and writes only after you confirm.
 Safety and commissioning locks are not part of the checks and cannot be skipped by them.
 
 ### Inconsistent readback

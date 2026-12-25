@@ -30,4 +30,4 @@ the browser only. Nothing here was tested on physical controllers.
 - Writers outside this system cannot be detected.
 - The simulator does not cover network points, Modbus devices, the controller's own PID loops or firmware behavior.
 - Active alarms in the tree are those of the last alarm poll. With `alarm_poll_s: 0` the tree shows none, which is not proof of none.
-- The PDF manual still describes the previous interface.
+- With no sheet at all, a first sheet can only be made from a template: *New Sheet* is in the menu of an open sheet.
