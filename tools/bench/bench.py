@@ -1,6 +1,7 @@
 """Bench: the panel in a browser with the integration's own backend and simulated controllers. Nothing real is reached.
 
 python tools/bench/bench.py [port] [extra program folder]    then open http://127.0.0.1:<port>/
+python tools/bench/bench.py [port] --manual                  adds the virtual controller 900100 of the user manual
 Needs the `homeassistant` package (see tests/ha_harness.py). The page is a stand-in for Home Assistant's frontend.
 """
 import asyncio
@@ -63,13 +64,19 @@ async def main(port: int, extra: str | None):
     tmp = Path(tempfile.mkdtemp(prefix="bench-"))
     with h.sim.SimController(instance=900001) as a, h.sim.SimController(instance=900002) as b:
         ahu = dict(demo_site.AHU)
-        if extra:  # listings to try, one file per slot: 08.txt …
+        if extra and extra != "--manual":  # listings to try, one file per slot: 08.txt …
             for f in sorted(Path(extra).glob("[0-9][0-9].txt")):
                 ahu[int(f.stem)] = (f"SLOT {int(f.stem)}", tc.compile_source(f.read_text().replace("\r", "").replace("\n", "\r\n")))
         fill(a, ahu, demo_site.LABELS[900001])
         fill(b, demo_site.VAV, demo_site.LABELS[900002])
         t3 = {"devices": {900001: {**h.device(a), "name": "Plant controller"}, 900002: {**h.device(b), "name": "Zone controller", "model": "T3-LB"}}}
+        manual = extra == "--manual"
+        if manual:
+            h.AGENT.name = "Service"
+            extra, t3["simulators"] = None, {900100: {"name": "T3-BB Test Bench", "model": "T3-BB"}}
         lab = await h.build(tmp, a, t3)
+        if manual:
+            lab.hass.states.async_set("sensor.supply_air_temperature", "71.2", {"unit_of_measurement": "°F", "device_class": "temperature", "friendly_name": "Supply air temperature"})
         await seed(lab, [a, b])
         b.code[1][:] = bytes(tb.CODE_SIZE)  # program 2 of the zone controller: size recorded, code gone
         await seed(lab, [a, b])

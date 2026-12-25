@@ -1,0 +1,230 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>BAS Wire Sheet User Manual</title><link rel="stylesheet" href="manual.css"></head><body>
+<!-- Source of docs/BAS_Wire_Sheet_User_Manual.pdf. See README.md. Every section element is a chapter and starts on a new page. -->
+<div class="cover"><h1>BAS Wire Sheet<br>User Manual</h1><p class="lead">Draw, understand, test and run control programs for TEMCO T3 controllers in Home Assistant</p>
+<img src="workbench-cover"><div class="ver">Version {{version}} · {{date}} · github.com/controlauto/bas-wiresheet<br>Screenshots show made-up sites with simulated controllers. This project is not affiliated with TEMCO Controls.</div></div>
+<div class="toc"><h2>Contents</h2>{{toc}}</div>
+
+<section><h1>Safety first</h1>
+<p>BAS Wire Sheet can change programs and point values that drive real equipment. Read this page before you connect it to a live building.</p>
+<div class="warn"><b>Warning</b>Software protection does not replace hard-wired safeties. Freeze Protection, fan proof and similar blocks run inside the controller program. Keep the hard-wired freezestat, high limits and interlocks in service.</div>
+<ul><li><b>Learn on the virtual controller.</b> It runs inside Home Assistant, needs no hardware and behaves like a real panel in the Explorer and the editor. You can build, send and watch the whole example in chapter 4 on it.</li>
+<li><b>Back up before the first change.</b> Use <b>T3000 Explorer &gt; Backups &gt; Back Up Now</b>, and keep a copy of the programs in T3000.</li>
+<li><b>Know who else writes the point.</b> A Home Assistant automation or another BACnet client can overwrite a value you set, even in Manual.</li>
+<li><b>Release what you override.</b> An output left in Manual ignores its program until someone sets it back to Auto.</li>
+<li><b>Try it in an unused program slot first,</b> writing to a spare variable instead of a physical output.</li></ul>
+<h2>What the panel always protects</h2><p>These rules apply under every access setting, including full access:</p>
+<ul><li>Points and programs whose labels mark them as safeties are locked: interlock, freeze, frost, safety, lockout, high or low limit, low water, emergency stop, fire and smoke. Equipment you list as locked is also protected.</li>
+<li>Destructive actions need a typed confirmation, for example <code>OUT2</code> or <code>PROGRAM 1</code>. <b>Send to Controller</b> is different: it shows a preview and then needs only one click, so read the preview.</li>
+<li>Writes to a controller are read back to verify them, and the change is recorded in <b>Change History</b>.</li>
+<li>A program slot that reports a size but returns no code is never treated as empty. It cannot be replaced until it reads correctly.</li></ul>
+<p>The locks work from the point labels, so give safety points clear names.</p>
+<h2>What has been tested</h2><p>The project's own test matrix (<code>docs/testing-matrix.md</code>) covers simulators and an isolated Home Assistant. It lists functions on physical TEMCO controllers as <b>Not Tested</b>. Commission the first program on each controller model with someone at the equipment.</p></section>
+
+<section><h1>Install and set up</h1><h2>What you need</h2>
+<table><tr><th style="width:32%">Item</th><th>Notes</th></tr>
+<tr><td>Home Assistant 2026.2 or later</td><td>Any installation type, if the network points below are met.</td></tr>
+<tr><td>BACnet IP integration</td><td>Custom integration from HACS (domain <code>bacnet</code>). Add your TEMCO controllers there first. A controller can also be added by IP address, without this integration.</td></tr>
+<tr><td>TEMCO T3 controllers</td><td>T3-BB, T3-LB, T3-TB, T3-TB-11I or TSTAT10, on BACnet/IP or on MS/TP behind a BACnet router.</td></tr>
+<tr><td>UDP port 47808</td><td>Open both ways between Home Assistant and each controller, without NAT. Home Assistant Container needs host networking.</td></tr>
+<tr><td>x86-64 (Intel or AMD) Linux host</td><td>Needed to compile, read and send programs. On ARM hosts such as a Raspberry Pi these functions report a compiler error; points, schedules, PID loops and monitoring sheets still work.</td></tr>
+<tr><td>Desktop browser</td><td>The workbench is designed for a desktop screen of 1366 x 768 or more. The mobile app is fine for viewing.</td></tr></table>
+<h2>Install from HACS</h2><ol><li>In Home Assistant open <b>HACS &gt; Integrations</b>, then the ⋮ menu and <b>Custom repositories</b>.</li><li>Add <code>https://github.com/controlauto/bas-wiresheet</code> with the category <b>Integration</b>.</li><li>Install <b>BAS Wire Sheet for TEMCO</b> and restart Home Assistant.</li><li>Open <b>Settings &gt; Devices &amp; services &gt; Add integration</b> and choose <b>BAS Wire Sheet</b>.</li><li>Open <b>BAS Wire Sheet</b> from the sidebar.</li></ol>
+<p>After an update, reload the browser page once with <kbd>Ctrl</kbd>+<kbd>F5</kbd>.</p>
+<h2>Choose the access level</h2><p>Open <b>Settings &gt; Devices &amp; services &gt; BAS Wire Sheet &gt; Configure</b>. Start with restricted access and widen it one controller at a time.</p>
+<table><tr><th style="width:32%">Setting</th><th>What it allows</th></tr>
+<tr><td>Restricted (default)</td><td>Reads programs where enabled. Writes only to the program slots and sandbox points you list.</td></tr>
+<tr><td>Full access, per controller</td><td>All 16 program slots and every unlocked point of that controller, physical outputs included, plus schedules, PID loops, ports, alarms and restores.</td></tr>
+<tr><td>Full access to every TEMCO controller</td><td>The same, on all controllers.</td></tr>
+<tr><td>Broad access</td><td>As full access on every controller, with fewer refusals on program edits. The panel shows a banner while it is on.</td></tr></table>
+<p>Only editors can change anything. Administrators are editors by default; add others under <b>General and access</b>. Everyone else has a view-only panel.</p>
+<h2>Set up the virtual controller</h2><p>The virtual controller is configured in <code>configuration.yaml</code>. Add this and restart Home Assistant:</p>
+<pre>bas_wiresheet:
+  t3000:
+    simulators:
+      900100:                    # BACnet instance of the virtual panel
+        name: T3-BB Test Bench
+        model: T3-BB</pre>
+<div class="note"><b>Important</b>While a <code>bas_wiresheet:</code> section exists in YAML, it replaces the settings made under <b>Configure</b>. On an installation that is already in use, put all your settings in YAML or practise on a separate test Home Assistant.</div>
+<p>The controller shows up in the project tree and in the Explorer, and <b>Tools &gt; Simulator</b> appears. It needs the x86-64 host to run programs.</p></section>
+
+<section><h1>Tour of the workbench</h1><p>The wire sheet is in the middle. Everything around it answers a question about it: where it belongs, what it is connected to, and whether it can be sent.</p>
+<figure class="crop" style="--h:740"><img src="section"><figcaption>The workbench. Left: the project tree. Top: tabs and the location of what is open. Center: one section of a program. Right: the side panel.</figcaption></figure>
+<table><tr><th style="width:24%">Part</th><th>What it is for</th></tr>
+<tr><td>Project tree <kbd>Ctrl</kbd>+<kbd>B</kbd></td><td>The site, its controllers, equipment, programs and sections, and the data of each controller.</td></tr>
+<tr><td>Tabs</td><td>Sheets, equipment pages, points and tools that are open. A dot marks unsaved changes.</td></tr>
+<tr><td>Location line</td><td>Where you are. Click a part to go there. ☆ keeps a bookmark, ⌖ shows the place in the tree.</td></tr>
+<tr><td>Header</td><td>Name, controller and slot; the kind of sheet; whether the slot is on; whether the sheet is the same as the controller; the program size.</td></tr>
+<tr><td>Side panel <kbd>]</kbd></td><td><b>Properties</b>, <b>References</b>, <b>Live</b>, <b>Docs</b> and <b>Checks</b>.</td></tr>
+<tr><td>Bottom panel</td><td>Simulation or monitoring, <b>Problems</b>, <b>Compiler</b>, <b>Watch</b>, <b>Why</b>, <b>Cross-references</b>, <b>Memory</b> and <b>History</b>.</td></tr>
+<tr><td>Tools</td><td><b>I/O and Variables</b>, <b>T3000 Explorer</b>, <b>Change History</b> and <b>Memory Warning Levels</b>. <b>Simulator</b> and <b>MCP Approvals</b> appear when they are set up.</td></tr></table>
+<p><b>One click selects, a double-click opens.</b> After any jump, <b>Back</b> (<kbd>Alt</kbd>+<kbd>←</kbd>) returns to the same place and zoom. Drag the edges to resize the panels. <kbd>\</kbd> hides everything except the sheet. The browser keeps the tabs and panels as you left them.</p>
+<h2>Two kinds of sheet</h2><table><tr><th style="width:14%"></th><th>T3000 Controller Program</th><th>Monitoring</th></tr>
+<tr><td>Runs in</td><td>The TEMCO controller. It keeps running if Home Assistant is off.</td><td>The browser, Home Assistant or Node-RED.</td></tr>
+<tr><td>Reads</td><td>Controller points: IN, OUT, VAR and Modbus registers.</td><td>Any Home Assistant entity.</td></tr>
+<tr><td>Writes</td><td>Outputs and variables of that controller.</td><td>Nothing. It shows values and raises alarms.</td></tr></table>
+<h2>Three modes</h2><ul><li><b>Edit</b>: change blocks, wires and settings.</li><li><b>Simulation</b>: test with values you type. No controller is touched.</li><li><b>Live Monitoring</b>: see the real values on the sheet. Read only.</li></ul>
+<h2>Toolbar</h2><table><tr><th style="width:24%">Button or menu</th><th>What it does</th></tr>
+<tr><td>Sections | Full Wire Sheet</td><td>Shows the parts of a program as closed boxes, or every block at once. A sheet opens as Full Wire Sheet. Shown only for sheets that have sections.</td></tr>
+<tr><td>Save Draft</td><td>Saves your work in progress. It is highlighted while there are unsaved changes.</td></tr>
+<tr><td>Sheet</td><td>New Sheet, New from Template, Import, Export, Document (a printable record), Save Revision, Revisions, Find Sheet or Slot, Delete Sheet. On monitoring sheets also deployment to a test Node-RED, if configured.</td></tr>
+<tr><td>View</td><td>Point names or addresses, compact blocks, section outlines, wire style, how constants are drawn, and the panels, the map and focus mode.</td></tr>
+<tr><td>Go</td><td>Fit the program, section or selection, find a block, show it in the project tree, explain an output, list the shortcuts.</td></tr>
+<tr><td>Tidy</td><td>Arranges the blocks from left to right by signal flow. Not on sheets generated from a controller.</td></tr>
+<tr><td>Find</td><td>Finds a block on this sheet by name, point, value or type.</td></tr>
+<tr><td>Code</td><td>Shows the Control Basic beside the sheet.</td></tr>
+<tr><td>Drawing OK</td><td>The drawing has no errors. With problems it shows how many; click to go to the next one. It does not say that the sheet is ready to send: see <b>Checks</b>.</td></tr>
+<tr><td>Compile</td><td>Shows the Control Basic code and its size. Sends nothing.</td></tr>
+<tr><td>Controller…</td><td>Starts, stops or removes the program in this sheet's slot.</td></tr>
+<tr><td>Send to Controller…</td><td>Compiles, compares, loads, verifies and starts the program. On a sheet generated from a controller, <b>Make Editable…</b> takes its place.</td></tr></table>
+<h2>Mouse and keyboard</h2><table><tr><th style="width:38%">Action</th><th>How</th></tr>
+<tr><td>Search the whole project</td><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td></tr>
+<tr><td>Back, forward</td><td><kbd>Alt</kbd>+<kbd>←</kbd>, <kbd>Alt</kbd>+<kbd>→</kbd></td></tr>
+<tr><td>Add a block</td><td>Double-click the empty sheet, or press <kbd>/</kbd>, and type its name. Or drag it from the library</td></tr>
+<tr><td>Connect</td><td>Drag from an output dot (right side) to an input dot (left side). While you drag, the inputs that fit stand out. Or drop the wire on a block to use its first free input</td></tr>
+<tr><td>Add the next block</td><td>Drop a wire on the empty sheet and choose the block: it is already wired</td></tr>
+<tr><td>Put a block into a wire</td><td>Right-click the wire and choose <b>Insert Block Here…</b></td></tr>
+<tr><td>Replace a block</td><td>Right-click it and choose <b>Replace Block</b>. The wires that fit stay</td></tr>
+<tr><td>Set a fixed value</td><td>Point at a block and click <b>set</b> beside an input without a wire</td></tr>
+<tr><td>Change a fixed value</td><td>Double-click the value</td></tr>
+<tr><td>Select several</td><td><kbd>Shift</kbd> + drag, or <kbd>Ctrl</kbd> + click</td></tr>
+<tr><td>Move the selection</td><td>Drag it, or use the arrow keys (<kbd>Shift</kbd> for 1 pixel)</td></tr>
+<tr><td>Copy, paste, duplicate</td><td><kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd></td></tr>
+<tr><td>Undo, redo</td><td><kbd>Ctrl</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td></tr>
+<tr><td>Find, save the draft</td><td><kbd>Ctrl</kbd>+<kbd>F</kbd>, <kbd>Ctrl</kbd>+<kbd>S</kbd></td></tr>
+<tr><td>Fit, tidy, code beside the sheet</td><td><kbd>F</kbd>, <kbd>T</kbd>, <kbd>C</kbd></td></tr>
+<tr><td>More commands</td><td>Right-click a block, a wire, a section, the empty sheet or a line of the tree. Press <kbd>?</kbd> for all shortcuts</td></tr></table>
+<h2>Constants</h2><p>A fixed value is drawn small, with its wire, so that only real functions look like blocks. <b>View &gt; Constants</b> has three ways to draw it: <b>On the Input</b>, <b>Small</b> and <b>Full Block</b>. The sheet and the program are the same in all of them.</p>
+<div class="two"><figure><img src="constants-small"><figcaption>Constants set to Small.</figcaption></figure><figure><img src="constants-full"><figcaption>The same blocks with Full Block.</figcaption></figure></div></section>
+
+<section><h1>Your first program</h1><p>You will build a small exhaust fan program: start the fan when the zone reaches 78 °F, stop it at 74 °F, and wait 10 seconds before starting. The example uses the virtual controller 900100.</p>
+<h2>Step 1. Name the points</h2><p>Good labels make sheets readable and let the safety locks work.</p>
+<ol><li>Open <b>Tools &gt; T3000 Explorer</b> and select the controller.</li><li>Open <b>Inputs</b>. If the inputs are not listed, click <b>Read from Controller</b>.</li><li>On IN1 click <b>Configure</b>. Set the description to <b>Zone Temperature</b> and the label to <b>ZONETEMP</b>. Check that the range matches the sensor.</li><li>Type <code>IN1</code> to confirm and click <b>Save to Controller</b>.</li><li>Do the same on <b>Outputs</b> for OUT1: description <b>Exhaust Fan 1</b>, label <b>EF1CMD</b>.</li></ol>
+<figure class="crop" style="--h:620"><img src="configure-point"><figcaption>Configuring IN1. Only the changed fields are written, then read back.</figcaption></figure>
+<h2>Step 2. Create the sheet</h2><ol><li>Open any sheet and click <b>Sheet &gt; New Sheet</b>. If you have no sheet yet, double-click <b>Templates and Libraries &gt; Program templates</b> in the project tree and create the demo of chapter 8 first.</li><li>Type the name <b>Exhaust Fan EF-1</b> and choose <b>T3000 Controller Program</b>.</li><li>Enter the controller's BACnet instance, <b>900100</b>, and a program slot, <b>1</b>. Pick a slot that is free.</li><li>Leave <b>Work Variables</b> at VAR125-128. The program uses them for timers and intermediate results, so no other program may use them.</li><li>Click <b>Create</b>.</li></ol>
+<figure class="mid"><img src="new-sheet"><figcaption>The New Sheet dialog.</figcaption></figure>
+<h2>Step 3. Add and set the blocks</h2><p>The sheet opens with the controller's inputs on the left and outputs on the right. It also appears in the project tree, under its controller.</p>
+<ol><li>Type <code>hyst</code> in <b>Search blocks</b> and drag <b>Hysteresis</b> to the sheet.</li><li>Search <code>delay</code> and drag <b>On Delay</b> to its right.</li><li>Click the title of the Hysteresis block. In <b>Properties</b> name it <b>Zone too warm</b>, set <b>On Above</b> to 78 and <b>Off Below</b> to 74.</li><li>Click the On Delay block, name it <b>Start delay</b> and set <b>Delay</b> to 10.</li></ol>
+<p>Zoom in with the mouse wheel when blocks show only their name: the settings appear when there is room to read them.</p>
+<figure class="crop" style="--h:560"><img src="block-settings"><figcaption>Block settings in Properties. A red mark means that a required input is not connected yet.</figcaption></figure>
+<h2>Step 4. Wire it</h2><ol><li>Drag from the dot beside input 1 (ZONETEMP) to <b>In</b> on Hysteresis.</li><li>Drag from <b>Out</b> on Hysteresis to <b>In</b> on On Delay.</li><li>Drag from <b>Out</b> on On Delay to the dot beside output 1 (EF1CMD).</li><li>Check that the toolbar says <b>Drawing OK</b>. If it shows errors, click it to go to each one.</li></ol>
+<figure class="crop" style="--h:560"><img src="finished-sheet"><figcaption>The finished sheet. The blue wire carries a number, the amber wires carry ON/OFF signals.</figcaption></figure>
+<p>An input takes one wire. Connecting a second one replaces the first.</p>
+<h2>Step 5. Save</h2><ol><li>Click <b>Save Draft</b>.</li><li>Click <b>Sheet &gt; Save Revision…</b>, type a short note such as <i>First version</i> and confirm. A revision is a numbered version that cannot change.</li></ol>
+<h2>Step 6. Simulate</h2><ol><li>Switch to <b>Simulation</b>.</li><li>In the bottom panel, set IN1 to 80.</li><li>Click <b>Step 1 s</b> a few times. Hysteresis turns ON and the delay counts down, but the output is still OFF.</li><li>Click <b>+15 s</b>. The delay ends and EF1CMD turns ON.</li><li>Set IN1 to 76: the fan stays on. Set it to 74: the fan stops.</li></ol>
+<figure><img src="simulation"><figcaption>Simulation at 80 °F after 20 seconds: the delay has ended and output 1 is ON. The bottom panel lists what changed in the last step.</figcaption></figure>
+<h2>Step 7. Check it</h2><ol><li>Return to <b>Edit</b> and open <b>Checks</b> in the side panel. Each line is a separate fact; chapter 7 explains them.</li><li>Click <b>Compile</b>. The dialog shows the Control Basic that will run, the points it writes and its size. A program slot holds 2000 bytes.</li></ol>
+<figure class="mid"><img src="compile"><figcaption>Compiled code. Confirm that Writes lists only the points you expect.</figcaption></figure>
+<h2>Step 8. Send it to the controller</h2><ol><li>Click <b>Send to Controller</b>. At this point the panel only compiles and reads.</li><li>Check the controller and program number, and <b>On the controller now</b>. If it says a program will be replaced, make sure it is the one you mean to replace.</li><li>Read the differences. Lines with <b>+</b> are added and lines with <b>-</b> are removed.</li><li>Leave <b>Run the program after sending</b> ticked to start it, or clear it to start it later.</li><li>Click <b>Load Program 1 and Run</b> (or <b>Replace Program</b>) and wait for <b>Sent and verified</b>.</li></ol>
+<figure class="mid"><img src="send-preview"><figcaption>The preview before sending. Nothing is written until you click the button at the bottom.</figcaption></figure>
+<div class="warn"><b>Warning</b>If the result says <b>NOT VERIFIED</b>, do not assume the old or the new program is running. Read the program again in the Explorer, check the equipment, and use <b>Reconcile</b> to settle which sheet owns the slot.</div>
+<h2>Step 9. Watch it run</h2><ol><li>On the virtual controller, open <b>Tools &gt; Simulator</b>, type <b>80</b> for IN1 and click <b>Set</b>. On a real controller, use the real sensor.</li><li>Return to the sheet and switch to <b>Live Monitoring</b>.</li><li>After about 10 seconds, output 1 shows ON.</li></ol>
+<figure><img src="live"><figcaption>Live Monitoring. IN1 reads 80 °F and the controller has turned output 1 ON.</figcaption></figure>
+<p>Blocks that keep a state, such as Hysteresis, timers and PI loops, show what the controller holds, not a guess. If the controller cannot be read, or it runs a different program, they show <b>No Telemetry</b> and the banner says why.</p></section>
+
+<section><h1>Finding your way</h1><h2>The project tree</h2><p>The tree goes from the site to its controllers, their equipment, programs, sections and blocks. <b>Controller data</b> under each controller holds its points, loops, schedules, alarms, trend logs, ports, history, backups and diagnostics.</p>
+<ul><li>Type in the search field to filter the tree: a program, an equipment, a point such as <code>OUT3</code>. The list beside it shows only programs with unsaved changes, with problems, that are on, or in commissioning.</li><li>Right-click a line and choose <b>Add to Favorites</b> to keep it at the top.</li><li>A red dot marks a problem. Point at it to read which one.</li></ul>
+<p>The tree is display only. Renaming, moving or grouping something there never changes a sheet, a program slot or the order in which programs run.</p>
+<h2>Group programs by equipment</h2><ol><li>Click <b>✦</b> above the tree.</li><li>Read each proposal. It says why a program belongs there: its name, its comments, its point names or the points it shares.</li><li>Clear what is wrong, correct the names, and click <b>Add to the Tree</b>. Nothing is stored before that.</li></ol>
+<figure class="mid"><img src="suggest"><figcaption>Suggested equipment. A program used by several units is proposed as shared.</figcaption></figure>
+<p>Drag a program to another unit to move it, or right-click it and use <b>Also show under</b> to list it in several. It stays one program and runs once.</p>
+<h2>The equipment page</h2><p>Double-click an equipment to see its inputs, programs and outputs on one page, with the points that link the programs. Double-click a section to open the program there.</p>
+<figure class="crop" style="--h:720"><img src="equipment"><figcaption>An air handling unit with four programs.</figcaption></figure>
+<p>Set <b>Commissioning</b> to pending on a unit that is not finished. Its pages then say that its readings are not evidence of a failure. This is a note for people; it does not lock anything. To lock equipment, list it under <code>locked_equipment</code> in the configuration.</p>
+<h2>Search everything</h2><p><kbd>Ctrl</kbd>+<kbd>K</kbd> searches programs, equipment, sections, blocks and points in all controllers. Use the arrow keys and <kbd>Enter</kbd>. <b>Recent</b> lists the last places, and <b>Bookmarks</b> the ones you marked with ☆.</p>
+<figure class="mid"><img src="search"><figcaption>Every result says where it is.</figcaption></figure></section>
+
+<section><h1>Understanding a program</h1><h2>Turn a controller program into a sheet</h2><ol><li>In <b>T3000 Explorer &gt; Programs</b>, click <b>Read Program List</b>.</li><li>Click <b>Create Wire Sheet</b> on the program. The sheet documents that program and cannot be sent.</li></ol><p>The header tells you whether the controller still has the same program. Click that badge for the details.</p>
+<h2>Sections</h2><p>The sections of a program come from its REM comments. <b>Sections</b> shows them as boxes with the signals between them; a double-click opens one. A signal that leaves the section ends in a named tag, and a double-click on the tag goes to its other end.</p>
+<figure class="crop" style="--h:640"><img src="sections"><figcaption>A program of five sections. The first figure of chapter 3 shows the Economizer section open.</figcaption></figure>
+<p>On your own sheets, select blocks, right-click and choose <b>Make Section</b>.</p>
+<h2>Control Basic beside the sheet</h2><p>Click <b>Code</b> or press <kbd>C</kbd>. Click a line to find its blocks, or select a block to find its lines. For a sheet made from a controller, <b>Original</b> is the code exactly as it was read.</p>
+<figure class="crop" style="--h:700"><img src="code"><figcaption>Line 150 and the two blocks that draw it.</figcaption></figure>
+<h2>Who writes and reads a point</h2><p>Search the point with <kbd>Ctrl</kbd>+<kbd>K</kbd>, or select its block and open <b>References</b>. You see every program that writes or reads it, with the lines. <b>Go</b> takes you there.</p>
+<figure class="crop" style="--h:520"><img src="points"><figcaption>I/O and Variables with the references of VAR12.</figcaption></figure>
+<div class="note"><b>Important</b>The list is made from the stored copies of the programs and from the sheets. Writers outside this system, such as an operator at another workstation, are not known to it. Read the programs again if the copies may be old.</div>
+<p><b>Tools &gt; I/O and Variables</b> has three views. <b>Table</b> lists the points of all controllers, with filters and export. <b>Terminals</b> draws the terminal strips. <b>Compare CSV</b> reads a point list or an I/O schedule exported as CSV, for example from EPLAN, and lists what differs. It changes neither side.</p>
+<h2>Follow a signal</h2><p>Right-click a block and choose <b>Trace Signal</b>. Blue marks what feeds it and orange marks what it affects. <b>Clear Trace</b> removes the colors.</p>
+<figure class="crop" style="--h:560"><img src="trace"><figcaption>Tracing the Hysteresis block: zone temperature upstream, start delay and fan output downstream.</figcaption></figure>
+<h2>Why is this output on or off?</h2><p>In Simulation or Live Monitoring, open <b>Why</b> in the bottom panel and choose an output. The first line names what decided it; the tree below shows each step.</p>
+<figure><img src="why"><figcaption>The heating valve is at 100 % because the freeze input is on.</figcaption></figure>
+<p>The explanation covers the open sheet. If the cause is a value from another program, it names the point: open its references to go on.</p>
+<h2>Watch values</h2><p><b>Watch</b> keeps a list of points, timers and local variables with their last values. Type what you expect in <b>Expected</b> and the row says when the value differs.</p>
+<figure><img src="watch"><figcaption>A watch list during a simulation.</figcaption></figure>
+<h2>What the simulation does not cover</h2><ul><li>Points of other controllers and Modbus registers hold the value you type.</li><li>The controller's own PID loops run in its firmware and are not simulated.</li><li>Scan rate, Auto/Manual and what is kept after a power loss are not simulated. <b>1 Scan</b> is half a second; a controller's scan time depends on its load.</li></ul></section>
+
+<section><h1>Changing a program safely</h1><h2>Change a sheet you made</h2><ol><li>Open the sheet in <b>Edit</b> and make the change.</li><li>Simulate it.</li><li>Look at <b>Checks</b>.</li><li>Click <b>Send to Controller…</b>, review the differences and confirm. The previous program is kept as a backup.</li></ol>
+<h2>Change a program that is already on a controller</h2><ol><li>Open its sheet (chapter 6) and click <b>Make Editable</b>. Leave <b>Work Variables</b> empty: the panel reads the controller and picks variables that no program uses.</li><li>Open the copy and make the change. The copy keeps the structure of the original code, so a small change stays a small change.</li><li>Fix any listed errors, and review the differences carefully before sending.</li></ol>
+<div class="note"><b>Limit</b>A copy of a program with a <code>GOTO</code> that jumps backward does not compile, and the sheet says so. Change such a program as code in the Explorer or in T3000. The original listing stays available.</div>
+<div class="tip"><b>Tip</b>If the controller cannot be read, for example for a sheet made from a .prog file, enter free variables yourself, such as VAR120-124. No program on that controller may use them, including this one.</div>
+<h2>Checks</h2><div class="side"><figure><img src="checks"><figcaption>An editable copy that is still equal to the controller's program.</figcaption></figure><div><p>Every line stands alone. A valid drawing does not mean that the program compiles, and a program that compiles was not necessarily tested.</p>
+<table><tr><th style="width:40%">Check</th><th>Question it answers</th></tr><tr><td>Graphical validation</td><td>Is the drawing complete?</td></tr><tr><td>Compilation</td><td>Does T3000's compiler accept it, and how many bytes does it need?</td></tr><tr><td>Read back into blocks</td><td>Does the compiled code mean the same as the sheet?</td></tr><tr><td>Controller logic match</td><td>Does the controller have this logic?</td></tr><tr><td>Bytecode match</td><td>Is it the same byte for byte?</td></tr><tr><td>Readback</td><td>Do the size and the code of the slot agree?</td></tr><tr><td>Simulation</td><td>Was this version simulated? The result is yours to judge.</td></tr></table>
+<p>A dash means not available or not done. The bytes can differ while the logic is the same.</p></div></div>
+<h2>Program memory</h2><p>A slot holds 2000 bytes. The bar shows the actual size from the compiler, for the original and for your sheet. Set when it turns yellow or orange in <b>Tools &gt; Memory Warning Levels</b>; red always means that the program does not fit. The panel never divides a program over several slots by itself, because that changes the order of execution and what happens when one part stops.</p>
+<h2>Inconsistent readback</h2><p>Sometimes a controller reports a size for a program but its code reads empty. <b>That is not an empty slot.</b> The panel keeps the last good copy, shows it, and blocks replacement and reconcile.</p>
+<figure class="crop" style="--h:460"><img src="inconsistent"><figcaption>A slot whose code reads empty. The last good copy is on the right.</figcaption></figure>
+<p>Click <b>Check Readback</b>. It reads the size and the code three times and writes nothing. If the result stays the same, check the program in T3000 and at the equipment before you load anything.</p>
+<h2>Stop, start or remove a program</h2><p>Click <b>Controller</b>. To stop a program, type <code>PROGRAM 1</code> (with your slot number) and click <b>Stop</b>. A stopped program can be started again or removed.</p>
+<div class="warn"><b>Warning</b>Stopping a program does not turn its outputs off. They hold their last values. Put the equipment in a safe state first.</div>
+<h2>Go back to an earlier version</h2><p>Click <b>Sheet &gt; Revisions</b>. <b>View</b> shows a version and <b>Restore as Draft</b> recovers it; send it again to put it on the controller. <b>Compare Revisions</b> appears when there are at least two.</p>
+<h2>Reuse your own logic</h2><ul><li>Select blocks, right-click and choose <b>Save as Function Block</b>. It appears in the library under <b>My Function Blocks</b>; a double-click inserts a copy with ordinary blocks.</li><li>Right-click a section and choose <b>Duplicate Section</b> for a second, similar unit. Then change its points.</li><li>Write why something is done in <b>Docs &gt; Notes on this block</b>. Notes stay with the sheet and are not part of the program.</li></ul>
+<h2>Set up a terminal from the sheet</h2><p>Click a terminal on the controller drawing to see and change its label, range, calibration and Auto/Manual in <b>Properties</b>. <b>Save to Controller</b> writes at once; it is not part of the draft.</p>
+<h2>Control who can edit a sheet</h2><p>Click the empty sheet. Under <b>Who Can Edit</b> in Properties, select users and click <b>Save Access</b>. With nobody selected, every editor can change the sheet. Administrators always can.</p></section>
+
+<section><h1>Templates and HVAC sequences</h1><p>Click <b>Sheet &gt; New from Template…</b> to start from a ready-made sequence.</p>
+<table><tr><th>Template</th><th style="width:22%">Type</th><th style="width:20%">Programs</th></tr><tr><td>VAV Terminal - Hot Water Reheat</td><td>T3000</td><td>1</td></tr><tr><td>AHU - VAV with Economizer</td><td>T3000</td><td>2, load both</td></tr><tr><td>Heat Exchanger - Steam to Hot Water</td><td>T3000</td><td>1</td></tr><tr><td>Hot Water Pumps - Duplex VFD</td><td>T3000</td><td>2, load both</td></tr><tr><td>Demo: VAV Reheat + AHU</td><td>Simulation only</td><td>None</td></tr><tr><td>AHU Economizer Monitoring</td><td>Monitoring</td><td>None</td></tr><tr><td>Heat Exchanger Monitoring</td><td>Monitoring</td><td>None</td></tr><tr><td>Point Data Freshness (up to 6 points)</td><td>Monitoring</td><td>None</td></tr></table>
+<ol><li>Choose the template and type a sheet name.</li><li>Enter the controller's BACnet instance and a free program slot. Two-program templates need two different slots.</li><li>Match every point to your wiring. The defaults are only examples.</li><li>Fix any red message, then click <b>Create Sheet</b>.</li><li>Review the settings of each block, simulate, and send.</li></ol>
+<figure class="mid"><img src="template"><figcaption>The template checks your points. Here the steam valve needs an analog output, and OUT1 is digital on a T3-BB. OUT13 to OUT24 are analog.</figcaption></figure>
+<div class="warn"><b>Warning</b>The AHU and duplex pump templates split one sequence over two programs linked by shared variables. Load and run both. If one stops, the outputs it drives hold their last values. Read <code>docs/hvac-package.md</code> before using them on equipment.</div>
+<h2>Try the VAV and AHU demo</h2><ol><li>Create a sheet from <b>Demo: VAV Reheat + AHU (simulation)</b>.</li><li>Switch to <b>Simulation</b> and choose the scenario <b>vav-ahu-static-reset</b>.</li><li>Click <b>+60 s</b> three times. The zone warms, the box asks for more air, the duct static setpoint rises and the fan speeds up.</li></ol>
+<figure><img src="demo"><figcaption>The demo after 180 seconds. The static pressure setpoint has risen to 1.45 in. w.c.</figcaption></figure>
+<h2>Adjust setpoints from Home Assistant</h2><p>HVAC blocks can publish parameters as Home Assistant entities. Select the block, click <b>Expose to Home Assistant…</b> and choose <b>Read Only</b> or <b>Adjustable</b> for each parameter. Then assign variables, initialize them and send the program again. Each adjustable parameter adds code. The full procedure is in <code>docs/hvac-parameters-in-home-assistant.md</code>.</p></section>
+
+<section><h1>Monitoring sheets and alarms</h1><p>A monitoring sheet watches Home Assistant entities from any integration. It never writes to equipment. This example raises an alarm when a supply air temperature leaves 50 to 65 °F, and shows whether the sensor data is fresh.</p>
+<ol><li>Click <b>Sheet &gt; New Sheet…</b>, type a name and keep the type <b>Monitoring (Home Assistant)</b>.</li><li>Add <b>Entity Input</b> and choose the temperature entity.</li><li>Add <b>Range Check</b> with Low 50 and High 65, and wire <b>Value</b> to <b>In</b>.</li><li>Add <b>Alarm</b>. Set the text, severity and delay, and wire <b>Out of Range</b> to <b>Condition</b>.</li><li>Add <b>Data Freshness</b> and wire <b>Sample</b> to it. Set <b>Stale After</b>, and write the reason for that time in <b>Threshold Basis</b>, which is required.</li><li>Wire its <b>Status</b> output to a <b>Status Display</b>.</li><li>Click <b>Save Draft</b> and <b>Sheet &gt; Save Revision…</b>, and switch to <b>Live Monitoring</b>.</li></ol>
+<figure><img src="monitoring"><figcaption>The temperature is 71.2 °F, so the alarm is active. The bottom panel shows the freshness and quality of each point.</figcaption></figure>
+<h2>Run it all the time</h2><p>Live Monitoring is calculated only while the panel is open. To keep the sheet running, return to <b>Edit</b>, click the empty sheet and choose <b>Run Continuously</b> in Properties. Home Assistant then creates a status sensor for the sheet and sends notifications for alarms and lost data. After saving a new revision, click <b>Run r2</b> (or the new number) to use it.</p>
+<h2>Data freshness</h2><table><tr><th style="width:28%">Status</th><th>Meaning</th></tr><tr><td>Fresh</td><td>A new sample arrived within the set time.</td></tr><tr><td>Stale</td><td>No new sample within the set time. The value shown may be old.</td></tr><tr><td>Unavailable</td><td>Home Assistant has no valid value.</td></tr><tr><td>Freshness Unknown</td><td>The arrival of new samples cannot be proven.</td></tr></table></section>
+
+<section><h1>T3000 Explorer</h1><p>The Explorer works directly on a controller. Open it with <b>Tools &gt; T3000 Explorer</b>, or open one kind of data from <b>Controller data</b> in the project tree. Use <b>Discover Devices</b> to search the network, or <b>Add by IP</b> for a controller that is not in the BACnet integration.</p>
+<h2>Override an output</h2><ol><li>Open <b>Outputs</b>. Click <b>Read from Controller</b> if the output is not listed.</li><li>Click <b>Control</b> on the output.</li><li>Choose <b>Manual</b> and ON, OFF or a value.</li><li>Type the point name to confirm and click <b>Apply</b>.</li><li>When you finish, choose <b>Auto</b>, type the point name again and click <b>Release to Auto</b>.</li></ol>
+<figure class="crop" style="--h:560"><img src="override"><figcaption>Overriding OUT2 to ON. The output holds this value until it is released to Auto.</figcaption></figure>
+<div class="warn"><b>Warning</b>This command drives the physical output. Check the equipment and the people near it first. A Hand/Off/Auto switch on the controller has priority and cannot be changed from here.</div>
+<h2>View and edit a program as code</h2><p>In <b>Programs</b>, click <b>Read Program List</b> and then <b>View</b>. <b>Show Live Values</b> puts the current value beside each line and refreshes every 5 seconds. To change the code, edit the text, click <b>Compile and Compare</b>, check the differences, type the confirmation and click <b>Update Controller</b>. <b>Restore Previous Version</b> undoes the last update.</p>
+<figure><img src="live-code"><figcaption>Live values beside the code. Here IN1 is 80 and OUT1 is ON.</figcaption></figure>
+<h2>Set a weekly schedule</h2><ol><li>Open <b>Schedules</b> and click <b>Edit</b> on a weekly routine.</li><li>Enter up to four ON/OFF pairs per day. <b>Copy Monday to Tue–Fri</b> saves typing.</li><li>Type the routine name, for example <code>WR1</code>, and click <b>Save to Controller</b>.</li></ol>
+<figure><img src="schedule"><figcaption>A weekday schedule from 7:00 AM to 6:00 PM. The bars show the ON periods.</figcaption></figure>
+<p>Holiday 1 and Holiday 2 apply on the days marked in the annual routines linked to them in T3000.</p>
+<h2>Other tabs</h2><table><tr><th style="width:20%">Tab</th><th>Use it to</th></tr><tr><td>PID Loops</td><td>Tune the 16 controller PID loops: setpoint, proportional band, reset, rate, bias and action. Tick <b>Show unused</b> to see all of them.</td></tr><tr><td>Ports</td><td>Set each RS-485 port as Modbus Master, Modbus Slave, BACnet MS/TP or Unused, with its baud rate. Changing a port in use cuts its communication.</td></tr><tr><td>Alarms</td><td>Read, acknowledge and delete the controller's own alarms.</td></tr><tr><td>Trend Logs</td><td>See the controller's monitors, with charts from the Home Assistant recorder.</td></tr><tr><td>Backups</td><td>Save, compare and restore the whole controller.</td></tr></table>
+<h2>Read a Modbus device</h2><ol><li>Wire the device to an RS-485 port. Match the baud rate and give it a unique slave ID.</li><li>In <b>Ports</b>, set that port to <b>Modbus Master</b>.</li><li>On a T3000 sheet add <b>Modbus Read</b>. Enter the slave ID, register type, register number and scale from the device manual.</li><li>Wire it like any other input and send the program.</li></ol></section>
+
+<section><h1>Backups and history</h1><h2>Back up a controller</h2><ol><li>Open <b>T3000 Explorer &gt; Backups</b>.</li><li>Type a note, for example <i>Before changes</i>, and click <b>Back Up Now</b>. It only reads the controller, and can take about 2 minutes.</li><li>Click <b>Pin</b> on the copies you must keep, and <b>Download</b> to store one elsewhere.</li></ol>
+<figure class="crop" style="--h:420"><img src="backup"><figcaption>A finished backup with its note.</figcaption></figure>
+<p>Each controller keeps up to 12 backups; pinned ones are never dropped. A backup covers programs, points, PID loops, schedules, trend log definitions and settings.</p>
+<h2>Restore</h2><ol><li>Compare two backups to see what changed.</li><li>Tick only the items you want to put back.</li><li>Type <code>RESTORE</code> and confirm. A new backup is taken first.</li><li>Read the result of each item: ok, partial, failed or uncertain. Check anything that is not ok.</li></ol><p>Network settings are never restored.</p>
+<h2>History and Program Watch</h2><p><b>Tools &gt; Change History</b> records the changes made from the panel. Choose <b>All</b> to include point changes and backups. <b>Program Watch</b> reads the programs every night, at 02:30 by default, and notifies you when someone changed one outside the panel, for example in T3000. Click <b>Check Programs Now</b> to run it at any time.</p>
+<figure class="crop" style="--h:620"><img src="history"><figcaption>The history of the examples in this manual, filtered by All.</figcaption></figure></section>
+
+<section><h1>Troubleshooting</h1><table><tr><th style="width:34%">Problem</th><th>What to check</th></tr>
+<tr><td>The panel looks like an older version</td><td>Reload the page with <kbd>Ctrl</kbd>+<kbd>F5</kbd>.</td></tr>
+<tr><td>I lost my place</td><td>Press <kbd>Alt</kbd>+<kbd>←</kbd>. <kbd>F</kbd> fits the whole program, and <b>Full Wire Sheet</b> shows every block.</td></tr>
+<tr><td>The panels are gone</td><td>Focus mode is on. Press <kbd>\</kbd> or click <b>Leave Focus Mode</b>.</td></tr>
+<tr><td>Buttons are grey or missing, or the header says View Only</td><td>Your account is not an editor, the sheet is restricted, or you are not in Edit mode.</td></tr>
+<tr><td>Save Revision or Send to Controller is disabled</td><td>Fix the errors: click the error count in the toolbar. Sending is also blocked while the readback is inconsistent.</td></tr>
+<tr><td>Required input is not connected</td><td>Wire the input. Optional inputs can stay open.</td></tr>
+<tr><td>A block is not in the library</td><td>Search for it, or tick <b>Show blocks for other sheet types</b>.</td></tr>
+<tr><td>A copy of a controller program does not compile</td><td>Read the message under <b>Compiler</b>. A backward <code>GOTO</code> is not supported (chapter 7).</td></tr>
+<tr><td>Program is over 2000 bytes</td><td>Shorten it, split it yourself over two programs, or expose fewer HVAC parameters.</td></tr>
+<tr><td>Inconsistent readback</td><td>Use <b>Check Readback</b> (chapter 7). Do not load a program over it.</td></tr>
+<tr><td>Controller does not answer</td><td>Check its IP address, UDP 47808 in both directions, and NAT. For MS/TP, set the router under <b>General and access</b>.</td></tr>
+<tr><td>Compiler error on every sheet</td><td>The host is not x86-64.</td></tr>
+<tr><td>A point shows Locked</td><td>Its label marks it as a safety, or it is in the locked list. This is intended.</td></tr>
+<tr><td>A manual value changes by itself</td><td>An automation or another BACnet client also writes that point.</td></tr>
+<tr><td>Different from controller</td><td>The controller holds a different program. Click the badge for the difference before sending again.</td></tr>
+<tr><td>Timers or wires show No Telemetry</td><td>Read the banner above the sheet: the controller did not answer, the program is stopped, or it is not this sheet.</td></tr>
+<tr><td>Draft Changed Elsewhere</td><td>Someone saved the sheet meanwhile. Keep editing, reload, or save yours as a copy.</td></tr>
+<tr><td>Two sheets claim the same slot</td><td>Use <b>Sheet &gt; Find Sheet or Slot… &gt; Reconcile</b> to match them with the program on the controller.</td></tr>
+<tr><td>Favorites or bookmarks are missing on another computer</td><td>Favorites, bookmarks, the watch list and warning levels are kept in each browser. Equipment and section names are shared.</td></tr></table>
+<h2>Getting help</h2><p>Report a problem at <code>github.com/controlauto/bas-wiresheet/issues</code>. Include the BAS Wire Sheet and Home Assistant versions, the controller model and the exact message. Remove site names, IP addresses and passwords, and do not attach a complete .prog file from a live site: it can contain the controller's user logins.</p></section>
+
+<section><h1>Block reference</h1><p>The last column shows where each block can be used: T3000 program sheets, monitoring sheets or both.</p>{{blocks}}</section>
+</body></html>
