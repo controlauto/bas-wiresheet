@@ -40,7 +40,7 @@ from .const import (
 from . import t3000, t3000_alarms, t3000_bacnet, t3000_basic, t3000_import, t3000_points, t3000_policy, t3000_settings, t3000_sim, t3000_snapshot, t3000_tables, t3000_toolchain
 from .controller_tools import AlarmWatch, SnapshotStore
 from .t3000_policy import make_guard
-from . import exposure, mapping, program_build, program_watch, project, protection, readback, recovery, slots
+from . import exposure, mapping, program_build, program_watch, project, protection, readback, recovery, slots, verification
 from .mcp_tools import policy as mcp_policy
 from .program_watch import ProgramWatch
 from .sheet_runner import SheetRunner
@@ -1257,7 +1257,7 @@ async def ws_mcp_approvals(hass, connection, msg):
     ops = [store.get(i) for i in list(store.items)]
     for op in ops:
         await server._settle_job(hass, hass.data[DOMAIN], op)
-    connection.send_result(msg["id"], {"operations": [o.public() for o in reversed(ops)][:50], "pending": len(store.pending())})
+    connection.send_result(msg["id"], {"operations": [o.public() for n, o in enumerate(reversed(ops)) if n < 50 or o.status in ("pending_approval", "approved", "applying")], "pending": len(store.pending())})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/mcp_decide", vol.Required("operation_id"): str, vol.Required("approve"): bool,
@@ -1423,6 +1423,9 @@ async def ws_t3_point_config(hass, connection, msg):
         connection.send_error(msg["id"], "t3000", str(err))
         return
     ranges = t3000_points.range_lists(kind)
+    devcfg = t3000_policy.device_configs(hass.data[DOMAIN]["conf"].get("t3000", {})).get(instance)
+    name = f"{kind}{index}"
+    result["locked"] = protection.point_lock(devcfg, name, _t3_point_texts(hass, instance).get(name, ""), result["label"], result["description"])
     connection.send_result(msg["id"], {**result, "units_analog": ranges["analog"], "units_digital": ranges["digital"],
                                        "description_max": t3000_points.KINDS[kind][3] - 1, "label_max": t3000_points.LABEL_LEN - 1})
 
@@ -3508,7 +3511,7 @@ def _recovery_row(hass, instance: int, slot: int, dev: dict) -> dict:
     return {"instance": instance, "controller": dev["name"], "model": dev["model"], "slot": slot, "description": entry.get("description", ""),
             "label": entry.get("label", ""), "state": state, "state_label": label, "indicator": colour, "verification": check,
             "reported_size": size, "code_size": None if check["used"] is None else 0 if check["blocked"] else check["used"],
-            "running": (entry.get("last_seen") or entry).get("on") if entry else None, "last_good_read_at": max(seen) if seen else (good or {}).get("at"),
+            "running": verification.newest(entry).get("on") if entry else None, "last_good_read_at": max(seen) if seen else (good or {}).get("at"),
             "last_good": good or None, "logic_verified": bool(best) if check["blocked"] else state == "verified", "size_match": recovery.size_matches(best, size),
             "available": bool(best), "eligibility": recovery.eligibility(state, best, last_check, bool(fresh), slot in dev["slots"]),
             "check": last_check, "recovery": text, "last_recovery": done}
@@ -3891,6 +3894,7 @@ async def _program_action(hass, connection, msg, instance: int, slot: int, actio
     else:  # started or stopped: same program, new on/off state
         prev = repo.slot_states().get(tgt) or {}
         await repo.note_slot_state(tgt, {**{k: prev.get(k) for k in ("logic", "used", "metadata", "inconsistent")}, "on": action == "start"})
+        await hass.data[DOMAIN]["watch"].switched(instance, slot, action == "start")
     await repo.add_audit({"by": by, "action": f"program_{action}", "target": f"t3000:{instance}:{slot}", "ok": True,
                           "detail": f"Program {slot} {action}"})
     return result

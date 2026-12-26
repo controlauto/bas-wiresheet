@@ -1,5 +1,6 @@
 // Explorer tabs for T3000 schedules (weekly and annual routines) and PID controllers.
 import { typedOk } from "./confirm.js";
+import { listed } from "./names.js";
 import React, { useEffect, useState } from "react";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -284,7 +285,7 @@ export function Ports({ ws, device, canWrite }) {
 const fmtWhen = (iso) => (iso ? new Date(iso).toLocaleString() : "—");
 
 /* ---------------- controller alarm log ---------------- */
-export function Alarms({ ws, device, canWrite }) {
+export function Alarms({ short = () => "", ws, device, canWrite }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -312,7 +313,7 @@ export function Alarms({ ws, device, canWrite }) {
         <tbody>{data.alarms.map((a) => (
           <tr key={a.index} className={a.active && !a.acknowledged ? "alarm-row" : ""} data-testid={`t3-alarm-${a.index}`}>
             <td className="mono">{a.index}</td><td>{a.message}</td><td className="small">{fmtWhen(a.time)}</td>
-            <td className="small">{a.source === "firmware" ? "Controller firmware" : a.program ? `Program ${a.program}` : "Program"}{a.point ? ` · ${a.point}` : ""}</td>
+            <td className="small">{a.source === "firmware" ? "Controller firmware" : a.program ? `Program ${a.program}` : "Program"}{a.point ? ` · ${listed([a.point], short)}` : ""}</td>
             <td>{a.active ? (a.acknowledged ? <span className="chip dq">Acknowledged</span> : <span className="chip bad">Active</span>) : a.restored ? <span className="chip ok">Restored</span> : <span className="muted">—</span>}</td>
             <td className="nowrap">{canWrite && <>
               {a.active && !a.acknowledged && <button className="btn sm" disabled={busy} onClick={() => act(a.index, "acknowledge")} data-testid={`t3-alarm-ack-${a.index}`}>Acknowledge</button>}
@@ -324,7 +325,7 @@ export function Alarms({ ws, device, canWrite }) {
 }
 
 /* ---------------- monitors (trend logs) ---------------- */
-export function Monitors({ ws, device, TrendChart }) {
+export function Monitors({ short = () => "", ws, device, TrendChart }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
   const [open, setOpen] = useState(null);
@@ -340,11 +341,11 @@ export function Monitors({ ws, device, TrendChart }) {
       {data && !used.length && <div className="muted pad" data-testid="t3-monitors-empty">No monitor is configured on this controller. The points' history is still available from Home Assistant: open a point in Inputs, Outputs or Variables, or use History.</div>}
       {used.length > 0 && <table className="points" data-testid="t3-monitor-table"><thead><tr><th>#</th><th>Label</th><th>Points</th><th>Interval</th><th>State</th><th /></tr></thead>
         <tbody>{used.map((m) => (<React.Fragment key={m.index}>
-          <tr><td className="mono">AMON{m.index}</td><td>{m.label || "—"}</td><td className="mono small">{m.inputs.join(", ")}</td><td>{iv(m.interval_s)}</td>
+          <tr><td className="mono">AMON{m.index}</td><td>{m.label || "—"}</td><td className="mono small">{listed(m.inputs, short)}</td><td>{iv(m.interval_s)}</td>
             <td>{m.on ? <span className="chip ok">Logging</span> : <span className="chip unk">Off</span>}</td>
             <td><button className="btn sm" onClick={() => setOpen(open === m.index ? null : m.index)} data-testid={`t3-monitor-chart-${m.index}`}>{open === m.index ? "Hide Chart" : "Chart"}</button></td></tr>
           {open === m.index && <tr><td colSpan={6}>{Object.keys(m.entities).length
-            ? Object.entries(m.entities).map(([p, ent]) => <div key={p}><div className="small mono">{p} · {ent}</div><TrendChart ws={ws} entityId={ent} title={p} /></div>)
+            ? Object.entries(m.entities).map(([p, ent]) => <div key={p}><div className="small mono">{listed([p], short)} · {ent}</div><TrendChart ws={ws} entityId={ent} title={p} /></div>)
             : <div className="muted small">None of these points has a Home Assistant entity to chart.</div>}</td></tr>}
         </React.Fragment>))}</tbody></table>}
     </div>

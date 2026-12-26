@@ -18,7 +18,7 @@ export function pointRows({ data, refs, names, org }) {
 export function filterPoints(rows, { q = "", instance = null, kind = "", equipment = "", show = "" } = {}) {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   return rows.filter((r) => (instance === null || r.instance === instance) && (!kind || r.kind === kind) && (!equipment || r.equipment.split(", ").includes(equipment))
-    && (!show || (show === "several" ? r.state.level === "review" : show === "unused" ? !r.writers.length && !r.readers.length : show === "locked" ? r.safety === "Locked" : show === "pending" ? !!r.commissioning : show === "nowriter" ? r.kind !== "IN" && !r.writers.length && r.readers.length > 0 : true))
+    && (!show || (show === "several" ? r.state.level === "review" : show === "unused" ? !r.writers.length && !r.readers.length : show === "nolabel" ? !r.label && r.writers.length + r.readers.length > 0 : show === "locked" ? r.safety === "Locked" : show === "pending" ? !!r.commissioning : show === "nowriter" ? r.kind !== "IN" && !r.writers.length && r.readers.length > 0 : true))
     && words.every((w) => (/^(in|out|var)\d+$/.test(w) ? r.point.toLowerCase() === w : /^prg\d+$/.test(w) ? [...r.writers, ...r.readers].includes(Number(w.slice(3))) : `${r.point} ${r.name} ${r.description} ${r.label} ${r.controller} ${r.instance} ${r.equipment} ${r.entity}`.toLowerCase().includes(w))));
 }
 

@@ -3,6 +3,7 @@ import { plainLabel } from "./view.js";
 import { templateIssues, templateValue } from "./templates.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fmtTime } from "./model.js";
+import { toCsv } from "./pointsdb.js";
 import { roundedPath } from "./router.js";
 
 /* ---------------- History ---------------- */
@@ -14,9 +15,14 @@ export const ACTION_LABEL = {
   program_changed_outside: "Program changed outside the panel", program_checked: "Panel change confirmed",
   send: "Sent to controller", upload: "Program loaded", snapshot_restore: "Backup restored", snapshot: "Backup taken", reconcile: "Slot reconciled",
   sheet_run_start: "Sheet started in Home Assistant", sheet_run_stop: "Sheet stopped in Home Assistant", sheet_alert: "Sheet alert", sheet_alert_cleared: "Sheet alert cleared",
+  point_config: "Point configuration changed", schedule: "Schedule changed", pid: "PID loop changed", port: "Port settings changed", output_mode: "Output mode changed",
+  hvac_adjust: "HVAC parameter adjusted", hvac_init: "HVAC parameters initialized", controller_alarm: "Controller alarm", alarm: "Alarm changed", program_recovery: "Program recovered",
+  recovery_prepared: "Recovery prepared", readback_check: "Readback checked", readback_inconsistent: "Inconsistent readback", program_change_accepted: "Outside change accepted",
+  make_editable: "Working copy made", controller_added: "Controller added", mcp_approve: "MCP request approved", mcp_reject: "MCP request rejected",
 };
 const CONTROLLER_ACTIONS = new Set(["program_load", "program_start", "program_stop", "program_remove", "code_update", "code_restore", "point_write",
-  "program_changed_outside", "program_checked", "send", "upload", "code_restore", "snapshot_restore"]);
+  "program_changed_outside", "program_checked", "send", "upload", "snapshot_restore", "point_config", "schedule", "pid", "port", "output_mode",
+  "hvac_adjust", "hvac_init", "alarm", "program_recovery"]);
 
 export function downloadBase64(name, b64, type) {
   const bin = atob(b64); const bytes = new Uint8Array(bin.length);
@@ -87,6 +93,7 @@ export function History({ hass, role }) {
         </div>
         <input className="xp-filter" placeholder="Filter by user, controller, sheet or detail" value={filter} onChange={(e) => setFilter(e.target.value)} data-testid="history-filter" />
         <button className="btn sm" onClick={load}>Refresh</button>
+        <button className="btn sm" disabled={!rows.length} title="The entries listed here, with the filter" onClick={() => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\uFEFF", toCsv(["Time", "User", "Approved by", "Action", "Target", "Sheet", "Result", "Detail"], rows.map((r) => [r.at, r.by, r.approved_by, ACTION_LABEL[r.action] || r.action, r.target_label, r.sheet_name, r.ok === false ? "Failed" : "OK", r.detail]))], { type: "text/csv" })); a.download = "change-history.csv"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }} data-testid="history-export">Export CSV</button>
       </div>
       <ProgramWatchBar ws={ws} role={role} />
       {err && <div className="errtxt pad">{err}</div>}

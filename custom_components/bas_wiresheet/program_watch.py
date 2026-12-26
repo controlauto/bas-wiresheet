@@ -135,6 +135,16 @@ class ProgramWatch:
             self._saved[(instance, slot)] = now
             await self._save()
 
+    async def switched(self, instance: int, slot: int, on: bool) -> None:
+        """A program was started or stopped from here: the same code, another state. Nothing else was read."""
+        entry = (self.data["devices"].get(str(instance)) or {}).get(str(slot))
+        if entry is None:
+            return
+        entry["on"] = on
+        if entry.get("last_seen"):
+            entry["last_seen"]["on"] = on
+        await self._save()
+
     def verification(self, instance: int, slot: int, slot_state: dict | None = None) -> dict:
         entry = (self.data["devices"].get(str(instance)) or {}).get(str(slot))
         since = (entry or {}).get("read_at") or 0

@@ -73,7 +73,7 @@ async def main(port: int, extra: str | None):
         if manual:
             h.AGENT.name = "Service"
             extra, t3["simulators"] = None, {900100: {"name": "T3-BB Test Bench", "model": "T3-BB"}}
-        lab = await h.build(tmp, a, t3)
+        lab = await h.build(tmp, a, t3, {"mcp": {"enabled": True, "families": ["points"], "agent_users": [h.AGENT.id]}})
         if manual:
             lab.hass.states.async_set("sensor.supply_air_temperature", "71.2", {"unit_of_measurement": "°F", "device_class": "temperature", "friendly_name": "Supply air temperature"})
         await seed(lab, [a, b])
@@ -123,8 +123,17 @@ async def main(port: int, extra: str | None):
             lab.data.get("t3_code_lost", {}).clear()
             return web.json_response({"ok": True})
 
+        async def agent(request):  # an MCP client asks for a change, or applies one that was approved
+            from custom_components.bas_wiresheet.mcp_tools import server
+            m = await request.json()
+            try:
+                return web.json_response(await server.call_tool(lab.hass, h.AGENT.id, m["tool"], m["args"]), dumps=lambda x: json.dumps(x, default=str))
+            except Exception as err:  # noqa: BLE001
+                return web.json_response({"error": str(err)})
+
         app = web.Application(client_max_size=2 ** 26)
         panel = ROOT / "custom_components" / "bas_wiresheet" / "frontend" / "bas-wiresheet-panel.js"
+        app.router.add_post("/agent", agent)
         app.router.add_get("/", lambda r: web.Response(text=PAGE, content_type="text/html"))
         app.router.add_get("/panel.js", lambda r: web.FileResponse(panel, headers={"Cache-Control": "no-store"}))
         app.router.add_get("/states", lambda r: web.json_response({s.entity_id: s.as_dict() for s in lab.hass.states.async_all()}, dumps=lambda x: json.dumps(x, default=str)))

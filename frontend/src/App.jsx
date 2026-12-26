@@ -24,7 +24,7 @@ import { InWords } from "./InWords.jsx";
 import { BlockIcon } from "./Icons.jsx";
 import { FolderNode, TagNode, FrameNode } from "./Folders.jsx";
 import { folderName, canvasView, realEnd, arrangeView, arrangeSheet, framesOf, snap } from "./folders.js";
-import { given, shortText } from "./names.js";
+import { given, listed, shortText } from "./names.js";
 import { glyph, portY, folderPortY, folderRows, HEAD, SUB } from "./glyph.js";
 import { plainLabel, closesLoop } from "./view.js";
 import { assignments, codeMap } from "./codemap.js";
@@ -1716,7 +1716,8 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
   const pill = dialog && dialog.kind === "send" ? ["review", "Deployment Review", "Nothing is written before you confirm"] : mode === MODE.SIM ? ["sim", "Simulation", "Simulated values, not from the field"] : mode === MODE.LIVE ? ["live", "Live · Read Only", "Values from the field. Nothing is written"] : readOnly || imported ? ["offline", "Offline · Read Only", imported ? "This sheet documents a controller program. Make Editable makes a copy to change" : "This sheet cannot be edited by you"] : ["edit", "Editing", "Changes stay in this sheet until it is sent to a controller"];
 
   const liveText = (p) => { const v = pointValue.get(p) || (mode === MODE.SIM && sim.state && sim.state.points && sim.state.points[p] !== undefined ? { v: sim.state.points[p], q: "good" } : null); return v ? (fmtPortValue(v) || {}).text : null; };
-  const codeView = (full) => <CodeView full={full} sheet={sheet} build={build} imported={imported} pin={selection && selection.pin} label={(p) => labelOf.get(p)} short={(p) => shortText(wb.names[`${t3Instance}:${p}`]) || labelOf.get(p)} valueOf={mode === MODE.EDIT ? null : liveText} sectionName={(n) => { const f = [...groups.list].reverse().find((x) => !x.own && x.line <= n); return f ? f.name : ""; }}
+  const shortOf = (p) => shortText(wb.names[`${t3Instance}:${p}`]) || labelOf.get(p) || "";
+  const codeView = (full) => <CodeView full={full} sheet={sheet} build={build} imported={imported} pin={selection && selection.pin} label={(p) => labelOf.get(p)} short={shortOf} valueOf={mode === MODE.EDIT ? null : liveText} sectionName={(n) => { const f = [...groups.list].reverse().find((x) => !x.own && x.line <= n); return f ? f.name : ""; }}
     selected={selectedNodes.length ? selectedNodes.map((n) => n.id) : selection && selection.kind === "node" ? [selection.id] : []} onClose={() => (full ? showFolders(foldersOn) || setMain("canvas") : wb.setPanel("split", false))} onPoint={(p) => { setRefPoint(p); showSide("references"); }}
     onPick={(ids) => { const seen = ids.filter((id) => nodeById[id]); if (!seen.length) { clearSelection(); return; } const pickOnly = () => { setNodes((ns) => ns.map((n) => (n.selected === seen.includes(n.id) ? n : { ...n, selected: seen.includes(n.id) }))); setSelection(seen.length === 1 ? { kind: "node", id: seen[0] } : null); }; if (full) { pickOnly(); return; }
       const first = seen.find((id) => groups.of(id)) || seen[0], g = foldersOn ? groups.of(first) : null; if (g !== openFn) goFolder(g, first); pickOnly(); if (g === openFn) rf.fitView({ nodes: seen.flatMap(shownAs), padding: 0.5, maxZoom: 1.1, duration: 300 }); }} />;
@@ -1886,7 +1887,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
             {bottomTab === "monitor" && <>{isT3 && <div className="muted small" data-testid="t3-live-note">Point values come from the controller through Home Assistant (points without an entity are read straight from the controller every 5 s) and logic between blocks is recalculated from them. Timers, latches, PI and local variables are read from the running controller program every 10 s (read only) when it matches this sheet; otherwise they show No Telemetry.</div>}
               {!liveOk && <div className="notel pad">No Telemetry: no result from the Node-RED runtime for this sheet{liveNow ? ` (last ${fmtAge(now - liveNow.received_at)} ago)` : ""}. Deploy a revision to the test runtime to monitor.</div>}<PointsTable sheet={sheet} snapshot={snapshot} equipment={equipment} /></>}
             {bottomTab === "problems" && (issues.length ? <IssueList issues={issues} onPick={pickIssue} /> : <div className="ok-txt">No problems in the drawing. Checks, on the right, shows everything else that has to be true before it can be sent.</div>)}
-            {bottomTab === "compiler" && <Compiler build={build} imported={imported} busy={building} onRun={compileNow} sheet={sheet} onLine={() => { wb.setPanel("split", true); }} />}
+            {bottomTab === "compiler" && <Compiler short={shortOf} build={build} imported={imported} busy={building} onRun={compileNow} sheet={sheet} onLine={() => { wb.setPanel("split", true); }} />}
             {bottomTab === "watch" && <Watch mode={mode} rows={watched.map((x) => { const o = rawOf(x.id), b = nodeById[x.id].data.block; return { id: x.id, text: watchName(b), value: o ? (fmtPortValue(o) || {}).text : "", raw: o && o.q === "good" ? o.v : null, state: stateOf(x.id), expect: x.expect }; })} choices={watchable} log={watchLog.current} onPick={(id) => locateOnCanvas("block", id)} onAdd={(id) => !watched.some((x) => x.id === id) && wb.setWatch(sheetId, [...watched, { id }])} onRemove={(id) => wb.setWatch(sheetId, watched.filter((x) => x.id !== id))} onExpect={(id, v) => wb.setWatch(sheetId, watched.map((x) => (x.id === id ? { ...x, expect: v } : x)))} />}
             {bottomTab === "why" && <WhyPanel mode={mode} env={{ sheet: whySheet, snapshot, title: (b, port) => (PANEL_TYPES[b.type] ? `${port}${labelOf.get(port) ? ` ${labelOf.get(port)}` : ""}` : `${b.type === "compare" ? valueName(b.id) : titleOf(b)}${b.seq && b.assign ? ` (line ${b.seq[0]})` : ""}`), text: (o) => (fmtPortValue(o) || { text: "—" }).text, catalog }} target={whyOf && nodeById[whyOf.split("|")[0]] ? whyOf : null} outputs={outputsHere.some((o) => o.id === whyOf) || !whyOf || !nodeById[whyOf.split("|")[0]] ? outputsHere : [{ id: whyOf, text: titleOf(nodeById[whyOf.split("|")[0]].data.block) }, ...outputsHere]} onTarget={setWhyOf} onPick={(id) => locateOnCanvas("block", id)} />}
             {bottomTab === "refs" && <CrossRefs wb={wb} instance={t3Instance} slot={t3Slot} points={pointsHere} onPoint={(p) => { setRefPoint(p); showSide("references"); }} />}
@@ -1919,7 +1920,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
             onRestore={async (rev) => { try { await ws({ type: "bas_wiresheet/restore", sheet_id: sheetId, revision: rev, expected_version: draftVersion }); } catch (e) { if (conflictPrompt(e)) return; throw e; } await loadSheet(sheetId); setDialog(null); notify(`Revision ${rev} restored as draft`); }}
             onDeploy={(rev) => setDialog({ kind: "deploy", rev })} />
         )}
-        {dialog && dialog.kind === "send" && <SendDialog ws={ws} sheet={sheet} draftVersion={draftVersion} onClose={() => setDialog(null)}
+        {dialog && dialog.kind === "send" && <SendDialog short={shortOf} ws={ws} sheet={sheet} draftVersion={draftVersion} onClose={() => setDialog(null)}
           onDone={async (r) => { if (r.draft_updated !== false) setDirty(false); else notify("Sent. The draft was changed elsewhere meanwhile: it keeps that change; the sent content is saved as a revision", "warn");
             await refreshList(); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); }} />}
         {dialog && dialog.kind === "t3upload" && <T3UploadDialog ws={ws} sheetId={sheetId} instance={t3Instance} slot={meta.t3000.program_slot} imported={imported}
@@ -1945,7 +1946,7 @@ if (localPos) { const m = arr.filter((c) => c.type === "position" && c.position)
         {dialog && dialog.kind === "editable" && <EditableDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)}
           onPick={(bid) => { setDialog(null); locateOnCanvas("block", bid); }}
           onOpen={async (id) => { setDialog(null); await openOther(id); setMode(MODE.EDIT); notify(`Opened ${id}: editable copy`); }} />}
-        {dialog && dialog.kind === "t3compile" && <T3CompileDialog ws={ws} sheet={sheet} onClose={() => setDialog(null)} />}
+        {dialog && dialog.kind === "t3compile" && <T3CompileDialog short={shortOf} ws={ws} sheet={sheet} onClose={() => setDialog(null)} />}
         {dialog && dialog.kind === "deploy" && <DeployDialog ws={ws} sheetId={sheetId} rev={dialog.rev} onClose={() => setDialog(null)} onDone={async (r) => { setDialog(null); setInfo(await ws({ type: "bas_wiresheet/get", sheet_id: sheetId })); notify(r.status === "deployed" ? `Revision ${r.rev} deployed to test Node-RED and verified` : `Revision ${r.rev}: ${r.status === "not_applied" ? "nothing was changed" : r.status === "uncertain" ? "NOT verified, check Node-RED" : "verification failed"}${r.detail ? `: ${r.detail}` : ""}`, r.status === "deployed" ? "ok" : "bad"); }} />}
         {dialog && dialog.kind === "rollback" && (
           <Modal title="Rollback Test Deployment" onClose={() => setDialog(null)} actions={<button className="btn danger" onClick={async () => {
@@ -2042,7 +2043,7 @@ function RevisionsDialog({ info, role, onClose, onView, onRestore, onDeploy, onC
     </Modal>
   );
 }
-function T3CompileDialog({ ws, sheet, onClose }) {
+function T3CompileDialog({ short = () => "", ws, sheet, onClose }) {
   const [r, setR] = useState(null);
   const [err, setErr] = useState(null);
   useEffect(() => { ws({ type: "bas_wiresheet/t3_compile", sheet }).then(setR).catch((e) => setErr(e.message)); }, []); // eslint-disable-line
@@ -2056,7 +2057,7 @@ function T3CompileDialog({ ws, sheet, onClose }) {
         <div data-testid="t3-result">
           <div className="kv"><span>Controller</span><b>{sheet.t3000.device_instance} · Program {sheet.t3000.program_slot}</b></div>
           <div className="kv"><span>Size</span><b>{r.length} of 2000 bytes</b></div>
-          <div className="kv"><span>Writes</span><b className="mono">{r.writes.join(", ")}</b></div>
+          <div className="kv"><span>Writes</span><b className="mono">{listed(r.writes, short)}</b></div>
           <div className="kv"><span>Work Variables</span><b className="mono">{r.work_vars.join(", ") || "None"}</b></div>
           <div className="kv"><span>SHA-256</span><b className="mono small">{r.sha256}</b></div>
           <pre className="mono small" data-testid="t3-listing">{r.listing}</pre>
@@ -2115,7 +2116,7 @@ function SheetAccess({ ws, sheetId, info, onSaved }) {
 }
 
 /* One-step send: save revision, compile, compare with the controller, then write + verify + start with one click. */
-function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
+function SendDialog({ short = () => "", ws, sheet, draftVersion, onClose, onDone }) {
   // Preview first, without saving: the local draft is compiled as it is and the slot is read. Nothing is saved, no
   // revision is created and nothing is written until Send is confirmed; closing the dialog leaves everything as it was.
   const [check, setCheck] = useState(null);
@@ -2161,7 +2162,7 @@ function SendDialog({ ws, sheet, draftVersion, onClose, onDone }) {
         <div className="kv"><span>Controller</span><b>{check.instance} · Program {check.program}</b></div>
         <div className="kv"><span>On the controller now</span><b data-testid="send-kind">{check.kind === "replace" ? `A program${check.running ? ", running" : ", stopped"}: it will be replaced (a backup is kept; Restore in Programs)` : "Empty: first load"}</b></div>
         {check.same && <div className="chip ok">Same logic as the controller already runs</div>}
-        <div className="kv"><span>Writes</span><b className="mono">{check.writes.join(", ") || "None"}</b></div>
+        <div className="kv"><span>Writes</span><b className="mono">{listed(check.writes, short) || "None"}</b></div>
         {check.modbus_reads.length > 0 && <div className="kv"><span>Modbus reads</span><b className="mono">{check.modbus_reads.join(", ")}</b></div>}
         {(check.warnings || []).map((w) => <div key={w} className="warn-txt small" data-testid="send-warning">{w}</div>)}
         {check.diff.length > 0 ? <pre className="mono small diff" data-testid="send-diff">{check.diff.slice(2).map((l, i) => <div key={i} className={l[0] === "+" ? "add" : l[0] === "-" ? "del" : l[0] === "@" ? "hunk" : ""}>{l}</div>)}</pre>

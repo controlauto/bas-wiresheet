@@ -30,13 +30,15 @@ export function programBadges(p, sheets = []) {
   if (p.readback === "inconsistent") out.push({ id: "readback", cls: "bad", text: p.recovery && p.recovery.state === "code_lost" ? "Code lost" : "Inconsistent readback", title: `The controller reports ${p.metadata ?? "a program size"} bytes but the code reads empty. Not treated as an empty slot; the last good copy is kept.` });
   else if (p.verification && ["communication_error", "stale", "external_change"].includes(p.verification.state)) out.push(verifyBadge(p.verification));
   if (p.recovery && p.recovery.available) out.push({ id: "recovery", cls: "info", text: "Recovery available", title: "A verified copy of this program is stored" });
-  if (p.readback !== "inconsistent" && p.used) out.push({ id: "on", cls: p.on ? "ok" : "warn", text: p.on ? "On" : "Off", title: p.on ? "Program ON at the last read" : "Program OFF at the last read" });
+  if (p.readback !== "inconsistent" && p.used) out.push({ id: "on", cls: p.on ? "ok" : "warn", text: p.on ? "On" : "Off", title: `Program ${p.on ? "ON" : "OFF"} at the last read${p.read_at ? `, ${new Date(p.read_at).toLocaleString("en-US")}` : ""}` });
   if (p.commissioning) out.push({ id: "comm", cls: "comm", text: "Commissioning Pending", title: "Commissioning locks apply. Readings are not evidence of an equipment failure" });
   const slots = sheets.flatMap((s) => (s.slots || []).filter((x) => x.target === `t3000:${p.instance}:${p.slot}`));
   if (slots.some((x) => x.conflict || x.status === "uncertain")) out.push({ id: "conflict", cls: "bad", text: "Reconcile", title: "Several sheets claim this slot, or the last transfer was not verified" });
   else if (slots.some((x) => x.verified && x.verified.matches)) out.push({ id: "verified", cls: "ok", text: "Verified", title: "The controller ran exactly what was sent from a sheet at the last read" });
   return out;
 }
+/** The controller holds a newer program than the newest stored copy: the listing shown is the older one. */
+export const copyIsOld = (p) => !!p && p.readback === "populated" && p.copy_current === false;
 export const readText = (p) => (READ[p.readback] || READ.empty)[1];
 
 /* ---- what a sheet is and in what state: every badge is a fact of its own ---- */

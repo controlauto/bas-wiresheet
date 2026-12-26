@@ -35,6 +35,8 @@ def test_every_state():
     assert state(outside) == (v.EXTERNAL, False)
     assert state({**outside, "accepted": "a"}) == (v.VERIFIED, False)
     assert state(good, slot(logic="b", used=90)) == (v.EXTERNAL, False)  # a direct read found another program
+    assert "not stored yet" in v.assess(good, slot(logic="b", used=90), now_ms=NOW, by_panel=lambda logic: True)["reason"]
+    assert "matches the stored copy" in v.assess(good, now_ms=NOW)["reason"]
     assert state(good, slot(logic="b", used=90), by_panel=lambda logic: logic == "b") == (v.VERIFIED, False)
 
 

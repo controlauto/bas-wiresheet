@@ -23,7 +23,7 @@ export function CodeView({ sheet, build, imported, selected, pin, onPick, onPoin
   const jumps = useMemo(() => { const m = new Map(); map.jumps.forEach((j) => m.set(j.from, j)); return m; }, [map]), into = useMemo(() => { const m = new Map(); map.jumps.forEach((j) => m.set(j.to, [...(m.get(j.to) || []), j.from])); return m; }, [map]), jump = jumpAt && map.jumps.find((j) => j.from === jumpAt) || null;
   const point = spot ? spot.point : null, sets = useMemo(() => (point ? assignments(map.lines, point, label) : []), [point, map]); // eslint-disable-line
   const scroll = (n) => { const el = box.current && box.current.querySelector(`[data-line="${n}"]`); if (el) el.scrollIntoView({ block: "center" }); };
-  useEffect(() => { const first = [...on].sort((a, b) => a - b)[0]; if (first === undefined || (mine.current && on.has(mine.current))) { mine.current = null; return; } setJump(null); scroll(first); }, [on, tab]);
+  useEffect(() => { const first = [...on].sort((a, b) => a - b)[0]; if (first === undefined || (mine.current && on.has(mine.current))) { mine.current = null; return; } setJump(null); scroll(first); }, [[...on].sort((a, b) => a - b).join(), tab]); // eslint-disable-line -- the lines, not the list: it is a new one at every drawing
   const pick = (n) => { mine.current = n; setJump(jumps.has(n) ? n : null); onPick([...(map.byLine.get(n) || [])], n); };
   const goJump = (j) => { mine.current = j.from; setJump(j.from); scroll(j.to); };
   const errors = build && !made && !imported ? (build.issues || []).filter((i) => i.severity === "error") : [], list = flow !== "execution", drawing = flow !== "signal";
