@@ -177,13 +177,15 @@ def index_programs(watch_data: dict, slot_states: dict, verify=None) -> list[dic
             state = slot_states.get(f"t3000:{inst}:{slot}") or {}
             good = next((v for v in reversed(s.get("versions") or []) if v.get("code_hex")), None)
             check = verify(int(inst), int(slot), state or None) if verify else verification.assess(s, state or None)
+            s = verification.newest(s)
             doubtful = check["blocked"]
             row = {"instance": int(inst), "slot": int(slot), "description": s.get("description") or "", "label": s.get("label") or "", "on": s.get("on"),
                    "used": s.get("used"), "limit": 2000, "read_at": s.get("read_at"), "logic": s.get("logic"), "metadata": check["metadata"], "verification": check,
                    "readback": "inconsistent" if doubtful else "populated" if s.get("used") else "unproven" if check["state"] == verification.UNVERIFIED else "empty", "versions": len(s.get("versions") or [])}
             if good and (s.get("used") or doubtful):
                 code = bytes.fromhex(good["code_hex"])
-                row.update({"signals": signals(code), "copy_at": good["at"]})
+                row.update({"signals": signals(code), "copy_at": good["at"], "copy_used": good.get("used"),
+                            "copy_current": doubtful or not s.get("logic") or good.get("logic") == s.get("logic")})
                 hit = t3000_policy.site_match(" ".join([row["description"], row["label"], *(c[1] for c in row["signals"]["comments"])]))
                 row["commissioning"] = hit or None
             out.append(row)

@@ -46,6 +46,17 @@ def observations(entry: dict | None, slot_state: dict | None) -> list[dict]:
     return out
 
 
+def newest(entry: dict | None) -> dict:
+    """The record of a slot with what the last read found: the nightly check, a recovery or a direct read, whichever is
+    later. A direct read that proves nothing (no code and no size) does not replace an older one that does."""
+    if not entry:
+        return {}
+    seen = entry.get("last_seen") or {}
+    if (seen.get("at") or 0) <= (entry.get("read_at") or 0) or seen.get("inconsistent") or not (seen.get("used") or seen.get("metadata") == 0):
+        return entry
+    return {**entry, **{k: seen.get(k) for k in ("used", "logic", "metadata", "on")}, "inconsistent": False, "read_at": seen["at"]}
+
+
 def _external(entry: dict | None, logic: str | None) -> bool:
     """The program found is one that this system did not put there and nobody accepted yet."""
     versions = (entry or {}).get("versions") or []
@@ -90,4 +101,7 @@ def assess(entry: dict | None, slot_state: dict | None = None, device_state: dic
         return answer(EMPTY, "Size 0 and no code")
     if not (by_panel and by_panel(read["logic"])) and _external(entry, read["logic"]):
         return answer(EXTERNAL, "The program was changed outside BAS Wire Sheet")
-    return answer(VERIFIED, "The program was read and matches the stored copy" if entry else "The program was read")
+    stored = [x.get("logic") for x in (entry or {}).get("versions") or [] if x.get("logic")]
+    if stored and stored[-1] != read["logic"]:
+        return answer(VERIFIED, "The program was read and is the one sent from this panel. Its copy is not stored yet")
+    return answer(VERIFIED, "The program was read and matches the stored copy" if stored else "The program was read")

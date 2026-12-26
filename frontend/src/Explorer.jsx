@@ -4,6 +4,7 @@ import { fmtAge, fmtTime, FRESH_CLASS } from "./model.js";
 import { Schedules, PidLoops, Ports, Alarms, Monitors, Backups } from "./ExplorerTables.jsx";
 import { TrendChart } from "./Extras.jsx";
 import { LineNames } from "./ProjectViews.jsx";
+import { listed } from "./names.js";
 
 const TABS = [
   { id: "IN", label: "Inputs" },
@@ -99,7 +100,7 @@ export function LiveListing({ ws, device, view, labels, wb }) {
   );
 }
 
-function CodeEditor({ ws, device, view, onDone }) {
+function CodeEditor({ short = () => "", ws, device, view, onDone }) {
   const [text, setText] = useState(view.listing);
   const [check, setCheck] = useState(null);
   const [typed, setTyped] = useState("");
@@ -132,8 +133,8 @@ function CodeEditor({ ws, device, view, onDone }) {
       {check && check.changed && <div data-testid="t3-code-review">
         <pre className="mono small">{check.diff.join("\n")}</pre>
         <div className="kv"><span>Size</span><b>{check.new_bytes} of 2000 bytes</b></div>
-        <div className="kv"><span>New Written Points</span><b className="mono">{check.added_writes.join(", ") || "None"}</b></div>
-        <div className="kv"><span>No Longer Written</span><b className="mono">{check.removed_writes.join(", ") || "None"}</b></div>
+        <div className="kv"><span>New Written Points</span><b className="mono">{listed(check.added_writes, short) || "None"}</b></div>
+        <div className="kv"><span>No Longer Written</span><b className="mono">{listed(check.removed_writes, short) || "None"}</b></div>
         <div className="kv"><span>Program State</span><b>{check.running ? "Running" : "Stopped"}</b></div>
         {check.running && <div className="errtxt">The program stops for a few seconds while it is written and outputs hold their last value. Its timers and local variables restart.</div>}
         <label className="field"><span>Type {need} to confirm</span><input data-confirm="1" value={typed} onChange={(e) => setTyped(e.target.value)} data-testid="t3-code-confirm" /></label>
@@ -404,7 +405,7 @@ function Programs({ ws, device, role, onOpenSheet, labels, wb }) {
         }} title="T3000 program editor > Load File">Download .txt (T3000)</button>}
         {!view.empty && <LiveListing ws={ws} device={device} view={view} labels={labels} wb={wb} />}
         {!view.empty && view.listing_safe === false && <div className="errtxt" data-testid="t3-listing-unsafe">T3000's listing of this program does not compile back to the same logic. Do not open and save it in T3000. Editing is disabled.</div>}
-        {!view.empty && canEdit && <CodeEditor key={view.program} ws={ws} device={device} view={view} onDone={() => run(async () => setView(await ws({ type: "bas_wiresheet/t3_program_read", instance: device.instance, slot: view.program })))} />}</div>}
+        {!view.empty && canEdit && <CodeEditor short={(x) => (wb ? wb.short(device.instance, x) : "")} key={view.program} ws={ws} device={device} view={view} onDone={() => run(async () => setView(await ws({ type: "bas_wiresheet/t3_program_read", instance: device.instance, slot: view.program })))} />}</div>}
     </div>
   );
 }
@@ -457,6 +458,7 @@ export default function Explorer({ hass, role, onOpenSheet, wb = null, only = nu
 
   const dev = data && data.device;
   const selDev = (devices || []).find((d) => d.device_id === sel);
+  const shortOf = (x) => (wb && selDev ? wb.short(selDev.instance, x) : "");
   const canWrite = role === "editor" && !!(selDev && selDev.programs && selDev.programs.point_writes);
   const writable = (p) => !!p.writable;
   const fullAccess = !!(data && data.device && data.device.access === "full");
@@ -519,8 +521,8 @@ export default function Explorer({ hass, role, onOpenSheet, wb = null, only = nu
           : tab === "SCH" && selDev ? (selDev.programs && selDev.programs.read ? <Schedules ws={ws} device={selDev} canWrite={canWrite && fullAccess} /> : <div className="muted pad">Reading from this controller is not enabled.</div>)
           : tab === "PID" && selDev ? (selDev.programs && selDev.programs.read ? <PidLoops ws={ws} device={selDev} canWrite={canWrite && fullAccess} /> : <div className="muted pad">Reading from this controller is not enabled.</div>)
           : ["ALM", "MON", "BAK"].includes(tab) && selDev && !(selDev.programs && selDev.programs.read) ? <div className="muted pad">Reading from this controller is not enabled.</div>
-          : tab === "ALM" && selDev ? <Alarms ws={ws} device={selDev} canWrite={canWrite && fullAccess} />
-          : tab === "MON" && selDev ? <Monitors ws={ws} device={selDev} TrendChart={TrendChart} />
+          : tab === "ALM" && selDev ? <Alarms short={shortOf} ws={ws} device={selDev} canWrite={canWrite && fullAccess} />
+          : tab === "MON" && selDev ? <Monitors short={shortOf} ws={ws} device={selDev} TrendChart={TrendChart} />
           : tab === "BAK" && selDev ? <Backups ws={ws} device={selDev} canWrite={role === "editor"} canRestore={canWrite && fullAccess} />
           : tab === "PORT" && selDev ? (selDev.programs && selDev.programs.read ? <Ports ws={ws} device={selDev} canWrite={canWrite && fullAccess} /> : <div className="muted pad">Reading from this controller is not enabled.</div>)
           : tab === "PRG" ? (

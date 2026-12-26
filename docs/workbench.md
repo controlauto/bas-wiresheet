@@ -17,6 +17,10 @@ It never changes a program. Names, equipment, sections and tabs are stored besid
 
 One click selects. A double-click or Enter opens. After any jump, *Back* (`Alt+←`) returns to the same place and zoom.
 
+On and Off come from the newest read of a slot: the nightly check, a page that read the program, or a start or stop from the panel. The
+tree follows the server every 30 seconds without asking a controller. When the controller holds a newer program than the stored copy, the
+program page says so and *Check Programs Now* stores it.
+
 ## Equipment
 
 *Suggest Equipment* (✦ above the tree) reads program names, point names, REM comments and shared points, and gives the reason for

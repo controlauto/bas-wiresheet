@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable
 
 import voluptuous as vol
 
-from .. import exposure, recovery, t3000_bacnet, t3000_snapshot
+from .. import exposure, protection, recovery, t3000_bacnet, t3000_snapshot
 from ..compiler import tab_id
 from .approvals import digest
 from .bridge import CommandError, command
@@ -500,7 +500,14 @@ async def p_point_config(ctx: Ctx, args: dict):
     now = await ctx.call("t3_point_config", instance=args["instance"], category=args["category"], index=args["index"])
     cur = {k: v for k, v in now.items() if k not in ("units_analog", "units_digital")}
     name = f"{args['category']}{args['index']}"
-    return f"controller {args['instance']} {name}", {"point": name, "current": cur, "changes": args["changes"]}, _config_fields(cur)
+    warnings = []
+    if cur.get("locked"):
+        warnings.append(f"{name} is locked ({cur['locked']}): the change will be refused")
+    else:
+        lock = protection.point_lock(None, name, *(str(args["changes"].get(k) or "") for k in ("label", "description")))
+        if lock:
+            warnings.append(f"The new name marks {name} as a protected point ({lock}): afterwards it can no longer be changed from here")
+    return f"controller {args['instance']} {name}", {"point": name, "current": cur, "changes": args["changes"], "warnings": warnings}, _config_fields(cur)
 
 
 async def p_expose_init(ctx: Ctx, args: dict):

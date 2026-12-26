@@ -5,7 +5,7 @@ import { Tree } from "./Tree.jsx";
 import * as W from "./workspace.js";
 import { LEVELS, buildTree, crossReferences, emptyOrg, flatten, newItemId, pathTo, programRef, uniqueName } from "./project.js";
 import { needsRecovery } from "./programRecovery.js";
-import { cleaned, merged, shortText } from "./names.js";
+import { cleaned, merged, pointText, shortText } from "./names.js";
 import { SheetsDialog } from "./Compare.jsx";
 import { ContextMenu } from "./Canvas.jsx";
 import { ControllerPage, EquipmentPage, ProgramPage, ProgramHistory, Diagnostics, SuggestDialog } from "./ProjectViews.jsx";
@@ -43,7 +43,7 @@ export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Ap
     const next = { ...o, tabs, active }; return tabs.length || !l.length ? next : W.openTab(next, { tab: "sheet", id: l[0].id }, l[0].name); })); }, []); // eslint-disable-line
   // names of points as Home Assistant has them: no controller is asked
   useEffect(() => { if (!data) return; let stop = false; Promise.all(data.controllers.filter((c) => c.device_id).map((c) => ws({ type: "bas_wiresheet/t3_points", device_id: c.device_id }).then((r) => r.points.map((p) => [`${c.instance}:${p.category}${p.index}`, p])).catch(() => []))).then((l) => { if (!stop) setNames((o) => ({ ...o, ...Object.fromEntries(l.flat().map(([k, p]) => [k, merged(o[k], { ha: p.label, unit: p.units, entity: p.entity_id, port: p.port, protection: p.protection, reason: p.protection_reason, ...((o[k] || {}).description ? {} : { description: p.description }) })])) })); }); return () => { stop = true; }; }, [data && data.controllers.length, ws]); // eslint-disable-line
-  const learn = useCallback((instance, rows) => setNames((o) => { const n = { ...o }; let change = false; rows.forEach((r) => { const k = `${instance}:${r.category}${r.index}`, v = merged(o[k], { label: r.label, description: r.description, range: r.range_name, kind: r.digital_analog, protection: r.protection, reason: r.protection_reason }); if (JSON.stringify(v) !== JSON.stringify(o[k])) { n[k] = v; change = true; } }); return change ? n : o; }), []);
+  const learn = useCallback((instance, rows) => setNames((o) => { const n = { ...o }; let change = false; rows.forEach((r) => { const k = `${instance}:${r.category}${r.index}`, v = merged(o[k], { label: r.label, description: r.description, range: r.range_name, kind: r.digital_analog, ...(r.protection === undefined ? {} : { protection: r.protection, reason: r.protection_reason }) }); if (JSON.stringify(v) !== JSON.stringify(o[k])) { n[k] = v; change = true; } }); return change ? n : o; }), []);
   useEffect(() => { const t = setTimeout(() => { try { window.localStorage.setItem(NAMES, JSON.stringify(names)); } catch { /* blocked */ } }, 1500); return () => clearTimeout(t); }, [names]);
   const nameText = useMemo(() => Object.fromEntries(Object.entries(names).filter(([, v]) => v.name).map(([k, v]) => [k, v.name])), [names]);
 
@@ -53,6 +53,19 @@ export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Ap
     if (!about || asked.current.has(about) || Object.keys(names).some((k) => k.startsWith(`${about}:`) && names[k].label)) return;
     asked.current.add(about); (async () => { for (const category of ["IN", "OUT", "VAR"]) { try { learn(about, (await ws({ type: "bas_wiresheet/t3_point_table", instance: about, category, background: true })).points); } catch { /* busy or no answer: addresses are shown */ } } })();
   }, [about]); // eslint-disable-line
+
+  // the tree follows what is recorded on the server, such as a program that was started: stored data, no controller is asked
+  const seen = useRef(""), [pending, setPending] = useState(0), asks = !!(boot.mcp && boot.mcp.enabled && editor);
+  useEffect(() => {
+    let busy = false;
+    const look = async () => {
+      if (busy || document.hidden) return; busy = true;
+      try { const [p, l] = await Promise.all([ws({ type: "bas_wiresheet/project_get" }), ws({ type: "bas_wiresheet/list" })]), now = JSON.stringify([p, l.sheets]); if (now !== seen.current) { const first = !seen.current; seen.current = now; if (!first) { setData(p); setOrg((o) => ((p.organization.version || 0) >= (o.version || 0) ? p.organization : o)); setSheets(l.sheets); } } } catch { /* the next one */ }
+      busy = false;
+    };
+    const h = setInterval(look, 30000); look(); window.addEventListener("focus", look); return () => { clearInterval(h); window.removeEventListener("focus", look); };
+  }, [ws]);
+  useEffect(() => { if (!asks) return undefined; const look = () => { if (!document.hidden) ws({ type: "bas_wiresheet/mcp_approvals" }).then((r) => setPending(r.pending)).catch(() => {}); }; look(); const h = setInterval(look, 15000); return () => clearInterval(h); }, [asks, ws]);
 
   const refs = useMemo(() => (data ? crossReferences(data) : new Map()), [data]);
   const tree = useMemo(() => (data ? buildTree({ data, sheets, org, outlines, dirty }) : []), [data, sheets, org, outlines, dirty]);
@@ -188,7 +201,7 @@ export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Ap
     : tab.tab === "points" ? <PointsDatabase wb={wb} ws={ws} preset={preset} />
     : tab.tab === "controller" ? (tab.section === "HIS" ? <ProgramHistory key={tab.key} ws={ws} wb={wb} instance={tab.instance} /> : !tab.section || tab.section === "OVR" ? <ControllerPage key={tab.key} wb={wb} instance={tab.instance} controller={ctl} editor={editor} onSuggest={() => setDialog({ kind: "suggest", instance: tab.instance })} /> : tab.section === "DIA" ? <Diagnostics key={tab.key} ws={ws} wb={wb} instance={tab.instance} controller={ctl} editor={editor} /> : <div className="app"><Explorer wb={wb} key={tab.key} hass={hass} role={boot.role} only={tab.instance} section={SECTION_TAB[tab.section] || tab.section} onOpenSheet={async (id) => { await reload(); open({ tab: "sheet", id }, id); }} /></div>)
     : tab.tab === "explorer" ? <div className="app"><Explorer wb={wb} hass={hass} role={boot.role} onOpenSheet={async (id) => { await reload(); open({ tab: "sheet", id }, id); }} /></div>
-    : tab.tab === "history" ? <History hass={hass} role={boot.role} /> : tab.tab === "simulator" ? <Simulator hass={hass} admin={!!boot.is_admin} /> : tab.tab === "approvals" ? <Approvals hass={hass} />
+    : tab.tab === "history" ? <History hass={hass} role={boot.role} /> : tab.tab === "simulator" ? <Simulator hass={hass} admin={!!boot.is_admin} /> : tab.tab === "approvals" ? <Approvals hass={hass} wb={wb} onPending={setPending} />
     : tab.tab === "functions" ? <FunctionLibrary wb={wb} editor={editor} /> : tab.tab === "templates" ? <div className="app"><div className="wb-empty"><b>Program templates</b><span>A template makes new sheets. It never changes a controller.</span>{editor && <button className="btn primary" onClick={() => setDialog({ kind: "template" })}>New from Template…</button>}</div></div> : null;
 
   const goTree = (g, n) => { // the preferred first view of a program
@@ -210,7 +223,7 @@ export function Workbench({ hass, boot, Editor, Explorer, History, Simulator, Ap
           <button className="wb-ico wide" onClick={() => setQuick(true)} title="Search everything (Ctrl+K)" data-testid="quick-open">⌕ Search</button>
           <div className="wb-drop"><button className="wb-ico wide" onClick={() => setMenu(menu === "recent" ? null : "recent")} data-testid="nav-recent">Recent ▾</button>{menu === "recent" && jump(recent, "Nothing opened yet")}</div>
           <div className="wb-drop"><button className="wb-ico wide" onClick={() => setMenu(menu === "marks" ? null : "marks")} data-testid="nav-bookmarks">Bookmarks ▾</button>{menu === "marks" && jump(w.bookmarks, "Use the star beside the location to keep a place")}</div>
-          <div className="wb-drop"><button className="wb-ico wide" onClick={() => setMenu(menu === "tools" ? null : "tools")} data-testid="nav-tools">Tools ▾</button>{menu === "tools" && <div className="wb-menu">{extra.map(([id, label]) => <button key={id} onClick={() => open({ tab: id }, label)} data-testid={`view-${id === "explorer" ? "t3000" : id}`}>{label}</button>)}<button onClick={() => { setMenu(null); setDialog({ kind: "prefs" }); }} data-testid="tools-prefs">Preferences…</button><button onClick={() => { setMenu(null); setDialog({ kind: "memory" }); }} data-testid="tools-memory">Memory Warning Levels…</button></div>}</div>
+          <div className="wb-drop"><button className="wb-ico wide" onClick={() => setMenu(menu === "tools" ? null : "tools")} title={pending ? `${pending} MCP request${pending === 1 ? "" : "s"} waiting for your approval` : undefined} data-testid="nav-tools">Tools{pending > 0 && <em className="wb-count" data-testid="pending-count">{pending}</em>} ▾</button>{menu === "tools" && <div className="wb-menu">{extra.map(([id, label]) => <button key={id} onClick={() => open({ tab: id }, label)} data-testid={`view-${id === "explorer" ? "t3000" : id}`}>{label}{id === "approvals" && pending > 0 && <em className="wb-count">{pending}</em>}</button>)}<button onClick={() => { setMenu(null); setDialog({ kind: "prefs" }); }} data-testid="tools-prefs">Preferences…</button><button onClick={() => { setMenu(null); setDialog({ kind: "memory" }); }} data-testid="tools-memory">Memory Warning Levels…</button></div>}</div>
         </div>}
         {tab && <nav className="wb-crumbs" aria-label="Location" data-testid="breadcrumbs">
           {focus && <button className="wb-ico" disabled={!hist.past.length} onClick={goBack} title="Back" aria-label="Back">←</button>}
@@ -245,7 +258,7 @@ function QuickOpen({ tree, refs, names, onClose, onGo }) {
   const list = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean), seen = new Set(), out = [];
     flatten(tree).forEach(({ node: n, path }) => { if (!n.go) return; const id = JSON.stringify(n.go), text = `${n.label} ${n.note || ""} ${n.search || ""} ${path.map((p) => p.label).join(" ")}`.toLowerCase(); if (seen.has(id) || !words.every((x) => text.includes(x)) || (!words.length && n.type === "block")) return; seen.add(id); out.push({ go: n.go, label: n.label, where: path.slice(0, -1).map((p) => p.label).join(" › "), type: n.type, rank: words.length && n.label.toLowerCase().startsWith(words[0]) ? 0 : n.type === "block" ? 2 : 1 }); });
-    if (words.length) [...refs.values()].forEach((r) => { const name = (names[`${r.instance}:${r.point}`] || {}).name || ""; if (words.every((x) => `${r.point} ${name} ${r.instance}`.toLowerCase().includes(x))) out.push({ go: { tab: "points", filter: r.point, instance: r.instance, point: r.point }, label: `${r.point}${name ? ` · ${name}` : ""}`, where: `Point of controller ${r.instance}: ${r.writers.length} writers, ${r.readers.length} readers`, type: "point", rank: r.point.toLowerCase() === words[0] ? 0 : 1 }); });
+    if (words.length) [...refs.values()].forEach((r) => { const name = pointText(names[`${r.instance}:${r.point}`]); if (words.every((x) => `${r.point} ${name} ${r.instance}`.toLowerCase().includes(x))) out.push({ go: { tab: "points", filter: r.point, instance: r.instance, point: r.point }, label: `${r.point}${name ? ` · ${name}` : ""}`, where: `Point of controller ${r.instance}: ${r.writers.length} writers, ${r.readers.length} readers`, type: "point", rank: r.point.toLowerCase() === words[0] ? 0 : 1 }); });
     return out.sort((a, b) => a.rank - b.rank).slice(0, 60);
   }, [q, tree, refs, names]);
   useEffect(() => { setAt(0); }, [q]); useEffect(() => { const el = box.current && box.current.querySelector(".on"); if (el) el.scrollIntoView({ block: "nearest" }); }, [at]);

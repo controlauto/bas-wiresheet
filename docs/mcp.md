@@ -79,6 +79,8 @@ internet for this.
 1. Call the write tool (for example `bas_send_program`). Nothing is written. The reply has an `operation_id`, the exact
    arguments and the preview (destination, differences, points written, warnings) and expires in 15 minutes.
 2. An operator opens **BAS Wire Sheet > MCP Approvals**, reviews that exact change and approves or rejects it.
+   Requests that change only labels and descriptions can be approved together from one list; each keeps its own fingerprint and record.
+   A name that would make a point protected, and every value, unit or program, is decided alone.
 3. The client calls `bas_apply_operation` once. Permissions, the approver's role and the target are checked again; if
    anything changed since the preview, nothing is written and a new preview is needed.
 4. The outcome is one of:

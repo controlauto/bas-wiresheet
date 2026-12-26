@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.21.0
+
+Twenty improvements to what the panel says about programs, requests and names. Sheets, compiled code and the confirmations before a
+controller write do not change.
+
+**State of programs**
+
+1. The tree and the program pages show On or Off, the size and the logic from the newest read. A program that was started after a recovery
+   stayed *Off* there until the next nightly check.
+2. The Program Recovery Center uses the same newest read. It could show an older direct read after a recovery.
+3. Starting or stopping a program from the panel or through MCP shows in the tree at once.
+4. The tree follows what is stored on the server, every 30 seconds and when the window is opened again. No controller is asked for it.
+5. On and Off say when they were read.
+6. A program page says when the controller holds a newer program than the stored copy, and can store it: *Check Programs Now*.
+
+**MCP Approvals**
+
+7. A point change reads as a table, *Now* and *After*. The full request can still be opened.
+8. What waits comes first, the soonest to expire on top; finished requests are under *All*. No waiting request is left out of a long list.
+9. Requests that change only labels and descriptions can be approved together, from a list of every change. Each one keeps its own check
+   and is recorded on its own. Values, units and programs are always decided one by one.
+10. The time left counts down, also for a request that was approved and not applied yet.
+11. The Tools menu shows how many requests wait.
+12. A name that would turn a point into a protected safety point, or a point that is locked, is said before the approval. Such a request is
+    not part of a group.
+13. A label that was written and read back appears in the panel without reading the controller again.
+
+**Names of points**
+
+14. *Read Point Names* on the program page.
+15. The points a program writes have their names in the compiler, in Send to Controller and in the code editor.
+16. Also in controller alarms and trend logs.
+17. Also in connected programs and at the top of the references of a point.
+18. I/O and Variables has a Label column, also in the CSV, and a filter for used points without a known label.
+19. Ctrl+K finds a point by its controller label.
+
+**Change History**
+
+20. Changes of point configuration, schedules, PID loops, ports, output modes, HVAC parameters and alarms are listed under *Controller
+    Changes*, with a readable name; program recoveries too. They were only under *All*. The list can be exported as CSV.
+
+Also fixed: a jump picked in the execution flow could lose its mark when the page was redrawn at that moment.
+
 ## 0.20.1
 
 **Names of points everywhere.** Several places showed only the address (`VAR25`) although the controller has a label for it.
