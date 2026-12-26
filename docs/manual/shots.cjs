@@ -1,6 +1,6 @@
 // Screenshots of the user manual, taken from the panel itself on made-up sites. See docs/manual/README.md.
 //   PLAYWRIGHT=<playwright package> CHROME=<chrome> node docs/manual/shots.cjs <output folder> [part ...]
-// Parts: tutorial (first, on a new bench), project, checks, explorer, monitor, templates.
+// Parts: tutorial (first, on a new bench), project, checks, explorer, monitor, templates, requests (last: it changes a program).
 const path = require("node:path"), fs = require("node:fs"), assert = require("node:assert/strict");
 const { chromium } = require(process.env.PLAYWRIGHT || "playwright"), URL = process.env.BENCH || "http://127.0.0.1:18921/";
 const [, , out = "shots", ...only] = process.argv, SIZE = { width: 1440, height: 860 }, SIM = 900100;
@@ -89,6 +89,21 @@ const PARTS = {
     await open("room monitor"); await menu("menu-sheet", "new-from-template"); await t("tpl-select").selectOption({ label: (await t("tpl-select").locator("option").allInnerTexts()).find((x) => /Heat Exchanger - Steam/.test(x)) }); await t("tpl-name").fill("HX-1 Control"); await modal().locator(".field", { hasText: /BACnet instance/i }).locator("input").fill(String(SIM)); await p.waitForTimeout(700); await modal().locator(".field", { hasText: /Steam valve/i }).first().scrollIntoViewIfNeeded(); await shot("template", modal());
     await modal().getByRole("button", { name: "Close" }).first().click(); await menu("menu-sheet", "new-from-template"); await t("tpl-select").selectOption({ label: (await t("tpl-select").locator("option").allInnerTexts()).find((x) => /^Demo/.test(x)) }); await t("tpl-name").fill("VAV and AHU demo"); await p.waitForTimeout(500); await t("tpl-create").click(); await modal().waitFor({ state: "detached" }); await p.waitForTimeout(1500);
     await t("tree-hide").click(); await t("mode-Simulation").click(); const sc = t("scenario-select"); await sc.selectOption({ label: (await sc.locator("option").allInnerTexts()).find((x) => /vav-ahu/.test(x)) }); for (let i = 0; i < 3; i++) await t("adv60").click(); await p.locator(".react-flow__controls-fitview").click(); await p.waitForTimeout(4000); await shot("demo");
+  },
+  // what an MCP client asks for, and a program that is newer than its stored copy
+  async requests({ p, t, shot, tool }) {
+    const I = 900001, post = async (to, body) => { const r = await (await fetch(`${URL}${to}`, { method: "POST", body: JSON.stringify(body) })).json(); assert.ok(!r.error, JSON.stringify(r)); return r.result ?? r; };
+    const ask = async (index, changes) => assert.ok((await post("agent", { tool: "configure_point", args: { instance: I, category: "VAR", index, changes } })).operation_id, `request for VAR${index}`), call = (m) => post("ws", m);
+    await tool("points"); await t("pdb-controller").selectOption(String(I)); await t("pdb-show").selectOption("nolabel"); await p.waitForTimeout(500); await shot("no-label");
+    await ask(21, { value: 2 }); await p.waitForTimeout(1500); await ask(31, { label: "MIN OA POS", description: "Minimum outdoor air" }); await ask(40, { label: "SAT HIGH" }); await ask(70, { label: "HX1 ENABLE" });
+    await tool("approvals"); await t("approval-group").waitFor(); await p.waitForTimeout(500); await shot("approvals");
+    for (let n = await t("approval-reject").count(); n; n--) { await t("approval-reject").first().click(); await until(async () => (await t("approval-reject").count()) < n, "rejected"); }
+    const now = await call({ type: "bas_wiresheet/t3_program_read", instance: I, slot: 4 }), chk = await call({ type: "bas_wiresheet/t3_code_check", instance: I, slot: 4, source: `${now.listing.replace(/\r?\n\d+ END\s*$/, "")}\r\n9000 VAR99 = 1\r\n9010 END\r\n` });
+    await call({ type: "bas_wiresheet/t3_code_apply", token: chk.token, confirm: "PROGRAM 4" }); await p.evaluate(() => window.dispatchEvent(new Event("focus"))); await p.waitForTimeout(1000);
+    if (!(await p.locator('[data-testid="tree-c:900001"][aria-expanded="true"]').count())) await p.locator('[data-testid="tree-c:900001"] .tr-x').click();
+    const row = p.locator(`[data-testid*="program:${I}:4"]`).first();
+    if (!(await row.count())) for (const e of await p.locator(".tr.t-equipment .tr-x").all()) { await e.click(); await p.waitForTimeout(200); if (await row.count()) break; }
+    await row.click({ button: "right" }); await t("tree-details").click(); await t("copy-old").waitFor(); await shot("copy-old");
   },
 };
 (async () => { fs.mkdirSync(out, { recursive: true }); const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {}); let bad = 0;
