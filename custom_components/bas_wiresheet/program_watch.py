@@ -109,13 +109,21 @@ class ProgramWatch:
         return out
 
     def last_good(self, instance: int, slot: int) -> dict | None:
-        """The newest stored copy with code of a slot, for display and recovery."""
+        """Copy the newest stored version's metadata and code without invoking the decompiler."""
         s = (self.data["devices"].get(str(instance)) or {}).get(str(slot)) or {}
         v = next((v for v in reversed(s.get("versions") or []) if v.get("code_hex")), None)
-        if not v:
-            return None
-        code = bytes.fromhex(v["code_hex"])
-        return {"at": v["at"], "used": v["used"], "logic": v["logic"], "source": v["source"], "listing": "\r\n".join(_listing(code)), "code_hex": v["code_hex"]}
+        return {k: v[k] for k in ("at", "used", "logic", "source", "code_hex")} if v else None
+
+    @staticmethod
+    def with_listing(good: dict) -> dict:
+        """Render a detached last-good snapshot. Call only in an executor."""
+        code = bytes.fromhex(good["code_hex"])
+        return {**good, "listing": "\r\n".join(_listing(code))}
+
+    async def async_last_good_with_listing(self, instance: int, slot: int) -> dict | None:
+        """Return the display/recovery response, rendering the listing off the event loop."""
+        good = self.last_good(instance, slot)
+        return await self.hass.async_add_executor_job(self.with_listing, good) if good else None
 
     async def observe(self, instance: int, slot: int, seen: dict) -> None:
         """What a direct read found. Kept beside the nightly record: the history, the last good copy and the detection of

@@ -95,6 +95,28 @@ def _is_number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def sequence_error(sheet: dict) -> str | None:
+    """Reject malformed sequence metadata before storing a sheet.
+
+    Missing seq is valid for native blocks; when present it must be a list
+    of actual integers (JSON booleans are not line numbers).
+    """
+    def invalid(item: Any) -> bool:
+        if not isinstance(item, dict) or "seq" not in item:
+            return False
+        seq = item["seq"]
+        return not isinstance(seq, list) or any(type(n) is not int for n in seq)
+
+    blocks = sheet.get("blocks")
+    if isinstance(blocks, list) and any(invalid(block) for block in blocks):
+        return "Block seq must be a list of integers"
+    t3 = sheet.get("t3000")
+    rems = t3.get("rems") if isinstance(t3, dict) else None
+    if isinstance(rems, list) and any(invalid(rem) for rem in rems):
+        return "Comment seq must be a list of integers"
+    return None
+
+
 def validate_sheet(
     sheet: Any,
     *,
