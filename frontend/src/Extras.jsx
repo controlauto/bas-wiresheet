@@ -302,7 +302,7 @@ pre{background:#f4f4f4;border:1px solid #ccc;padding:8px;font-size:11px;white-sp
 <tr><th>Blocks / wires</th><td>${blocks.length} / ${(sheet.wires || []).length}</td></tr></table>
 ${sheet.description ? `<p>${esc(sheet.description)}</p>` : ""}${equip ? `<p><b>Equipment status</b></p><ul>${equip}</ul>` : ""}
 <h2>Diagram</h2>${diagramSvg(sheet, sizes || {}, layout)}
-${words.length ? `<h2>Program in Words</h2>${words.map((x) => `${x.title ? `<h3>${esc(x.title)}</h3>` : ""}<table>${x.lines.map((l) => `<tr><td style="width:30px">${l.n}</td><td>${esc(l.text)}</td><td class="muted" style="width:60px">${l.line === null ? "" : `line ${l.line}`}</td></tr>`).join("")}</table>`).join("")}` : ""}
+${words.length ? `<h2>Program in Words</h2>${words.map((x) => `${x.title ? `<h3>${esc(x.title)}</h3>` : ""}<table>${x.lines.map((l) => `<tr><td style="width:30px">${l.n}</td><td>${esc(l.text)}</td><td class="muted" style="width:60px">${l.line === null ? "" : `line ${esc(l.line)}`}</td></tr>`).join("")}</table>`).join("")}` : ""}
 <h2>Points</h2><table><tr><th>Block</th><th>Use</th><th>Entity / point</th><th>Home Assistant entity</th><th>Unit</th></tr>${points || '<tr><td colspan="5">None</td></tr>'}</table>
 ${t3Section}
 <h2>Blocks</h2><table><tr><th>Id</th><th>Type</th><th>Label</th><th>Parameters</th></tr>${blockRows}</table>

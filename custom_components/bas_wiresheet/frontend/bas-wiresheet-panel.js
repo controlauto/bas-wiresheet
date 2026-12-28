@@ -35,7 +35,7 @@ pre{background:#f4f4f4;border:1px solid #ccc;padding:8px;font-size:11px;white-sp
 <tr><th>Blocks / wires</th><td>${p.length} / ${(e.wires||[]).length}</td></tr></table>
 ${e.description?`<p>${$t(e.description)}</p>`:""}${k?`<p><b>Equipment status</b></p><ul>${k}</ul>`:""}
 <h2>Diagram</h2>${HU(e,n||{},a)}
-${t.length?`<h2>Program in Words</h2>${t.map(_=>`${_.title?`<h3>${$t(_.title)}</h3>`:""}<table>${_.lines.map(N=>`<tr><td style="width:30px">${N.n}</td><td>${$t(N.text)}</td><td class="muted" style="width:60px">${N.line===null?"":`line ${N.line}`}</td></tr>`).join("")}</table>`).join("")}`:""}
+${t.length?`<h2>Program in Words</h2>${t.map(_=>`${_.title?`<h3>${$t(_.title)}</h3>`:""}<table>${_.lines.map(N=>`<tr><td style="width:30px">${N.n}</td><td>${$t(N.text)}</td><td class="muted" style="width:60px">${N.line===null?"":`line ${$t(N.line)}`}</td></tr>`).join("")}</table>`).join("")}`:""}
 <h2>Points</h2><table><tr><th>Block</th><th>Use</th><th>Entity / point</th><th>Home Assistant entity</th><th>Unit</th></tr>${f||'<tr><td colspan="5">None</td></tr>'}</table>
 ${w}
 <h2>Blocks</h2><table><tr><th>Id</th><th>Type</th><th>Label</th><th>Parameters</th></tr>${g}</table>

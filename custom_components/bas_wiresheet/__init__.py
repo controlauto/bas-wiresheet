@@ -46,7 +46,7 @@ from .program_watch import ProgramWatch
 from .sheet_runner import SheetRunner
 from .nodered import NodeRedClient, NodeRedError, flow_differences
 from .repository import DraftConflict, RepoError, SheetRepository
-from .validation import ID_RE, has_errors, load_catalog, validate_sheet
+from .validation import ID_RE, has_errors, load_catalog, sequence_error, validate_sheet
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -2463,7 +2463,7 @@ def _known_listings(watch, instance: int, progs: list) -> list[str]:
             good = watch.last_good(instance, slot)
             if not good:
                 raise t3000_bacnet.UploadRefused(f"{readback.message(slot, status['bytes'])}. The variables it uses are not known")
-            out.append(good["listing"])
+            out.append(watch.with_listing(good)["listing"])
     return out
 
 
@@ -2530,7 +2530,7 @@ async def ws_t3_readback_check(hass, connection, msg):
                                  "ok": result["state"] == readback.POPULATED, "detail": result["message"]})
     connection.send_result(msg["id"], {**result, "instance": instance, "slot": slot, "valid_s": readback.TTL_S, "verification": check,
                                        "reads": [{k: v for k, v in r.items() if k != "status_hex"} for r in reads],
-                                       "last_good": hass.data[DOMAIN]["watch"].last_good(instance, slot)})
+                                       "last_good": await watch.async_last_good_with_listing(instance, slot)})
 
 
 RECONCILE_TTL_S = 300
@@ -2785,7 +2785,7 @@ async def ws_t3_program_read(hass, connection, msg):
     result["verification"] = await _observe(hass, instance, slot, {**state, "inconsistent": result["readback"] == readback.INCONSISTENT})
     if result["readback"] == readback.INCONSISTENT:
         result["message"] = readback.message(slot, result["status"]["bytes"])
-        result["last_good"] = hass.data[DOMAIN]["watch"].last_good(instance, slot)
+        result["last_good"] = await hass.data[DOMAIN]["watch"].async_last_good_with_listing(instance, slot)
     connection.send_result(msg["id"], result)
 
 
@@ -4067,7 +4067,7 @@ def _check_sheet_shape(sheet: dict) -> str | None:
         return "Sheet id must be 1-64 characters: letters, digits, '-' or '_'"
     if len(json.dumps(sheet)) > 512_000:
         return "Sheet is too large"
-    return None
+    return sequence_error(sheet)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "bas_wiresheet/save_draft", vol.Required("sheet"): dict, vol.Optional("create", default=False): bool,
@@ -4104,6 +4104,10 @@ async def ws_import(hass, connection, msg):
     if not _sheet_allowed(hass, connection, msg, msg["sheet"].get("id")):
         return
     sheet = msg["sheet"]
+    err = sequence_error(sheet)
+    if err:
+        connection.send_error(msg["id"], "invalid", err)
+        return
     issues = validate_sheet(sheet, known_entities=_known_entities(hass))
     hard = [i for i in issues if i["code"] in ("schema", "sheet_type", "sheet_id", "blocks", "wires")]
     if hard:
@@ -4113,6 +4117,9 @@ async def ws_import(hass, connection, msg):
         await _repo(hass).save_draft(sheet, _user_label(connection), expected_version=msg.get("expected_version"))
     except DraftConflict as e:
         connection.send_error(msg["id"], "draft_conflict", str(e))
+        return
+    except RepoError as e:
+        connection.send_error(msg["id"], "invalid", str(e))
         return
     connection.send_result(msg["id"], {"imported": sheet["id"], "valid": not has_errors(issues), "issues": issues})
 

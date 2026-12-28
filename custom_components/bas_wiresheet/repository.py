@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from . import slots
-from .validation import has_errors, validate_sheet
+from .validation import has_errors, sequence_error, validate_sheet
 
 STORAGE_KEY = "bas_wiresheet.sheets"
 STORAGE_VERSION = 1
@@ -263,6 +263,9 @@ class SheetRepository:
             raise DraftConflict(sheet_id, expected, current, s.get("draft_updated_by"), s.get("draft_updated_at"))
 
     async def save_draft(self, sheet: dict, user: str, *, create_only: bool = False, expected_version: int | None = None) -> dict:
+        err = sequence_error(sheet)
+        if err:
+            raise RepoError(err)
         sid = sheet.get("id")
         if not isinstance(sid, str):
             raise RepoError("Sheet id is required")
