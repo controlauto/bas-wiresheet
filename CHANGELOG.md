@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.1
+
+**HACS review fixes.**
+
+- Program Watch retrieves last-good metadata without invoking the T3000 decompiler. Readback Check and Program Read render stored listings in the executor, preserving their response fields.
+- Printable documentation escapes line labels, including legacy saved sheets. Draft save and import reject non-integer sequence metadata, including booleans.
+- Added regression tests for the event-loop paths, sequence validation and documentation export. No controller logic or permissions changed.
+
 ## 0.21.0
 
 Twenty improvements to what the panel says about programs, requests and names. Sheets, compiled code and the confirmations before a

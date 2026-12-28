@@ -172,7 +172,8 @@ features named.
 
 ## Installation
 
-1. HACS > Integrations > ⋮ > *Custom repositories* > add this repository, category *Integration*.
+1. Search HACS > Integrations for **BAS Wire Sheet for TEMCO**. Until the integration is in the default catalog,
+   add this repository via ⋮ > *Custom repositories*, category *Integration*, then search again.
 2. Install **BAS Wire Sheet for TEMCO** and restart Home Assistant.
 3. *Settings > Devices & services > Add integration > BAS Wire Sheet*. **No YAML is needed.** The options menu sets
    access, each controller, MS/TP routers, locked equipment (name, pattern, tag, keep out of monitoring sheets) and
