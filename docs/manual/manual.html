@@ -17,7 +17,7 @@
 <li>Destructive actions need a typed confirmation, for example <code>OUT2</code> or <code>PROGRAM 1</code>. <b>Send to Controller</b> is different: it shows a preview and then needs only one click, so read the preview.</li>
 <li>Writes to a controller are read back to verify them, and the change is recorded in <b>Change History</b>.</li>
 <li>A program slot that reports a size but returns no code is never treated as empty. It is only written after <b>Check Readback</b> confirms the loss, and after a typed confirmation. A recovered program stays stopped.</li></ul>
-<p>The locks work from the point labels, so give safety points clear names.</p>
+<p>The locks work from the point labels, so give safety points clear names. Only Home Assistant administrators can add or change a controller by IP address.</p>
 <h2>What has been tested</h2><p>The project's own test matrix (<code>docs/testing-matrix.md</code>) covers simulators and an isolated Home Assistant. It lists functions on physical TEMCO controllers as <b>Not Tested</b>. Commission the first program on each controller model with someone at the equipment.</p></section>
 
 <section><h1>Install and set up</h1><h2>What you need</h2>
@@ -28,7 +28,7 @@
 <tr><td>UDP port 47808</td><td>Open both ways between Home Assistant and each controller, without NAT. Home Assistant Container needs host networking.</td></tr>
 <tr><td>x86-64 (Intel or AMD) Linux host</td><td>Needed to compile, read and send programs. On ARM hosts such as a Raspberry Pi these functions report a compiler error; points, schedules, PID loops and monitoring sheets still work.</td></tr>
 <tr><td>Desktop browser</td><td>The workbench is designed for a desktop screen of 1366 x 768 or more. The mobile app is fine for viewing.</td></tr></table>
-<h2>Install from HACS</h2><ol><li>In Home Assistant open <b>HACS &gt; Integrations</b>, then the ⋮ menu and <b>Custom repositories</b>.</li><li>Add <code>https://github.com/controlauto/bas-wiresheet</code> with the category <b>Integration</b>.</li><li>Install <b>BAS Wire Sheet for TEMCO</b> and restart Home Assistant.</li><li>Open <b>Settings &gt; Devices &amp; services &gt; Add integration</b> and choose <b>BAS Wire Sheet</b>.</li><li>Open <b>BAS Wire Sheet</b> from the sidebar.</li></ol>
+<h2>Install from HACS or Marketplace</h2><ol><li>Open <b>HACS &gt; Integrations</b> (or <b>Settings &gt; Marketplace</b> on versions with the built-in Marketplace).</li><li>Search for <b>BAS Wire Sheet for TEMCO</b> by <b>controlauto</b>. It is in the official HACS catalog; no custom repository is required.</li><li>Install <b>BAS Wire Sheet for TEMCO</b> and restart Home Assistant.</li><li>Open <b>Settings &gt; Devices &amp; services &gt; Add integration</b> and choose <b>BAS Wire Sheet</b>.</li><li>Open <b>BAS Wire Sheet</b> from the sidebar.</li></ol><p>If it is not listed yet, wait for the catalog to refresh. As a temporary fallback, add <code>https://github.com/controlauto/bas-wiresheet</code> as a custom repository in the Integration category. Existing installations do not need to be reinstalled.</p>
 <p>After an update, reload the browser page once with <kbd>Ctrl</kbd>+<kbd>F5</kbd>.</p>
 <h2>Choose the access level</h2><p>Open <b>Settings &gt; Devices &amp; services &gt; BAS Wire Sheet &gt; Configure</b>. Start with restricted access and widen it one controller at a time.</p>
 <table><tr><th style="width:32%">Setting</th><th>What it allows</th></tr>
