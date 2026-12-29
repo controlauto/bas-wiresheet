@@ -24,7 +24,7 @@ Use **BAS Wire Sheet** for control logic and controller engineering, and [**BMS 
 
 **User manual:** [BAS Wire Sheet User Manual (PDF)](docs/BAS_Wire_Sheet_User_Manual.pdf), with a step-by-step first program on the virtual controller.
 
-**Get started:** see [Requirements](#requirements) and [Installation](#installation). Available as a HACS custom repository.
+**Get started:** see [Requirements](#requirements) and [Installation](#installation). Available in the [official HACS catalog](https://github.com/hacs/default/pull/14888).
 
 A Home Assistant panel for **TEMCO Controls** T3 controllers: visual logic sheets (wire sheets), a T3000 Control Basic
 compiler, program upload and editing, a point explorer, live monitoring and change history. BACnet/IP controllers
@@ -172,12 +172,16 @@ features named.
 
 ## Installation
 
-1. Search HACS > Integrations for **BAS Wire Sheet for TEMCO**. Until the integration is in the default catalog,
-   add this repository via ⋮ > *Custom repositories*, category *Integration*, then search again.
+1. Open HACS > Integrations (or *Settings > Marketplace* on Home Assistant versions with the built-in Marketplace).
+   Search for **BAS Wire Sheet for TEMCO**. No custom repository is required.
 2. Install **BAS Wire Sheet for TEMCO** and restart Home Assistant.
 3. *Settings > Devices & services > Add integration > BAS Wire Sheet*. **No YAML is needed.** The options menu sets
    access, each controller, MS/TP routers, locked equipment (name, pattern, tag, keep out of monitoring sheets) and
    Node-RED; changes apply without a restart (except the Program Watch time).
+
+If BAS Wire Sheet has not appeared in your installation's catalog yet, wait for the next catalog refresh. As a temporary
+fallback, you can add `https://github.com/controlauto/bas-wiresheet` as a custom repository in the *Integration* category.
+Existing installations do not need to be reinstalled.
 
 **Moving from YAML:** an existing `bas_wiresheet:` YAML configuration is copied into a UI entry automatically on the first
 start of 0.9.7 (a notification says so). Remove the YAML configuration and restart: the UI entry then carries exactly the
