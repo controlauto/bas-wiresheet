@@ -92,7 +92,7 @@ class ProgramWatch:
         entry = known.setdefault(str(slot), {"versions": []})
         if not entry["versions"] or entry["versions"][-1].get("logic") != logic:
             entry["versions"].append(_version(instance, slot, code, logic, status["bytes"], "recovery"))
-            _trim(entry["versions"])
+            await self.hass.async_add_executor_job(_trim, entry["versions"])
         entry.update({"good_at": now, "used": len(code), "on": status["on"], "read_at": now, "logic": logic, "metadata": status["bytes"], "inconsistent": False,
                       "description": status["description"], "label": status["label"]})
         self.data.get("checks", {}).pop(f"{instance}:{slot}", None)
