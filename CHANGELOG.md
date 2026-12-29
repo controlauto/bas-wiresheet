@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.2
+
+**HACS review fix.**
+
+- Program Watch runs recovery history trimming in the executor, so decompilation during recovery cannot block the Home Assistant event loop.
+- Regression tests cover the history limit, preservation of the last meaningful program, and duplicate recovery. No controller logic or permissions changed.
+
 ## 0.21.1
 
 **HACS review fixes.**
